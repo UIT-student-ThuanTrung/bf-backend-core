@@ -59,8 +59,8 @@
         </dependencies>
     </dependencyManagement>
 
+	<!--plugin -->
 	<build>
-		<!--plugin -->
         <pluginManagement>
             <plugins>
                 <plugin>

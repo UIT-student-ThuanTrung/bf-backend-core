@@ -1,0 +1,68 @@
+version: '3.8'
+
+services:
+  # 1. Database
+  bf-postgres:
+    image: postgres:15-alpine
+    container_name: bf-postgres
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: secretpassword
+      POSTGRES_DB: bf_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - bf-network
+
+  # Công cụ quản lý Database trên trình duyệt
+  bf-adminer:
+    image: adminer
+    container_name: bf-adminer
+    restart: always
+    ports:
+      - "8080:8080"
+    networks:
+      - bf-network
+  
+  # 2. In-memory Cache & WebSocket Pub/Sub
+  bf-redis:
+    image: redis:7-alpine
+    container_name: bf-redis
+    restart: always
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - bf-network
+
+  # 3. Message Broker 
+  bf-rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: bf-rabbitmq
+    restart: always
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports:
+      - "5672:5672"   # Cổng giao tiếp AMQP cho Microservices
+      - "15672:15672" # Cổng giao diện quản trị UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - bf-network
+
+# Định nghĩa Volumes để dữ liệu không bị mất khi container khởi động lại
+volumes:
+  postgres_data:
+  redis_data:
+  rabbitmq_data:
+
+# Định nghĩa Network nội bộ để các container gọi nhau bằng tên service 
+networks:
+  bf-network:
+    driver: bridge
+
