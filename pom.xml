@@ -22,9 +22,16 @@
     <description>Parent POM for Microservices system</description>
 
 	<modules>
+        <module>ai-service</module>
         <module>api-gateway</module>
+        <module>auth-service</module>
+        <module>cashflow-service</module>
+        <module>catalog-service</module>
+        <module>inventory-service</module>
+        <module>kitchen-service</module>
         <module>order-service</module>
-		<!-- <module>... add more service </module> -->
+        <module>recipe-service</module>
+        <module>table-service</module>
     </modules>
 
 	<properties>
