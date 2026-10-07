@@ -31,7 +31,6 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -67,18 +66,18 @@ class TenantRegistrationServiceTest {
         sampleTenantId = UUID.randomUUID();
         sampleRoleId = UUID.randomUUID();
 
-        registerAccountRequest = RegisterAccountRequest.builder()
-                .fullName("Nguyễn Văn A")
-                .phone("0901234567")
-                .email("owner@trasuatac.com")
-                .build();
+        registerAccountRequest = new RegisterAccountRequest(
+                "Nguyễn Văn A",
+                "0901234567",
+                "owner@trasuatac.com"
+        );
 
-        createStoreRequest = CreateStoreRequest.builder()
-                .userId(sampleUserId)
-                .storeName("Trà Sữa Tắc 1986")
-                .tenantCode("trasuatac")
-                .password("secretpassword")
-                .build();
+        createStoreRequest = new CreateStoreRequest(
+                sampleUserId,
+                "Trà Sữa Tắc 1986",
+                "trasuatac",
+                "secretpassword"
+        );
     }
 
     @Test
@@ -100,9 +99,9 @@ class TenantRegistrationServiceTest {
         RegisterAccountResponse response = tenantRegistrationService.registerAccount(registerAccountRequest);
 
         assertThat(response).isNotNull();
-        assertThat(response.getUserId()).isEqualTo(sampleUserId);
-        assertThat(response.getEmail()).isEqualTo("owner@trasuatac.com");
-        assertThat(response.getStatus()).isEqualTo(UserStatus.PENDING_STORE);
+        assertThat(response.userId()).isEqualTo(sampleUserId);
+        assertThat(response.email()).isEqualTo("owner@trasuatac.com");
+        assertThat(response.status()).isEqualTo(UserStatus.PENDING_STORE);
         verify(userRepository, times(1)).save(any(User.class));
     }
 
@@ -176,11 +175,11 @@ class TenantRegistrationServiceTest {
         CreateStoreResponse response = tenantRegistrationService.createStore(createStoreRequest);
 
         assertThat(response).isNotNull();
-        assertThat(response.getTenantId()).isEqualTo(sampleTenantId);
-        assertThat(response.getTenantCode()).isEqualTo("trasuatac");
-        assertThat(response.getStoreName()).isEqualTo("Trà Sữa Tắc 1986");
-        assertThat(response.getRoleCode()).isEqualTo("OWNER");
-        assertThat(response.getUserStatus()).isEqualTo(UserStatus.ACTIVE);
+        assertThat(response.tenantId()).isEqualTo(sampleTenantId);
+        assertThat(response.tenantCode()).isEqualTo("trasuatac");
+        assertThat(response.storeName()).isEqualTo("Trà Sữa Tắc 1986");
+        assertThat(response.roleCode()).isEqualTo("OWNER");
+        assertThat(response.userStatus()).isEqualTo(UserStatus.ACTIVE);
 
         verify(tenantRepository, times(1)).save(any(Tenant.class));
         verify(userRepository, times(1)).save(any(User.class));
