@@ -1,7 +1,10 @@
 package com.bf.auth.entity;
 
+import com.bf.auth.entity.enums.TenantStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -35,9 +38,10 @@ public class Tenant {
     @Column(name = "tenant_name", nullable = false, length = 255)
     private String tenantName;
 
+    @Enumerated(EnumType.STRING)
     @Column(name = "status", length = 30)
     @Builder.Default
-    private String status = "ACTIVE";
+    private TenantStatus status = TenantStatus.ACTIVE;
 
     @Column(name = "created_at", updatable = false)
     private Instant createdAt;
@@ -48,7 +52,7 @@ public class Tenant {
             this.createdAt = Instant.now();
         }
         if (this.status == null) {
-            this.status = "ACTIVE";
+            this.status = TenantStatus.ACTIVE;
         }
     }
 }
