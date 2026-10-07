@@ -12,6 +12,7 @@ import com.bf.auth.entity.enums.TenantStatus;
 import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.exception.DuplicateResourceException;
 import com.bf.auth.exception.ResourceNotFoundException;
+import com.bf.auth.mapper.TenantRegistrationMapper;
 import com.bf.auth.repository.RoleRepository;
 import com.bf.auth.repository.TenantRepository;
 import com.bf.auth.repository.UserRepository;
@@ -33,6 +34,7 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
     private final RoleRepository roleRepository;
     private final UserRoleRepository userRoleRepository;
     private final PasswordEncoder passwordEncoder;
+    private final TenantRegistrationMapper tenantRegistrationMapper;
 
     @Override
     @Transactional
@@ -47,23 +49,11 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
             throw new DuplicateResourceException("Phone number '" + request.phone() + "' is already registered");
         }
 
-        User user = User.builder()
-                .username(request.email())
-                .email(request.email())
-                .phone(request.phone())
-                .fullName(request.fullName())
-                .status(UserStatus.PENDING_STORE)
-                .build();
-
+        User user = tenantRegistrationMapper.toUserEntity(request);
         User savedUser = userRepository.save(user);
 
-        return new RegisterAccountResponse(
-                savedUser.getId(),
-                savedUser.getFullName(),
-                savedUser.getPhone(),
-                savedUser.getEmail(),
-                savedUser.getStatus(),
-                savedUser.getCreatedAt(),
+        return tenantRegistrationMapper.toRegisterAccountResponse(
+                savedUser,
                 "Owner account registered successfully. Please proceed to create your store."
         );
     }
@@ -82,11 +72,7 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
         }
 
         // 1. Create and save Tenant
-        Tenant tenant = Tenant.builder()
-                .tenantCode(request.tenantCode().toLowerCase().trim())
-                .tenantName(request.storeName().trim())
-                .status(TenantStatus.ACTIVE)
-                .build();
+        Tenant tenant = tenantRegistrationMapper.toTenantEntity(request);
         Tenant savedTenant = tenantRepository.save(tenant);
 
         // 2. Update User with tenantId, password, roleCode, and status
@@ -111,18 +97,9 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
                     .build());
         }
 
-        return new CreateStoreResponse(
-                savedTenant.getId(),
-                savedTenant.getTenantCode(),
-                savedTenant.getTenantName(),
-                savedTenant.getStatus(),
-                updatedUser.getId(),
-                updatedUser.getUsername(),
-                updatedUser.getEmail(),
-                updatedUser.getFullName(),
-                updatedUser.getRoleCode(),
-                updatedUser.getStatus(),
-                savedTenant.getCreatedAt(),
+        return tenantRegistrationMapper.toCreateStoreResponse(
+                savedTenant,
+                updatedUser,
                 "Store created successfully. You can now log in and manage your business."
         );
     }
