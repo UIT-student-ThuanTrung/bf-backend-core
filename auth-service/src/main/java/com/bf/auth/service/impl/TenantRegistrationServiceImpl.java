@@ -49,7 +49,14 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
             throw new DuplicateResourceException("Phone number '" + request.phone() + "' is already registered");
         }
 
-        User user = tenantRegistrationMapper.toUserEntity(request);
+        User user = User.builder()
+                .username(request.email())
+                .email(request.email())
+                .phone(request.phone())
+                .fullName(request.fullName())
+                .status(UserStatus.PENDING_STORE)
+                .build();
+
         User savedUser = userRepository.save(user);
 
         return tenantRegistrationMapper.toRegisterAccountResponse(
@@ -72,7 +79,11 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
         }
 
         // 1. Create and save Tenant
-        Tenant tenant = tenantRegistrationMapper.toTenantEntity(request);
+        Tenant tenant = Tenant.builder()
+                .tenantCode(request.tenantCode().toLowerCase().trim())
+                .tenantName(request.storeName().trim())
+                .status(TenantStatus.ACTIVE)
+                .build();
         Tenant savedTenant = tenantRepository.save(tenant);
 
         // 2. Update User with tenantId, password, roleCode, and status
