@@ -29,7 +29,9 @@ jobs:
         with:
           filters: |
             root:
-              - 'pom.xml'
+              - 'build.gradle'
+              - 'settings.gradle'
+              - 'gradle/**'
               - '.github/workflows/**'
             ai-service:
               - 'ai-service/**'
@@ -56,7 +58,7 @@ jobs:
         id: set-matrix
         run: |
           CHANGES='${{ steps.filter.outputs.changes }}'
-          # Nếu có thay đổi ở root (pom.xml hoặc cấu hình CI), trigger build cho tất cả các service
+          # Nếu có thay đổi ở root (build.gradle hoặc cấu hình CI), trigger build cho tất cả các service
           if echo "$CHANGES" | grep -q '"root"'; then
             echo 'matrix=["ai-service","api-gateway","auth-service","cashflow-service","catalog-service","inventory-service","kitchen-service","order-service","recipe-service","table-service"]' >> $GITHUB_OUTPUT
           else
@@ -78,13 +80,15 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
+          java-version: '21'
           distribution: 'temurin'
-          cache: 'maven'
+          cache: 'gradle'
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
 
       - name: Build and Test ${{ matrix.service }}
-        run: mvn clean test -pl ${{ matrix.service }} -am
-
+        run: ./gradlew :${{ matrix.service }}:test
