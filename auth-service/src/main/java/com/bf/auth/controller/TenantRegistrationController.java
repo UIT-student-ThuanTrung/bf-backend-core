@@ -2,6 +2,7 @@ package com.bf.auth.controller;
 
 import com.bf.auth.dto.request.CreateStoreRequest;
 import com.bf.auth.dto.request.RegisterAccountRequest;
+import com.bf.auth.dto.response.ApiResponse;
 import com.bf.auth.dto.response.CreateStoreResponse;
 import com.bf.auth.dto.response.RegisterAccountResponse;
 import com.bf.auth.service.TenantRegistrationService;
@@ -25,21 +26,23 @@ public class TenantRegistrationController {
      * Step 1 (KiotViet style): Register owner personal account
      */
     @PostMapping("/account")
-    public ResponseEntity<RegisterAccountResponse> registerAccount(
+    public ResponseEntity<ApiResponse<RegisterAccountResponse>> registerAccount(
             @Valid @RequestBody RegisterAccountRequest request
     ) {
         RegisterAccountResponse response = tenantRegistrationService.registerAccount(request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(response);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.created(response, response.message()));
     }
 
     /**
      * Step 2 (KiotViet style): Create store / tenant for registered account
      */
     @PostMapping("/store")
-    public ResponseEntity<CreateStoreResponse> createStore(
+    public ResponseEntity<ApiResponse<CreateStoreResponse>> createStore(
             @Valid @RequestBody CreateStoreRequest request
     ) {
         CreateStoreResponse response = tenantRegistrationService.createStore(request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(response);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.created(response, response.message()));
     }
 }
