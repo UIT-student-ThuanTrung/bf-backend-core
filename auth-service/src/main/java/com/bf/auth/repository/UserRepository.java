@@ -20,9 +20,13 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 
     boolean existsByTenantIdAndUsername(UUID tenantId, String username);
 
+    boolean existsByTenantIdAndUsernameIgnoreCase(UUID tenantId, String username);
+
     boolean existsByTenantIdAndEmail(UUID tenantId, String email);
 
     Optional<User> findByTenantIdAndUsername(UUID tenantId, String username);
+
+    Optional<User> findByTenantIdAndUsernameIgnoreCase(UUID tenantId, String username);
 
     Optional<User> findByTenantIdAndEmail(UUID tenantId, String email);
 }
