@@ -96,6 +96,8 @@ Dùng khi muốn kiểm tra tính toàn vẹn cú pháp và đóng gói nhanh to
 
 ## 🚀 Lệnh chạy dự án (Run Service)
 
+> 📖 **Xem tài liệu chi tiết đầy đủ**: Tham khảo [Hướng dẫn khởi chạy toàn bộ hệ thống](docs/RUN_GUIDE.md) để biết chi tiết cách thiết lập infra, thứ tự khởi động, tránh xung đột port và test trực tiếp qua Swagger UI.
+
 ### 1. Chạy service trực tiếp bằng Gradle (`bootRun`)
 Khởi chạy service trong môi trường phát triển:
 ```bash
@@ -131,3 +133,84 @@ docker compose -f infra/docker-compose.yml up -d
 # Tắt hạ tầng
 docker compose -f infra/docker-compose.yml down
 ```
+
+---
+
+## 📚 Hệ thống Tài liệu API (OpenAPI) & Kiểm thử Hợp đồng (Contract Testing)
+
+
+Hệ thống triển khai kiến trúc tài liệu API tập trung và kiểm thử tự động theo 3 trụ cột cốt lõi:
+
+### 1. Code-first OpenAPI Documentation tại từng Microservice
+- **Thư viện**: Sử dụng `springdoc-openapi-starter-webmvc-ui` (v2.8.5).
+- **Endpoint Spec**: Mỗi service con tự động sinh và mở OpenAPI 3.0 spec tại `/v3/api-docs`.
+- **CORS Config**: Cung cấp bean `CorsFilter` cho phép API Gateway và các client nội bộ fetch tài liệu docs mà không bị chặn cross-origin.
+- **Metadata**: Định nghĩa qua `OpenApiConfig.java` với tiêu đề, mô tả và relative/gateway server URLs.
+- **DTO Annotations**: Sử dụng `@Schema` trên DTO/Model và `@Operation`, `@ApiResponse` trên Controller để mô tả chi tiết schema request/response.
+
+### 2. Swagger UI tập trung tại API Gateway
+- **Cổng truy cập duy nhất**: Toàn bộ lập trình viên và người dùng chỉ cần mở:
+  ```
+  http://localhost:8080/swagger-ui.html
+  ```
+- **Tập hợp tài liệu**: API Gateway (`springdoc-openapi-starter-webflux-ui`) sử dụng cấu hình `springdoc.swagger-ui.urls` để gom tài liệu của các microservice vào một menu Dropdown duy nhất:
+  - `Catalog Service`: `/v3/api-docs/catalog-service`
+  - `Order Service`: `/v3/api-docs/order-service`
+  - `Auth Service`: `/v3/api-docs/auth-service`
+- **Định tuyến Gateway (Routing & Rewrite)**:
+  - Route tài liệu: `/v3/api-docs/{service}` được Gateway rewrite thành `/v3/api-docs` rồi forward đến port của service con tương ứng.
+  - Route nghiệp vụ: Các API test như `/api/v1/products/**` được forward trực tiếp sang microservice đích (`http://localhost:8081`).
+  - Hỗ trợ Global CORS trên Gateway để test API trực tiếp từ Swagger UI.
+
+### 3. Consumer-Driven Contract Testing (Spring Cloud Contract)
+Hệ thống áp dụng Consumer-Driven Contract Testing để kiểm thử tính tương thích giữa API Gateway (Consumer) và các Microservice backend (Provider):
+- **Phía Provider (`catalog-service`)**:
+  - Định nghĩa hợp đồng tại `src/contractTest/resources/contracts/catalog/find_product_by_id.groovy`.
+  - Sinh test case tự động: Plugin `org.springframework.cloud.contract` tự động sinh lớp `CatalogTest` kế thừa từ `BaseContractTest`.
+  - Mock controller trong `BaseContractTest` bằng `RestAssuredMockMvc.standaloneSetup(productController)` để test độc lập logic controller.
+  - Sinh và đóng gói stub: Task `verifierStubsJar` tạo file `catalog-service-0.0.1-SNAPSHOT-stubs.jar` chứa wiremock stubs.
+  - Publish stub: Task `publishToMavenLocal` (hoặc publish lên Maven/Nexus/Artifactory) để các consumer tải về.
+- **Phía Consumer (`api-gateway`)**:
+  - Tích hợp `spring-cloud-starter-contract-stub-runner`.
+  - Viết Integration Test (`CatalogGatewayContractIntegrationTest`) sử dụng `@AutoConfigureStubRunner` và cấu hình:
+    ```properties
+    stubrunner.ids=com.bf:catalog-service:+:stubs:8081
+    stubrunner.stubs-mode=LOCAL
+    ```
+  - Stub Runner tự động dựng WireMock HTTP Server tại port `8081` và nạp các mapping từ stubs jar.
+  - `WebTestClient` gửi request qua cổng Gateway, Gateway định tuyến đến WireMock stub và nhận về kết quả hợp lệ mà không cần chạy server thật hay kết nối database.
+
+---
+
+## 🧪 Quy trình Build, Publish Stub & Chạy Test trong CI/CD
+
+### Bước 1: Sinh Test & Kiểm thử Hợp đồng tại Provider
+```bash
+# Sinh các class test tự động từ file contract Groovy/YAML:
+./gradlew :catalog-service:generateContractTests
+
+# Thực thi kiểm thử hợp đồng:
+./gradlew :catalog-service:contractTest
+```
+
+### Bước 2: Đóng gói và Publish Stubs của Provider
+```bash
+# Đóng gói file stubs JAR:
+./gradlew :catalog-service:verifierStubsJar
+
+# Xuất bản Stubs lên Local Maven Repository (~/.m2):
+./gradlew :catalog-service:publishToMavenLocal
+```
+
+### Bước 3: Chạy Consumer Integration Test tại API Gateway
+```bash
+# Chạy integration test của Gateway (tự động phụ thuộc và tải stubs đã publish):
+./gradlew :api-gateway:test
+```
+
+### Bước 4: Chạy toàn bộ Test Suite trong CI/CD Pipeline
+Trong pipeline CI (ví dụ: `.github/workflows/ci.yml`), các bước kiểm thử được tự động hóa hoàn toàn:
+```bash
+./gradlew test
+```
+Task `:api-gateway:test` đã được cấu hình tự động kích hoạt `:catalog-service:publishToMavenLocal`, đảm bảo luôn có stubs mới nhất mà không phụ thuộc vào trạng thái runtime của hệ thống.
