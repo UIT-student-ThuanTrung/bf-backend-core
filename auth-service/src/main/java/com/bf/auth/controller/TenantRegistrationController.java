@@ -31,7 +31,7 @@ public class TenantRegistrationController {
     ) {
         RegisterAccountResponse response = tenantRegistrationService.registerAccount(request);
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.created(response, response.message()));
+                .body(ApiResponse.created(response, "Owner account registered successfully. Please proceed to create your store."));
     }
 
     /**
@@ -43,6 +43,6 @@ public class TenantRegistrationController {
     ) {
         CreateStoreResponse response = tenantRegistrationService.createStore(request);
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(ApiResponse.created(response, response.message()));
+                .body(ApiResponse.created(response, "Store created successfully. You can now log in and manage your business."));
     }
 }

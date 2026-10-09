@@ -120,7 +120,7 @@ class StaffServiceTest {
         StaffResponse response = staffService.createStaff(sampleTenantId, createStaffRequest);
 
         assertThat(response).isNotNull();
-        assertThat(response.id()).isEqualTo(sampleUserId);
+        assertThat(response.userId()).isEqualTo(sampleUserId);
         assertThat(response.tenantId()).isEqualTo(sampleTenantId);
         assertThat(response.username()).isEqualTo("thuong");
         assertThat(response.fullName()).isEqualTo("Nguyễn Thị Thương");

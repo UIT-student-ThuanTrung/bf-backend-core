@@ -6,7 +6,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 public record StaffResponse(
-    UUID id,
+    UUID userId,
     UUID tenantId,
     String username,
     String fullName,

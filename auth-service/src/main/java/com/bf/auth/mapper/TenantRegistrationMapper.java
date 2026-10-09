@@ -16,8 +16,7 @@ public interface TenantRegistrationMapper {
     @Mapping(target = "email", source = "user.email")
     @Mapping(target = "status", source = "user.status")
     @Mapping(target = "createdAt", source = "user.createdAt")
-    @Mapping(target = "message", source = "message")
-    RegisterAccountResponse toRegisterAccountResponse(User user, String message);
+    RegisterAccountResponse toRegisterAccountResponse(User user);
 
     @Mapping(target = "tenantId", source = "tenant.id")
     @Mapping(target = "tenantCode", source = "tenant.tenantCode")
@@ -30,6 +29,5 @@ public interface TenantRegistrationMapper {
     @Mapping(target = "roleCode", source = "user.roleCode")
     @Mapping(target = "userStatus", source = "user.status")
     @Mapping(target = "createdAt", source = "tenant.createdAt")
-    @Mapping(target = "message", source = "message")
-    CreateStoreResponse toCreateStoreResponse(Tenant tenant, User user, String message);
+    CreateStoreResponse toCreateStoreResponse(Tenant tenant, User user);
 }

@@ -41,28 +41,28 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
     public RegisterAccountResponse registerAccount(RegisterAccountRequest request) {
         log.info("Processing step 1: Registering owner account with email: {}", request.email());
 
-        if (userRepository.existsByEmail(request.email())) {
+        String normalizedEmail = request.email().toLowerCase().trim();
+        String normalizedPhone = request.phone().trim();
+
+        if (userRepository.existsByEmail(normalizedEmail)) {
             throw new DuplicateResourceException("Email '" + request.email() + "' is already registered");
         }
 
-        if (userRepository.existsByPhone(request.phone())) {
+        if (userRepository.existsByPhone(normalizedPhone)) {
             throw new DuplicateResourceException("Phone number '" + request.phone() + "' is already registered");
         }
 
         User user = User.builder()
-                .username(request.email())
-                .email(request.email())
-                .phone(request.phone())
-                .fullName(request.fullName())
+                .username(normalizedEmail)
+                .email(normalizedEmail)
+                .phone(normalizedPhone)
+                .fullName(request.fullName().trim())
                 .status(UserStatus.PENDING_STORE)
                 .build();
 
         User savedUser = userRepository.save(user);
 
-        return tenantRegistrationMapper.toRegisterAccountResponse(
-                savedUser,
-                "Owner account registered successfully. Please proceed to create your store."
-        );
+        return tenantRegistrationMapper.toRegisterAccountResponse(savedUser);
     }
 
     @Override
@@ -108,10 +108,6 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
                     .build());
         }
 
-        return tenantRegistrationMapper.toCreateStoreResponse(
-                savedTenant,
-                updatedUser,
-                "Store created successfully. You can now log in and manage your business."
-        );
+        return tenantRegistrationMapper.toCreateStoreResponse(savedTenant, updatedUser);
     }
 }

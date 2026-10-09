@@ -11,6 +11,5 @@ public record RegisterAccountResponse(
     String phone,
     String email,
     UserStatus status,
-    Instant createdAt,
-    String message
+    Instant createdAt
 ) {}

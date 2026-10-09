@@ -17,6 +17,5 @@ public record CreateStoreResponse(
     String fullName,
     String roleCode,
     UserStatus userStatus,
-    Instant createdAt,
-    String message
+    Instant createdAt
 ) {}
