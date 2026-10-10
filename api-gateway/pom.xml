@@ -13,4 +13,10 @@
 	<name>api-gateway</name>
 	<description>API Gateway Service</description>
 
+	<dependencies>
+		<dependency>
+			<groupId>org.springframework.cloud</groupId>
+			<artifactId>spring-cloud-starter-gateway-server-webflux</artifactId>
+		</dependency>
+	</dependencies>
 </project>
