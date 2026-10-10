@@ -1,0 +1,123 @@
+package com.bf.auth.controller;
+
+import com.bf.auth.dto.request.CreateStaffRequest;
+import com.bf.auth.dto.response.StaffResponse;
+import com.bf.auth.entity.enums.StaffRole;
+import com.bf.auth.entity.enums.UserStatus;
+import com.bf.auth.exception.GlobalExceptionHandler;
+import com.bf.auth.service.StaffService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+
+import java.time.Instant;
+import java.util.UUID;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@ExtendWith(MockitoExtension.class)
+class StaffControllerTest {
+
+    private MockMvc mockMvc;
+    private ObjectMapper objectMapper;
+
+    @Mock
+    private StaffService staffService;
+
+    @InjectMocks
+    private StaffController staffController;
+
+    @BeforeEach
+    void setUp() {
+        objectMapper = new ObjectMapper();
+        objectMapper.findAndRegisterModules();
+        mockMvc = MockMvcBuilders.standaloneSetup(staffController)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+    }
+
+    @Test
+    @DisplayName("US-02: POST /api/v1/auth/staffs should return 201 Created with valid PIN and X-Tenant-Id header")
+    void createStaff_Success() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+
+        CreateStaffRequest request = new CreateStaffRequest(
+                "thungan1",
+                "1234",
+                "Nguyễn Thị Thu Ngân",
+                StaffRole.CASHIER
+        );
+
+        StaffResponse response = new StaffResponse(
+                userId,
+                tenantId,
+                "thungan1",
+                "Nguyễn Thị Thu Ngân",
+                "CASHIER",
+                UserStatus.ACTIVE,
+                Instant.now()
+        );
+
+        when(staffService.createStaff(eq(tenantId), any(CreateStaffRequest.class))).thenReturn(response);
+
+        mockMvc.perform(post("/api/v1/auth/staffs")
+                        .header("X-Tenant-Id", tenantId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.username").value("thungan1"))
+                .andExpect(jsonPath("$.data.roleCode").value("CASHIER"));
+    }
+
+    @Test
+    @DisplayName("US-02: POST /api/v1/auth/staffs should return 400 Bad Request when X-Tenant-Id header is missing")
+    void createStaff_MissingTenantHeader() throws Exception {
+        CreateStaffRequest request = new CreateStaffRequest(
+                "thungan1",
+                "1234",
+                "Nguyễn Thị Thu Ngân",
+                StaffRole.CASHIER
+        );
+
+        mockMvc.perform(post("/api/v1/auth/staffs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.message").value("Required header 'X-Tenant-Id' is missing"));
+    }
+
+    @Test
+    @DisplayName("US-02: POST /api/v1/auth/staffs should return 400 Bad Request when PIN is not 4 digits")
+    void createStaff_InvalidPin() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        CreateStaffRequest request = new CreateStaffRequest(
+                "thungan1",
+                "123456", // 6 digits instead of 4
+                "Nguyễn Thị Thu Ngân",
+                StaffRole.CASHIER
+        );
+
+        mockMvc.perform(post("/api/v1/auth/staffs")
+                        .header("X-Tenant-Id", tenantId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errors.pin").exists());
+    }
+}

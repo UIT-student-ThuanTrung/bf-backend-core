@@ -217,4 +217,59 @@ class TenantRegistrationServiceTest {
 
         verify(tenantRepository, never()).save(any(Tenant.class));
     }
+
+    @Test
+    @DisplayName("Step 2: Should allow existing active owner to create a second store linked to ownerId")
+    void createStore_SecondStore_Success() {
+        UUID secondTenantId = UUID.randomUUID();
+        User activeOwner = User.builder()
+                .id(sampleUserId)
+                .tenantId(sampleTenantId)
+                .username("owner@trasuatac.com")
+                .email("owner@trasuatac.com")
+                .passwordHash("hashed_existing_password")
+                .fullName("Nguyễn Văn A")
+                .roleCode("OWNER")
+                .status(UserStatus.ACTIVE)
+                .build();
+
+        CreateStoreRequest secondStoreRequest = new CreateStoreRequest(
+                sampleUserId,
+                "Trà Sữa Tắc Chi Nhánh 2",
+                "trasuatac-cn2",
+                "secretpassword"
+        );
+
+        when(userRepository.findById(sampleUserId)).thenReturn(Optional.of(activeOwner));
+        when(tenantRepository.existsByTenantCode("trasuatac-cn2")).thenReturn(false);
+
+        Tenant secondTenant = Tenant.builder()
+                .id(secondTenantId)
+                .tenantCode("trasuatac-cn2")
+                .tenantName("Trà Sữa Tắc Chi Nhánh 2")
+                .ownerId(sampleUserId)
+                .status(TenantStatus.ACTIVE)
+                .build();
+        when(tenantRepository.save(any(Tenant.class))).thenReturn(secondTenant);
+        when(userRepository.save(any(User.class))).thenReturn(activeOwner);
+
+        Role ownerRole = Role.builder()
+                .id(sampleRoleId)
+                .roleCode("OWNER")
+                .roleName("Store Owner")
+                .build();
+        when(roleRepository.findByRoleCode("OWNER")).thenReturn(Optional.of(ownerRole));
+        when(userRoleRepository.existsByUserIdAndRoleId(sampleUserId, sampleRoleId)).thenReturn(true);
+
+        CreateStoreResponse response = tenantRegistrationService.createStore(secondStoreRequest);
+
+        assertThat(response).isNotNull();
+        assertThat(response.tenantId()).isEqualTo(secondTenantId);
+        assertThat(response.tenantCode()).isEqualTo("trasuatac-cn2");
+        assertThat(response.ownerId()).isEqualTo(sampleUserId);
+        assertThat(response.userStatus()).isEqualTo(UserStatus.ACTIVE);
+
+        verify(tenantRepository, times(1)).save(any(Tenant.class));
+        verify(passwordEncoder, never()).encode(any()); // Existing password preserved
+    }
 }

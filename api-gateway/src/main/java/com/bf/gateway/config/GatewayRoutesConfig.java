@@ -1,5 +1,6 @@
 package com.bf.gateway.config;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.route.RouteLocator;
 import org.springframework.cloud.gateway.route.builder.RouteLocatorBuilder;
 import org.springframework.context.annotation.Bean;
@@ -8,6 +9,15 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class GatewayRoutesConfig {
 
+    @Value("${CATALOG_SERVICE_URL:http://localhost:8081}")
+    private String catalogServiceUrl;
+
+    @Value("${ORDER_SERVICE_URL:http://localhost:8082}")
+    private String orderServiceUrl;
+
+    @Value("${AUTH_SERVICE_URL:http://localhost:8083}")
+    private String authServiceUrl;
+
     @Bean
     public RouteLocator customRouteLocator(RouteLocatorBuilder builder) {
         return builder.routes()
@@ -15,34 +25,34 @@ public class GatewayRoutesConfig {
                 .route("catalog-service-docs", r -> r
                         .path("/v3/api-docs/catalog-service")
                         .filters(f -> f.rewritePath("/v3/api-docs/catalog-service", "/v3/api-docs"))
-                        .uri("http://localhost:8081"))
+                        .uri(catalogServiceUrl))
 
                 // Route 2: Chuyển tiếp request nghiệp vụ Catalog Service
                 .route("catalog-service-api", r -> r
                         .path("/api/v1/products/**")
-                        .uri("http://localhost:8081"))
+                        .uri(catalogServiceUrl))
 
                 // Route 3: Chuyển tiếp OpenAPI Docs của Order Service
                 .route("order-service-docs", r -> r
                         .path("/v3/api-docs/order-service")
                         .filters(f -> f.rewritePath("/v3/api-docs/order-service", "/v3/api-docs"))
-                        .uri("http://localhost:8082"))
+                        .uri(orderServiceUrl))
 
                 // Route 4: Chuyển tiếp request nghiệp vụ Order Service
                 .route("order-service-api", r -> r
                         .path("/api/v1/orders/**")
-                        .uri("http://localhost:8082"))
+                        .uri(orderServiceUrl))
 
                 // Route 5: Chuyển tiếp OpenAPI Docs của Auth Service
                 .route("auth-service-docs", r -> r
                         .path("/v3/api-docs/auth-service")
                         .filters(f -> f.rewritePath("/v3/api-docs/auth-service", "/v3/api-docs"))
-                        .uri("http://localhost:8083"))
+                        .uri(authServiceUrl))
 
                 // Route 6: Chuyển tiếp request nghiệp vụ Auth Service
                 .route("auth-service-api", r -> r
                         .path("/api/v1/auth/**")
-                        .uri("http://localhost:8083"))
+                        .uri(authServiceUrl))
                 .build();
     }
 }

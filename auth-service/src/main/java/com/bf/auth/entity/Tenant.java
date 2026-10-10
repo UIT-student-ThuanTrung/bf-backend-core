@@ -38,6 +38,9 @@ public class Tenant {
     @Column(name = "tenant_name", nullable = false, length = 255)
     private String tenantName;
 
+    @Column(name = "owner_id")
+    private UUID ownerId;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", length = 30)
     @Builder.Default

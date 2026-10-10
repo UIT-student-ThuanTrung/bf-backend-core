@@ -78,17 +78,22 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
             throw new DuplicateResourceException("Tenant code '" + request.tenantCode() + "' is already in use");
         }
 
-        // 1. Create and save Tenant
+        // 1. Create and save Tenant linked to owner
         Tenant tenant = Tenant.builder()
                 .tenantCode(request.tenantCode().toLowerCase().trim())
                 .tenantName(request.storeName().trim())
+                .ownerId(user.getId())
                 .status(TenantStatus.ACTIVE)
                 .build();
         Tenant savedTenant = tenantRepository.save(tenant);
 
-        // 2. Update User with tenantId, password, roleCode, and status
-        user.setTenantId(savedTenant.getId());
-        user.setPasswordHash(passwordEncoder.encode(request.password()));
+        // 2. Activate user, set primary tenantId if first store, and hash password
+        if (user.getTenantId() == null) {
+            user.setTenantId(savedTenant.getId());
+        }
+        if (user.getPasswordHash() == null) {
+            user.setPasswordHash(passwordEncoder.encode(request.password()));
+        }
         user.setRoleCode("OWNER");
         user.setStatus(UserStatus.ACTIVE);
         User updatedUser = userRepository.save(user);
