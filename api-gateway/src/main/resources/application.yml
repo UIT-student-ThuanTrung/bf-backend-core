@@ -10,12 +10,48 @@ spring:
       server:
         webflux:
           routes:
-            - id: auth-service
-              uri: ${AUTH_SERVICE_URL:http://localhost:8081}
+            # Route 1: Chuyển tiếp OpenAPI Docs của Catalog Service
+            - id: catalog-service-docs
+              uri: http://localhost:8081
+              predicates:
+                - Path=/v3/api-docs/catalog-service
+              filters:
+                - RewritePath=/v3/api-docs/catalog-service, /v3/api-docs
+
+            # Route 2: Chuyển tiếp OpenAPI Docs của Order Service
+            - id: order-service-docs
+              uri: http://localhost:8082
+              predicates:
+                - Path=/v3/api-docs/order-service
+              filters:
+                - RewritePath=/v3/api-docs/order-service, /v3/api-docs
+
+            # Route 3: Chuyển tiếp OpenAPI Docs của Auth Service
+            - id: auth-service-docs
+              uri: http://localhost:8083
+              predicates:
+                - Path=/v3/api-docs/auth-service
+              filters:
+                - RewritePath=/v3/api-docs/auth-service, /v3/api-docs
+
+            # Route 4: Chuyển tiếp các request nghiệp vụ Catalog Service
+            - id: catalog-service-api
+              uri: http://localhost:8081
+              predicates:
+                - Path=/api/v1/products/**
+
+            # Route 5: Chuyển tiếp các request nghiệp vụ Order Service
+            - id: order-service-api
+              uri: http://localhost:8082
+              predicates:
+                - Path=/api/v1/orders/**
+
+            # Route 6: Chuyển tiếp các request nghiệp vụ Auth Service
+            - id: auth-service-api
+              uri: ${AUTH_SERVICE_URL:http://localhost:8083}
               predicates:
                 - Path=/api/v1/auth/**
 
-          # Global CORS Filter cho Next.js Frontend (Web POS / Tablet KDS / Web Admin)
           globalcors:
             cors-configurations:
               '[/**]':
@@ -32,3 +68,17 @@ spring:
                 allowedHeaders: "*"
                 allowCredentials: true
                 maxAge: 3600
+
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    path: /swagger-ui.html
+    enabled: true
+    urls:
+      - name: Catalog Service
+        url: /v3/api-docs/catalog-service
+      - name: Order Service
+        url: /v3/api-docs/order-service
+      - name: Auth Service
+        url: /v3/api-docs/auth-service

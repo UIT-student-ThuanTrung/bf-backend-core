@@ -1,0 +1,94 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+    branches:
+      - main
+      - dev
+
+permissions:
+  pull-requests: read
+  contents: read
+
+jobs:
+  detect-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Detect file changes
+        uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            root:
+              - 'build.gradle'
+              - 'settings.gradle'
+              - 'gradle/**'
+              - '.github/workflows/**'
+            ai-service:
+              - 'ai-service/**'
+            api-gateway:
+              - 'api-gateway/**'
+            auth-service:
+              - 'auth-service/**'
+            cashflow-service:
+              - 'cashflow-service/**'
+            catalog-service:
+              - 'catalog-service/**'
+            inventory-service:
+              - 'inventory-service/**'
+            kitchen-service:
+              - 'kitchen-service/**'
+            order-service:
+              - 'order-service/**'
+            recipe-service:
+              - 'recipe-service/**'
+            table-service:
+              - 'table-service/**'
+
+      - name: Generate matrix
+        id: set-matrix
+        run: |
+          CHANGES='${{ steps.filter.outputs.changes }}'
+          # Nếu có thay đổi ở root (build.gradle hoặc cấu hình CI), trigger build cho tất cả các service
+          if echo "$CHANGES" | grep -q '"root"'; then
+            echo 'matrix=["ai-service","api-gateway","auth-service","cashflow-service","catalog-service","inventory-service","kitchen-service","order-service","recipe-service","table-service"]' >> $GITHUB_OUTPUT
+          else
+            # Ngược lại, chỉ trả về danh sách các service có thay đổi
+            echo "matrix=$CHANGES" >> $GITHUB_OUTPUT
+          fi
+
+  build-and-test:
+    needs: detect-changes
+    # Chỉ chạy job nếu matrix không rỗng (có ít nhất 1 service thay đổi)
+    if: ${{ needs.detect-changes.outputs.matrix != '[]' && needs.detect-changes.outputs.matrix != '' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.detect-changes.outputs.matrix) }}
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'gradle'
+
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Build and Test ${{ matrix.service }}
+        run: ./gradlew :${{ matrix.service }}:test

@@ -34,11 +34,11 @@ class ApiGatewayApplicationTests {
         assertThat(gatewayProperties.getRoutes()).isNotEmpty();
         assertThat(gatewayProperties.getRoutes())
                 .extracting("id")
-                .containsExactly("auth-service");
+                .contains("auth-service-api");
 
         var routes = routeLocator.getRoutes().collectList().block();
         assertThat(routes).isNotNull();
-        assertThat(routes).anyMatch(r -> "auth-service".equals(r.getId()));
+        assertThat(routes).anyMatch(r -> "auth-service-api".equals(r.getId()));
     }
 
     @Test
