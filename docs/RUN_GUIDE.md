@@ -162,11 +162,31 @@ Khi các service đã sẵn sàng:
 - **Spec thông qua Gateway**: [http://localhost:8080/v3/api-docs/catalog-service](http://localhost:8080/v3/api-docs/catalog-service)
 - **Spec trực tiếp tại service con**: [http://localhost:8081/v3/api-docs](http://localhost:8081/v3/api-docs)
 
+### 4. Kiểm tra Filters Pipeline & Rate Limiting bằng cURL / PowerShell
+- **Kiểm tra Correlation ID & Rate Limiting Headers**:
+  ```bash
+  curl -i http://localhost:8080/api/v1/products/1
+  ```
+  *Headers trả về sẽ có*: `X-Request-Id`, `X-RateLimit-Remaining`, `X-RateLimit-Replenish-Rate`, `X-RateLimit-Burst-Capacity`.
+
+- **Kiểm tra chặn Path Traversal (HTTP 400)**:
+  ```bash
+  curl -i http://localhost:8080/api/v1/products/../secret
+  ```
+
+- **Kiểm tra chặn Client bị cấm (HTTP 403)**:
+  ```bash
+  curl -i -H "X-Blocked-Client: true" http://localhost:8080/api/v1/products/1
+  ```
+
+- **Kiểm tra kích hoạt HTTP 429 Too Many Requests**:
+  Gửi liên tục vượt quá Burst Capacity cấu hình (mặc định 20 request/giây), Gateway sẽ trả về `HTTP 429` kèm header `Retry-After: 1`.
+
 ---
 
-## 🔬 7. Bước 5: Chạy Kiểm Thử Tự Động (Contract & Unit Tests)
+## 🔬 7. Bước 5: Chạy Kiểm Thử Tự Động (Contract, Filter & Rate Limiting Tests)
 
-Để xác thực tính tương thích hợp đồng giữa API Gateway và các microservices mà không cần khởi động hệ thống runtime:
+Để xác thực tính tương thích hợp đồng, bộ lọc bảo mật và rate limiting của API Gateway mà không cần khởi động hệ thống runtime:
 
 ```bash
 # 1. Sinh và chạy contract tests tại Provider (Catalog Service)
@@ -175,7 +195,7 @@ Khi các service đã sẵn sàng:
 # 2. Đóng gói & xuất bản Stub JAR lên kho cục bộ (~/.m2)
 .\gradlew.bat :catalog-service:verifierStubsJar :catalog-service:publishToMavenLocal
 
-# 3. Chạy Integration Test độc lập tại API Gateway với Stub Runner
+# 3. Chạy Integration Test tại API Gateway (bao gồm Stub Runner, Filters Pipeline & Token Bucket Rate Limiter)
 .\gradlew.bat :api-gateway:test
 
 # 4. Chạy toàn bộ test suite của 10 services

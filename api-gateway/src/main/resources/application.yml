@@ -4,6 +4,17 @@ server:
 spring:
   application:
     name: api-gateway
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2000ms
+
+gateway:
+  rate-limit:
+    replenish-rate: 10
+    burst-capacity: 20
+
   cloud:
     gateway:
       routes:

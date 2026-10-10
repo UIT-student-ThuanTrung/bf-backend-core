@@ -19,7 +19,7 @@ public class GatewayRoutesConfig {
 
                 // Route 2: Chuyển tiếp request nghiệp vụ Catalog Service
                 .route("catalog-service-api", r -> r
-                        .path("/api/v1/products/**")
+                        .path("/api/v1/products", "/api/v1/products/**")
                         .uri("http://localhost:8081"))
 
                 // Route 3: Chuyển tiếp OpenAPI Docs của Order Service
@@ -30,7 +30,7 @@ public class GatewayRoutesConfig {
 
                 // Route 4: Chuyển tiếp request nghiệp vụ Order Service
                 .route("order-service-api", r -> r
-                        .path("/api/v1/orders/**")
+                        .path("/api/v1/orders", "/api/v1/orders/**")
                         .uri("http://localhost:8082"))
 
                 // Route 5: Chuyển tiếp OpenAPI Docs của Auth Service
@@ -41,7 +41,7 @@ public class GatewayRoutesConfig {
 
                 // Route 6: Chuyển tiếp request nghiệp vụ Auth Service
                 .route("auth-service-api", r -> r
-                        .path("/api/v1/auth/**")
+                        .path("/api/v1/auth", "/api/v1/auth/**")
                         .uri("http://localhost:8083"))
                 .build();
     }

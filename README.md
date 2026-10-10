@@ -180,6 +180,29 @@ Hệ thống áp dụng Consumer-Driven Contract Testing để kiểm thử tín
   - Stub Runner tự động dựng WireMock HTTP Server tại port `8081` và nạp các mapping từ stubs jar.
   - `WebTestClient` gửi request qua cổng Gateway, Gateway định tuyến đến WireMock stub và nhận về kết quả hợp lệ mà không cần chạy server thật hay kết nối database.
 
+### 4. Bộ Lọc (Filters Pipeline) & Redis Token Bucket Rate Limiting
+API Gateway được thiết lập bộ lọc nhiều tầng (Pre/Post Filters Pipeline) và cơ chế giới hạn tần suất yêu cầu:
+- **Correlation ID & Access Logging (`CorrelationIdGlobalFilter`)**:
+  - Tự động sinh `X-Request-Id` (UUID) nếu client không truyền, hoặc bảo lưu correlation ID sẵn có.
+  - Truyền tiếp header xuống các downstream services và phản hồi ngược về client.
+  - Tính toán chính xác request latency (ms) và ghi structured access log.
+- **Bảo Mật & Kiểm Soát Request (`RequestValidationGlobalFilter`)**:
+  - Chặn tấn công **Path Traversal** (`..`, `//`) -> Trả về `HTTP 400 Bad Request`.
+  - Chặn **Malicious Injection / XSS / CRLF** trong headers -> Trả về `HTTP 400 Bad Request`.
+  - Chặn **Blacklisted Client** (`X-Blocked-Client: true`) -> Trả về `HTTP 403 Forbidden`.
+  - Giới hạn kích thước payload: chặn request vượt quá **10MB** -> Trả về `HTTP 413 Content Too Large`.
+  - Ràng buộc dữ liệu: bắt buộc header `Content-Type` đối với mutating methods (POST, PUT, PATCH) có body -> Trả về `HTTP 400 Bad Request`.
+- **Phân Tán Rate Limiting với Redis & Fallback Đàn Hồi (`RedisTokenBucketRateLimiter`)**:
+  - Triển khai thuật toán **Token Bucket** qua Redis Reactive và Lua Script nguyên tử.
+  - Cấu hình linh hoạt qua `application.yml` (`gateway.rate-limit.replenish-rate: 10`, `burst-capacity: 20`).
+  - Hỗ trợ phân bổ theo IP (`ipKeyResolver`) và User ID (`userKeyResolver`).
+  - Khi quá tải, Gateway phản hồi `HTTP 429 Too Many Requests` kèm đầy đủ headers tiêu chuẩn:
+    - `X-RateLimit-Remaining`: Số token còn khả dụng trong bucket.
+    - `X-RateLimit-Replenish-Rate`: Tốc độ hồi phục token mỗi giây.
+    - `X-RateLimit-Burst-Capacity`: Dung lượng tối đa của bucket.
+    - `Retry-After`: Thời gian chờ (giây) trước khi thử lại request.
+  - **Zero Downtime Fallback**: Tự động chuyển đổi sang Local In-Memory Token Bucket thread-safe (`AtomicLong`) khi Redis offline hoặc timeout, đảm bảo Gateway không bị gián đoạn hoạt động.
+
 ---
 
 ## 🧪 Quy trình Build, Publish Stub & Chạy Test trong CI/CD
@@ -204,7 +227,7 @@ Hệ thống áp dụng Consumer-Driven Contract Testing để kiểm thử tín
 
 ### Bước 3: Chạy Consumer Integration Test tại API Gateway
 ```bash
-# Chạy integration test của Gateway (tự động phụ thuộc và tải stubs đã publish):
+# Chạy integration test của Gateway (bao gồm Contract Testing, Filters Pipeline & Redis Rate Limiting):
 ./gradlew :api-gateway:test
 ```
 
