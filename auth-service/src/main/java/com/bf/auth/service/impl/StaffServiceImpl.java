@@ -39,6 +39,7 @@ public class StaffServiceImpl implements StaffService {
     private final UserRoleRepository userRoleRepository;
     private final PasswordEncoder passwordEncoder;
     private final StaffMapper staffMapper;
+    private final com.bf.auth.service.JwtTokenService jwtTokenService;
 
     @Override
     @Transactional
@@ -124,6 +125,10 @@ public class StaffServiceImpl implements StaffService {
         log.info("Staff user '{}' (ID: {}) authenticated successfully for tenant '{}'",
                 staff.getUsername(), staff.getId(), tenantId);
 
-        return staffMapper.toStaffLoginResponse(staff);
+        String token = jwtTokenService.generateStaffToken(staff, tenantId);
+        long expiresIn = jwtTokenService.getExpirationSeconds();
+
+        return staffMapper.toStaffLoginResponse(staff, token, "Bearer", expiresIn);
     }
 }
+

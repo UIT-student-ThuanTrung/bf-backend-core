@@ -58,8 +58,12 @@ class StaffServiceTenantIsolationTest {
     @Mock
     private PasswordEncoder passwordEncoder;
 
+    @Mock
+    private com.bf.auth.service.JwtTokenService jwtTokenService;
+
     @Spy
     private StaffMapper staffMapper = Mappers.getMapper(StaffMapper.class);
+
 
     @InjectMocks
     private StaffServiceImpl staffService;

@@ -138,7 +138,10 @@ class StaffControllerTest {
                 "Nguyễn Thị Thu Ngân",
                 "CASHIER",
                 UserStatus.ACTIVE,
-                Instant.now()
+                Instant.now(),
+                "mock.rsa256.jwt.token",
+                "Bearer",
+                28800L
         );
 
         when(staffService.loginStaff(eq(tenantId), any(StaffLoginRequest.class))).thenReturn(response);
@@ -152,7 +155,11 @@ class StaffControllerTest {
                 .andExpect(jsonPath("$.data.userId").value(userId.toString()))
                 .andExpect(jsonPath("$.data.tenantId").value(tenantId.toString()))
                 .andExpect(jsonPath("$.data.username").value("thungan1"))
-                .andExpect(jsonPath("$.data.roleCode").value("CASHIER"));
+                .andExpect(jsonPath("$.data.roleCode").value("CASHIER"))
+                .andExpect(jsonPath("$.data.accessToken").value("mock.rsa256.jwt.token"))
+                .andExpect(jsonPath("$.data.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.data.expiresIn").value(28800));
+
     }
 
     @Test
