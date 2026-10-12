@@ -36,8 +36,10 @@ build/
 ### VS Code ###
 .vscode/
 
+bin/
+**/bin/
+
 ### Documentation & Antigravity ###
-docs/
 .antigravity/
 antigravity/
 
