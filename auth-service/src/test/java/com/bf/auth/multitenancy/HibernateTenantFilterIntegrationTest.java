@@ -3,6 +3,7 @@ package com.bf.auth.multitenancy;
 import com.bf.auth.entity.User;
 import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.repository.UserRepository;
+import com.bf.common.multitenancy.TenantContextHolder;
 import jakarta.persistence.EntityManager;
 import org.hibernate.Session;
 import org.junit.jupiter.api.AfterEach;
@@ -68,7 +69,7 @@ class HibernateTenantFilterIntegrationTest {
 
     @AfterEach
     void tearDown() {
-        TenantContext.clear();
+        TenantContextHolder.clear();
         Session session = entityManager.unwrap(Session.class);
         if (session.getEnabledFilter(TenantFilterAspect.FILTER_NAME) != null) {
             session.disableFilter(TenantFilterAspect.FILTER_NAME);
@@ -122,7 +123,7 @@ class HibernateTenantFilterIntegrationTest {
     @DisplayName("IT-04: TenantEntityListener tự động gán tenantId từ TenantContext khi lưu Entity mới")
     void save_WhenTenantInContext_AutoPopulatesTenantId() {
         UUID newTenantId = UUID.randomUUID();
-        TenantContext.setTenantId(newTenantId);
+        TenantContextHolder.setTenantId(newTenantId);
 
         User newUser = new User();
         newUser.setUsername("new_staff");

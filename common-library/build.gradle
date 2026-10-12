@@ -1,0 +1,10 @@
+// common-library là thư viện dùng chung, không phải Spring Boot application.
+// Cần tắt bootJar (fat jar) và bật jar thường để các service khác có thể depend.
+bootJar.enabled = false
+jar.enabled = true
+
+dependencies {
+    // Không cần dependency ngoài — chỉ dùng Java standard library.
+    // Lombok đã được khai báo ở root build.gradle cho tất cả subprojects.
+}
+

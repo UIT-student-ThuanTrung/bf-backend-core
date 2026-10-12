@@ -1,5 +1,6 @@
 package com.bf.auth.multitenancy;
 
+import com.bf.common.multitenancy.TenantContextHolder;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -15,7 +16,7 @@ import java.util.UUID;
 
 /**
  * Filter chặn mọi HTTP request để đọc header 'X-Tenant-Id',
- * thiết lập TenantContext và giải phóng TenantContext trong khối finally.
+ * thiết lập TenantContextHolder và giải phóng context trong khối finally.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 5)
@@ -33,8 +34,8 @@ public class TenantContextFilter extends OncePerRequestFilter {
         if (headerValue != null && !headerValue.isBlank()) {
             try {
                 UUID tenantId = UUID.fromString(headerValue.trim());
-                TenantContext.setTenantId(tenantId);
-                log.debug("TenantContext bound with tenantId: {} from header {}", tenantId, TENANT_HEADER);
+                TenantContextHolder.setTenantId(tenantId);
+                log.debug("TenantContextHolder bound with tenantId: {} from header {}", tenantId, TENANT_HEADER);
             } catch (IllegalArgumentException ex) {
                 log.warn("Invalid format for header '{}': {}", TENANT_HEADER, headerValue);
                 response.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid " + TENANT_HEADER + " format. Must be a valid UUID.");
@@ -45,8 +46,8 @@ public class TenantContextFilter extends OncePerRequestFilter {
         try {
             filterChain.doFilter(request, response);
         } finally {
-            TenantContext.clear();
-            log.trace("TenantContext cleared for thread: {}", Thread.currentThread().getName());
+            TenantContextHolder.clear();
+            log.trace("TenantContextHolder cleared for thread: {}", Thread.currentThread().getName());
         }
     }
 }

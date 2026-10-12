@@ -1,6 +1,7 @@
 package com.bf.auth.multitenancy;
 
 import com.bf.auth.entity.User;
+import com.bf.common.multitenancy.TenantContextHolder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,14 +17,14 @@ class TenantEntityListenerTest {
 
     @AfterEach
     void tearDown() {
-        TenantContext.clear();
+        TenantContextHolder.clear();
     }
 
     @Test
     @DisplayName("TC-01: Tự động gán tenantId từ TenantContext khi entity chưa có tenantId")
     void prePersist_PopulatesTenantIdFromContext() {
         UUID tenantId = UUID.randomUUID();
-        TenantContext.setTenantId(tenantId);
+        TenantContextHolder.setTenantId(tenantId);
 
         User user = new User();
         user.setUsername("staff1");
@@ -38,7 +39,7 @@ class TenantEntityListenerTest {
     void prePersist_DoesNotOverwriteExistingTenantId() {
         UUID existingTenantId = UUID.randomUUID();
         UUID contextTenantId = UUID.randomUUID();
-        TenantContext.setTenantId(contextTenantId);
+        TenantContextHolder.setTenantId(contextTenantId);
 
         User user = new User();
         user.setTenantId(existingTenantId);
@@ -51,7 +52,7 @@ class TenantEntityListenerTest {
     @Test
     @DisplayName("TC-03: Không làm gì nếu TenantContext không có tenantId")
     void prePersist_WhenNoTenantInContext_RemainsNull() {
-        TenantContext.clear();
+        TenantContextHolder.clear();
 
         User user = new User();
         listener.prePersist(user);

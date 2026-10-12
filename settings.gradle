@@ -1,5 +1,6 @@
 rootProject.name = 'bf-backend-core'
 
+include 'common-library'
 include 'ai-service'
 include 'api-gateway'
 include 'auth-service'
