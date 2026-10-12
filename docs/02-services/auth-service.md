@@ -143,6 +143,19 @@ Toàn bộ response API đều được đóng gói theo chuẩn Envelope [`ApiR
   ```
 - **Response Data:** [`StaffResponse`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/dto/response/StaffResponse.java) (`userId`, `tenantId`, `username`, `fullName`, `roleCode`, `status: "ACTIVE"`).
 
+### 4.5. Đăng nhập nhân viên ca làm việc (Staff Login PIN)
+- **Endpoint:** `POST /api/v1/auth/staffs/login`
+- **Headers:** `X-Tenant-Id: <UUID gian hàng>`
+- **Controller:** [`StaffController.java#L47`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/controller/StaffController.java#L47)
+- **Request Body:** [`StaffLoginRequest`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/dto/request/StaffLoginRequest.java)
+  ```json
+  {
+    "username": "thuong",
+    "pin": "1234"
+  }
+  ```
+- **Response Data:** [`StaffLoginResponse`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/dto/response/StaffLoginResponse.java) (`userId`, `tenantId`, `username`, `fullName`, `roleCode`, `status: "ACTIVE"`, `authenticatedAt`).
+
 ---
 
 ## 5. Xử Lý Ngoại Lệ Tập Trung (Exception Handling)
@@ -151,9 +164,10 @@ Dịch vụ sử dụng [`GlobalExceptionHandler.java`](file:///d:/WorkSpace/Bus
 
 | Tên Ngoại Lệ | HTTP Status | Trường hợp kích hoạt |
 | :--- | :--- | :--- |
+| [`UnauthorizedException`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/exception/UnauthorizedException.java) | `HTTP 401 Unauthorized` | Nhân viên đăng nhập sai username, sai mã PIN 4 số, hoặc tài khoản đang bị khóa (`INACTIVE`). |
 | [`ResourceNotFoundException`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/exception/ResourceNotFoundException.java) | `HTTP 404 Not Found` | Không tìm thấy mã quán (`tenantCode`), không tìm thấy `tenantId` hoặc `ownerId`. |
 | [`DuplicateResourceException`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/exception/DuplicateResourceException.java) | `HTTP 409 Conflict` | Trùng Email/Số điện thoại chủ quán, trùng `tenantCode` đã có người đăng ký, hoặc trùng `username` nhân viên **trong cùng cửa hàng**. |
-| [`BadRequestException`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/exception/BadRequestException.java) | `HTTP 400 Bad Request` | Cửa hàng bị `INACTIVE` khi cố thêm nhân viên, hoặc dữ liệu nghiệp vụ không hợp lệ. |
+| [`BadRequestException`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/exception/BadRequestException.java) | `HTTP 400 Bad Request` | Cửa hàng bị `INACTIVE` khi cố thêm nhân viên hoặc xác thực, hoặc dữ liệu nghiệp vụ không hợp lệ. |
 | `MethodArgumentNotValidException` | `HTTP 400 Bad Request` | Dữ liệu vi phạm Bean Validation (Ví dụ: PIN không đúng 4 chữ số, email sai format). |
 
 ---
