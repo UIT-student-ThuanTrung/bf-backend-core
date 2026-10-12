@@ -1,10 +1,13 @@
 package com.bf.auth.controller;
 
 import com.bf.auth.dto.request.CreateStaffRequest;
+import com.bf.auth.dto.request.StaffLoginRequest;
+import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
 import com.bf.auth.entity.enums.StaffRole;
 import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.exception.GlobalExceptionHandler;
+import com.bf.auth.exception.UnauthorizedException;
 import com.bf.auth.service.StaffService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -119,5 +122,83 @@ class StaffControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.errors.pin").exists());
+    }
+
+    @Test
+    @DisplayName("US-02 [Staff Login]: POST /api/v1/auth/staffs/login should return 200 OK with valid credentials")
+    void loginStaff_Success() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+
+        StaffLoginRequest request = new StaffLoginRequest("thungan1", "1234");
+        StaffLoginResponse response = new StaffLoginResponse(
+                userId,
+                tenantId,
+                "thungan1",
+                "Nguyễn Thị Thu Ngân",
+                "CASHIER",
+                UserStatus.ACTIVE,
+                Instant.now()
+        );
+
+        when(staffService.loginStaff(eq(tenantId), any(StaffLoginRequest.class))).thenReturn(response);
+
+        mockMvc.perform(post("/api/v1/auth/staffs/login")
+                        .header("X-Tenant-Id", tenantId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.userId").value(userId.toString()))
+                .andExpect(jsonPath("$.data.tenantId").value(tenantId.toString()))
+                .andExpect(jsonPath("$.data.username").value("thungan1"))
+                .andExpect(jsonPath("$.data.roleCode").value("CASHIER"));
+    }
+
+    @Test
+    @DisplayName("US-02 [Staff Login]: POST /api/v1/auth/staffs/login should return 400 Bad Request when X-Tenant-Id is missing")
+    void loginStaff_MissingTenantHeader() throws Exception {
+        StaffLoginRequest request = new StaffLoginRequest("thungan1", "1234");
+
+        mockMvc.perform(post("/api/v1/auth/staffs/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.message").value("Required header 'X-Tenant-Id' is missing"));
+    }
+
+    @Test
+    @DisplayName("US-02 [Staff Login]: POST /api/v1/auth/staffs/login should return 400 Bad Request when PIN is not 4 digits")
+    void loginStaff_InvalidPin() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        StaffLoginRequest request = new StaffLoginRequest("thungan1", "123"); // 3 digits
+
+        mockMvc.perform(post("/api/v1/auth/staffs/login")
+                        .header("X-Tenant-Id", tenantId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errors.pin").exists());
+    }
+
+    @Test
+    @DisplayName("US-02 [Staff Login]: POST /api/v1/auth/staffs/login should return 401 Unauthorized when credentials invalid")
+    void loginStaff_Unauthorized() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        StaffLoginRequest request = new StaffLoginRequest("thungan1", "9999");
+
+        when(staffService.loginStaff(eq(tenantId), any(StaffLoginRequest.class)))
+                .thenThrow(new UnauthorizedException("Invalid username or PIN"));
+
+        mockMvc.perform(post("/api/v1/auth/staffs/login")
+                        .header("X-Tenant-Id", tenantId.toString())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.code").value(401))
+                .andExpect(jsonPath("$.message").value("Invalid username or PIN"));
     }
 }

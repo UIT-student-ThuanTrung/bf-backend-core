@@ -1,6 +1,8 @@
 package com.bf.auth.service;
 
 import com.bf.auth.dto.request.CreateStaffRequest;
+import com.bf.auth.dto.request.StaffLoginRequest;
+import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
 import com.bf.auth.entity.Role;
 import com.bf.auth.entity.Tenant;
@@ -12,6 +14,7 @@ import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.exception.BadRequestException;
 import com.bf.auth.exception.DuplicateResourceException;
 import com.bf.auth.exception.ResourceNotFoundException;
+import com.bf.auth.exception.UnauthorizedException;
 import com.bf.auth.mapper.StaffMapper;
 import com.bf.auth.repository.RoleRepository;
 import com.bf.auth.repository.TenantRepository;
@@ -172,5 +175,117 @@ class StaffServiceTest {
                 .hasMessageContaining("Store is not active");
 
         verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    @DisplayName("US-02 [Staff Login]: Should authenticate successfully with correct username and PIN")
+    void loginStaff_Success() {
+        StaffLoginRequest loginRequest = new StaffLoginRequest("thuong", "1234");
+        User staff = User.builder()
+                .id(sampleUserId)
+                .tenantId(sampleTenantId)
+                .username("thuong")
+                .passwordHash("$2a$10$hashedPin1234")
+                .fullName("Nguyễn Thị Thương")
+                .roleCode("CASHIER")
+                .status(UserStatus.ACTIVE)
+                .createdAt(Instant.now())
+                .build();
+
+        when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
+        when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "thuong")).thenReturn(Optional.of(staff));
+        when(passwordEncoder.matches("1234", "$2a$10$hashedPin1234")).thenReturn(true);
+
+        StaffLoginResponse response = staffService.loginStaff(sampleTenantId, loginRequest);
+
+        assertThat(response).isNotNull();
+        assertThat(response.userId()).isEqualTo(sampleUserId);
+        assertThat(response.tenantId()).isEqualTo(sampleTenantId);
+        assertThat(response.username()).isEqualTo("thuong");
+        assertThat(response.fullName()).isEqualTo("Nguyễn Thị Thương");
+        assertThat(response.roleCode()).isEqualTo("CASHIER");
+        assertThat(response.status()).isEqualTo(UserStatus.ACTIVE);
+        assertThat(response.authenticatedAt()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("US-02 [Staff Login]: Should throw ResourceNotFoundException when tenant does not exist")
+    void loginStaff_TenantNotFound() {
+        StaffLoginRequest loginRequest = new StaffLoginRequest("thuong", "1234");
+        when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> staffService.loginStaff(sampleTenantId, loginRequest))
+                .isInstanceOf(ResourceNotFoundException.class)
+                .hasMessageContaining("Store not found with ID");
+    }
+
+    @Test
+    @DisplayName("US-02 [Staff Login]: Should throw BadRequestException when tenant is inactive")
+    void loginStaff_TenantInactive() {
+        StaffLoginRequest loginRequest = new StaffLoginRequest("thuong", "1234");
+        Tenant inactiveTenant = Tenant.builder()
+                .id(sampleTenantId)
+                .status(TenantStatus.INACTIVE)
+                .build();
+        when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(inactiveTenant));
+
+        assertThatThrownBy(() -> staffService.loginStaff(sampleTenantId, loginRequest))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Store is not active");
+    }
+
+    @Test
+    @DisplayName("US-02 [Staff Login]: Should throw UnauthorizedException when username does not exist")
+    void loginStaff_UserNotFound() {
+        StaffLoginRequest loginRequest = new StaffLoginRequest("nonexistent", "1234");
+        when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
+        when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "nonexistent")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> staffService.loginStaff(sampleTenantId, loginRequest))
+                .isInstanceOf(UnauthorizedException.class)
+                .hasMessage("Invalid username or PIN");
+    }
+
+    @Test
+    @DisplayName("US-02 [Staff Login]: Should throw UnauthorizedException when staff is inactive")
+    void loginStaff_UserInactive() {
+        StaffLoginRequest loginRequest = new StaffLoginRequest("thuong", "1234");
+        User inactiveStaff = User.builder()
+                .id(sampleUserId)
+                .tenantId(sampleTenantId)
+                .username("thuong")
+                .passwordHash("$2a$10$hashedPin1234")
+                .status(UserStatus.INACTIVE)
+                .build();
+
+        when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
+        when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "thuong")).thenReturn(Optional.of(inactiveStaff));
+
+        assertThatThrownBy(() -> staffService.loginStaff(sampleTenantId, loginRequest))
+                .isInstanceOf(UnauthorizedException.class)
+                .hasMessage("Invalid username or PIN");
+
+        verify(passwordEncoder, never()).matches(any(), any());
+    }
+
+    @Test
+    @DisplayName("US-02 [Staff Login]: Should throw UnauthorizedException when PIN does not match")
+    void loginStaff_WrongPin() {
+        StaffLoginRequest loginRequest = new StaffLoginRequest("thuong", "9999");
+        User staff = User.builder()
+                .id(sampleUserId)
+                .tenantId(sampleTenantId)
+                .username("thuong")
+                .passwordHash("$2a$10$hashedPin1234")
+                .status(UserStatus.ACTIVE)
+                .build();
+
+        when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
+        when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "thuong")).thenReturn(Optional.of(staff));
+        when(passwordEncoder.matches("9999", "$2a$10$hashedPin1234")).thenReturn(false);
+
+        assertThatThrownBy(() -> staffService.loginStaff(sampleTenantId, loginRequest))
+                .isInstanceOf(UnauthorizedException.class)
+                .hasMessage("Invalid username or PIN");
     }
 }
