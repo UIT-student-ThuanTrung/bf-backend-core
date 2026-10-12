@@ -81,8 +81,9 @@ sequenceDiagram
     alt User không tồn tại HOẶC User INACTIVE HOẶC PIN không khớp
         Auth -->> POS: 401 Unauthorized ("Invalid username or PIN")
     else Hợp lệ
-        Auth -->> POS: 200 OK StaffLoginResponse {userId, tenantId, username, roleCode, status, authenticatedAt}
-        POS -->> Staff: Vào giao diện bán hàng / ca trực
+        Auth ->> Auth: Ký số RSA-256 JWT (tenant_id, role, sub, username)
+        Auth -->> POS: 200 OK StaffLoginResponse {accessToken, tokenType: "Bearer", expiresIn: 28800, userId, tenantId, ...}
+        POS -->> Staff: Lưu Bearer token & vào giao diện bán hàng / ca trực
     end
 ```
 
