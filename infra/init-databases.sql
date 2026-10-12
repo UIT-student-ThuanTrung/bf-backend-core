@@ -1,0 +1,4 @@
+-- Initialize separate databases for microservices (Database-per-Service pattern)
+CREATE DATABASE auth_db;
+CREATE DATABASE catalog_db;
+CREATE DATABASE order_db;

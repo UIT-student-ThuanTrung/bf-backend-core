@@ -1,0 +1,96 @@
+package com.bf.auth.service.impl;
+
+import com.bf.auth.dto.request.CreateStaffRequest;
+import com.bf.auth.dto.response.StaffResponse;
+import com.bf.auth.entity.Role;
+import com.bf.auth.entity.Tenant;
+import com.bf.auth.entity.User;
+import com.bf.auth.entity.UserRole;
+import com.bf.auth.entity.enums.TenantStatus;
+import com.bf.auth.entity.enums.UserStatus;
+import com.bf.auth.exception.BadRequestException;
+import com.bf.auth.exception.DuplicateResourceException;
+import com.bf.auth.exception.ResourceNotFoundException;
+import com.bf.auth.mapper.StaffMapper;
+import com.bf.auth.repository.RoleRepository;
+import com.bf.auth.repository.TenantRepository;
+import com.bf.auth.repository.UserRepository;
+import com.bf.auth.repository.UserRoleRepository;
+import com.bf.auth.service.StaffService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.UUID;
+
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class StaffServiceImpl implements StaffService {
+
+    private final UserRepository userRepository;
+    private final TenantRepository tenantRepository;
+    private final RoleRepository roleRepository;
+    private final UserRoleRepository userRoleRepository;
+    private final PasswordEncoder passwordEncoder;
+    private final StaffMapper staffMapper;
+
+    @Override
+    @Transactional
+    public StaffResponse createStaff(UUID tenantId, CreateStaffRequest request) {
+        log.info("Creating staff user '{}' with role '{}' for tenant '{}'",
+                request.username(), request.role(), tenantId);
+
+        // 1. Verify tenant exists and is active
+        Tenant tenant = tenantRepository.findById(tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Store not found with ID: " + tenantId));
+
+        if (tenant.getStatus() != TenantStatus.ACTIVE) {
+            throw new BadRequestException("Store is not active. Cannot add staff members.");
+        }
+
+        // 2. Check for duplicate username within the store (case-insensitive)
+        String normalizedUsername = request.username().toLowerCase().trim();
+        if (userRepository.existsByTenantIdAndUsernameIgnoreCase(tenantId, normalizedUsername)) {
+            throw new DuplicateResourceException("Username '" + request.username() + "' is already in use in this store");
+        }
+
+        // 3. Hash 4-digit PIN using BCrypt
+        String passwordHash = passwordEncoder.encode(request.pin());
+
+        // 4. Create and save User entity explicitly
+        User staff = User.builder()
+                .tenantId(tenantId)
+                .username(normalizedUsername)
+                .passwordHash(passwordHash)
+                .fullName(request.fullName().trim())
+                .roleCode(request.role().name())
+                .status(UserStatus.ACTIVE)
+                .build();
+
+        User savedStaff = userRepository.save(staff);
+
+        // 5. Assign role in user_roles table
+        Role role = roleRepository.findByRoleCode(request.role().name())
+                .orElseGet(() -> roleRepository.save(Role.builder()
+                        .roleCode(request.role().name())
+                        .roleName(request.role().name())
+                        .description("Staff role: " + request.role().name())
+                        .build()));
+
+        if (!userRoleRepository.existsByUserIdAndRoleId(savedStaff.getId(), role.getId())) {
+            userRoleRepository.save(UserRole.builder()
+                    .userId(savedStaff.getId())
+                    .roleId(role.getId())
+                    .build());
+        }
+
+        log.info("Staff user '{}' (ID: {}) created successfully for tenant '{}'",
+                savedStaff.getUsername(), savedStaff.getId(), tenantId);
+
+        // 6. Map to StaffResponse DTO
+        return staffMapper.toStaffResponse(savedStaff);
+    }
+}
