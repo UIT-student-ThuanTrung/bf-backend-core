@@ -119,3 +119,25 @@ Toàn bộ lược đồ multi-tenant của `auth-service` được xây dựng 
 3. [`V3__staff_unique_username_per_tenant.sql`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/resources/db/migration/V3__staff_unique_username_per_tenant.sql): Thiết lập Unique Index `(tenant_id, LOWER(username))` và ràng buộc các role nội bộ hợp lệ (`OWNER`, `CASHIER`, `KITCHEN`, `STOREKEEPER`).
 4. [`V4__add_owner_id_to_tenants.sql`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/resources/db/migration/V4__add_owner_id_to_tenants.sql): Bổ sung cột `owner_id` trong bảng `tenants` cho phép 1 chủ quán quản lý nhiều gian hàng.
 
+---
+
+## 6. Cơ Chế Cô Lập Tự Động Với Hibernate `@Filter` (Tầng ORM)
+
+Để củng cố nguyên tắc **Phòng thủ đa tầng (Defense-in-Depth)** và triệt tiêu nguy cơ bỏ sót `tenant_id` trong các câu query SELECT, hệ thống triển khai cơ chế lọc cấp session:
+
+```mermaid
+flowchart LR
+    HttpReq["HTTP Request\n(Header: X-Tenant-Id)"] --> ContextFilter["TenantContextFilter\n(Gán & Giải phóng ThreadLocal)"]
+    ContextFilter --> ServiceCall["@Transactional Service Layer"]
+    ServiceCall --> Aspect["TenantFilterAspect\n(session.enableFilter('tenantFilter'))"]
+    Aspect --> HQL["Hibernate HQL/JPQL Engine"]
+    HQL --> SQL["SQL Query sinh ra:\nSELECT ... WHERE tenant_id = ?"]
+```
+
+### Các thành phần chính:
+1. **[`BaseTenantEntity`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/entity/BaseTenantEntity.java):** Lớp cơ sở chứa `@FilterDef` và `@Filter(name = "tenantFilter", condition = "tenant_id = :tenantId")`. Mọi Entity nghiệp vụ đa khách thuê đều kế thừa từ lớp này.
+2. **[`TenantContext`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/multitenancy/TenantContext.java):** Quản lý `ThreadLocal<UUID>` cho `tenantId` và cờ `systemScope`, cung cấp các tiện ích scoped execution (`executeAsSystem`, `executeForTenant`).
+3. **[`TenantFilterAspect`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/multitenancy/TenantFilterAspect.java):** AOP Aspect tự động kích hoạt Hibernate filter trên `Session` hiện tại khi thực thi các phương thức Service / Repository / `@Transactional`.
+4. **[`TenantEntityListener`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/multitenancy/TenantEntityListener.java):** JPA EntityListener tự động điền `tenantId` từ context khi `INSERT` (`@PrePersist`).
+5. **[`TenantContextFilter`](file:///d:/WorkSpace/Bussiness-Platform/bf-backend-core/auth-service/src/main/java/com/bf/auth/multitenancy/TenantContextFilter.java):** HTTP Filter đọc header `X-Tenant-Id`, kiểm tra UUID và giải phóng `TenantContext` trong khối `finally`.
+

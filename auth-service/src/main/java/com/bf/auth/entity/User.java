@@ -25,15 +25,11 @@ import java.util.UUID;
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
-@Builder
-public class User {
+public class User extends BaseTenantEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
-
-    @Column(name = "tenant_id")
-    private UUID tenantId;
 
     @Column(name = "username", nullable = false, length = 100)
     private String username;
@@ -55,11 +51,25 @@ public class User {
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", length = 30)
-    @Builder.Default
     private UserStatus status = UserStatus.ACTIVE;
 
     @Column(name = "created_at", updatable = false)
     private Instant createdAt;
+
+    @Builder
+    public User(UUID id, UUID tenantId, String username, String email, String phone,
+                String passwordHash, String fullName, String roleCode, UserStatus status, Instant createdAt) {
+        this.id = id;
+        setTenantId(tenantId);
+        this.username = username;
+        this.email = email;
+        this.phone = phone;
+        this.passwordHash = passwordHash;
+        this.fullName = fullName;
+        this.roleCode = roleCode;
+        this.status = status != null ? status : UserStatus.ACTIVE;
+        this.createdAt = createdAt;
+    }
 
     @PrePersist
     protected void onCreate() {
