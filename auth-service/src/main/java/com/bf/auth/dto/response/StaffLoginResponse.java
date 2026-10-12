@@ -12,6 +12,8 @@ public record StaffLoginResponse(
     String fullName,
     String roleCode,
     UserStatus status,
-    Instant authenticatedAt
+    Instant authenticatedAt,
+    String accessToken,
+    String tokenType,
+    Long expiresIn
 ) {}
-

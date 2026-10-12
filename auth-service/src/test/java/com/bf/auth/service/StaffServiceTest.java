@@ -60,11 +60,15 @@ class StaffServiceTest {
     @Mock
     private PasswordEncoder passwordEncoder;
 
+    @Mock
+    private JwtTokenService jwtTokenService;
+
     @Spy
     private StaffMapper staffMapper = Mappers.getMapper(StaffMapper.class);
 
     @InjectMocks
     private StaffServiceImpl staffService;
+
 
     private UUID sampleTenantId;
     private UUID sampleUserId;
@@ -195,6 +199,8 @@ class StaffServiceTest {
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
         when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "thuong")).thenReturn(Optional.of(staff));
         when(passwordEncoder.matches("1234", "$2a$10$hashedPin1234")).thenReturn(true);
+        when(jwtTokenService.generateStaffToken(staff, sampleTenantId)).thenReturn("mock.rsa256.jwt.token");
+        when(jwtTokenService.getExpirationSeconds()).thenReturn(28800L);
 
         StaffLoginResponse response = staffService.loginStaff(sampleTenantId, loginRequest);
 
@@ -206,7 +212,11 @@ class StaffServiceTest {
         assertThat(response.roleCode()).isEqualTo("CASHIER");
         assertThat(response.status()).isEqualTo(UserStatus.ACTIVE);
         assertThat(response.authenticatedAt()).isNotNull();
+        assertThat(response.accessToken()).isEqualTo("mock.rsa256.jwt.token");
+        assertThat(response.tokenType()).isEqualTo("Bearer");
+        assertThat(response.expiresIn()).isEqualTo(28800L);
     }
+
 
     @Test
     @DisplayName("US-02 [Staff Login]: Should throw ResourceNotFoundException when tenant does not exist")

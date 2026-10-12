@@ -14,6 +14,8 @@ public interface StaffMapper {
 
     @Mapping(target = "userId", source = "user.id")
     @Mapping(target = "authenticatedAt", expression = "java(java.time.Instant.now())")
-    StaffLoginResponse toStaffLoginResponse(User user);
+    @Mapping(target = "accessToken", source = "accessToken")
+    @Mapping(target = "tokenType", source = "tokenType")
+    @Mapping(target = "expiresIn", source = "expiresIn")
+    StaffLoginResponse toStaffLoginResponse(User user, String accessToken, String tokenType, Long expiresIn);
 }
-
