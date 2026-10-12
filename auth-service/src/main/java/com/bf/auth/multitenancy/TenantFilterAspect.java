@@ -1,5 +1,6 @@
 package com.bf.auth.multitenancy;
 
+import com.bf.common.multitenancy.TenantContextHolder;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -38,7 +39,7 @@ public class TenantFilterAspect {
             return;
         }
 
-        if (TenantContext.isSystemScope()) {
+        if (TenantContextHolder.isSystemScope()) {
             if (session.getEnabledFilter(FILTER_NAME) != null) {
                 session.disableFilter(FILTER_NAME);
                 log.debug("System scope active: disabled Hibernate filter '{}'", FILTER_NAME);
@@ -46,7 +47,7 @@ public class TenantFilterAspect {
             return;
         }
 
-        UUID tenantId = TenantContext.getTenantId();
+        UUID tenantId = TenantContextHolder.getTenantId();
         if (tenantId != null) {
             session.enableFilter(FILTER_NAME).setParameter(PARAM_TENANT_ID, tenantId);
             log.debug("Enabled Hibernate filter '{}' with tenantId: {}", FILTER_NAME, tenantId);

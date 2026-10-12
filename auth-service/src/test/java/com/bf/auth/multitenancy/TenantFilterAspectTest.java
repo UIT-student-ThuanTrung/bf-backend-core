@@ -1,5 +1,6 @@
 package com.bf.auth.multitenancy;
 
+import com.bf.common.multitenancy.TenantContextHolder;
 import jakarta.persistence.EntityManager;
 import org.hibernate.Filter;
 import org.hibernate.Session;
@@ -38,14 +39,14 @@ class TenantFilterAspectTest {
 
     @AfterEach
     void tearDown() {
-        TenantContext.clear();
+        TenantContextHolder.clear();
     }
 
     @Test
     @DisplayName("TC-01: Khi có tenantId trong context, aspect tự động enableFilter và setParameter")
     void applyTenantFilter_WithTenantId_EnablesFilter() {
         UUID tenantId = UUID.randomUUID();
-        TenantContext.setTenantId(tenantId);
+        TenantContextHolder.setTenantId(tenantId);
 
         when(session.enableFilter("tenantFilter")).thenReturn(filter);
 
@@ -58,7 +59,7 @@ class TenantFilterAspectTest {
     @Test
     @DisplayName("TC-02: Khi có cờ systemScope, aspect tự động disableFilter để truy cập toàn hệ thống")
     void applyTenantFilter_WithSystemScope_DisablesFilter() {
-        TenantContext.setSystemScope(true);
+        TenantContextHolder.setSystemScope(true);
         when(session.getEnabledFilter("tenantFilter")).thenReturn(filter);
 
         aspect.applyTenantFilter();
@@ -70,7 +71,7 @@ class TenantFilterAspectTest {
     @Test
     @DisplayName("TC-03: Khi không có tenantId và không có systemScope, aspect vô hiệu hóa filter nếu đang mở")
     void applyTenantFilter_WithoutTenantId_DisablesFilter() {
-        TenantContext.clear();
+        TenantContextHolder.clear();
         when(session.getEnabledFilter("tenantFilter")).thenReturn(filter);
 
         aspect.applyTenantFilter();

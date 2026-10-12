@@ -1,5 +1,6 @@
 package com.bf.auth.multitenancy;
 
+import com.bf.common.multitenancy.TenantContextHolder;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletResponse;
@@ -22,11 +23,11 @@ class TenantContextFilterTest {
 
     @AfterEach
     void tearDown() {
-        TenantContext.clear();
+        TenantContextHolder.clear();
     }
 
     @Test
-    @DisplayName("TC-01: Header X-Tenant-Id hợp lệ được bind vào TenantContext và clear sau khi hoàn tất request")
+    @DisplayName("TC-01: Header X-Tenant-Id hợp lệ được bind vào TenantContextHolder và clear sau khi hoàn tất request")
     void doFilter_ValidTenantHeader_SetsAndClearsContext() throws ServletException, IOException {
         UUID expectedTenantId = UUID.randomUUID();
         MockHttpServletRequest request = new MockHttpServletRequest();
@@ -34,12 +35,12 @@ class TenantContextFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
 
         AtomicReference<UUID> capturedTenantId = new AtomicReference<>();
-        FilterChain chain = (req, res) -> capturedTenantId.set(TenantContext.getTenantId());
+        FilterChain chain = (req, res) -> capturedTenantId.set(TenantContextHolder.getTenantId());
 
         filter.doFilter(request, response, chain);
 
         assertThat(capturedTenantId.get()).isEqualTo(expectedTenantId);
-        assertThat(TenantContext.getTenantId()).isNull();
+        assertThat(TenantContextHolder.getTenantId()).isNull();
         assertThat(response.getStatus()).isEqualTo(HttpServletResponse.SC_OK);
     }
 
@@ -57,22 +58,22 @@ class TenantContextFilterTest {
 
         assertThat(response.getStatus()).isEqualTo(HttpServletResponse.SC_BAD_REQUEST);
         assertThat(chainCalled.get()).isFalse();
-        assertThat(TenantContext.getTenantId()).isNull();
+        assertThat(TenantContextHolder.getTenantId()).isNull();
     }
 
     @Test
-    @DisplayName("TC-03: Không có header X-Tenant-Id thì request vẫn tiếp tục với TenantContext null và clear trong finally")
+    @DisplayName("TC-03: Không có header X-Tenant-Id thì request vẫn tiếp tục với TenantContextHolder null và clear trong finally")
     void doFilter_NoTenantHeader_ProceedsWithNullContext() throws ServletException, IOException {
         MockHttpServletRequest request = new MockHttpServletRequest();
         MockHttpServletResponse response = new MockHttpServletResponse();
 
         AtomicReference<UUID> capturedTenantId = new AtomicReference<>(UUID.randomUUID());
-        FilterChain chain = (req, res) -> capturedTenantId.set(TenantContext.getTenantId());
+        FilterChain chain = (req, res) -> capturedTenantId.set(TenantContextHolder.getTenantId());
 
         filter.doFilter(request, response, chain);
 
         assertThat(capturedTenantId.get()).isNull();
-        assertThat(TenantContext.getTenantId()).isNull();
+        assertThat(TenantContextHolder.getTenantId()).isNull();
         assertThat(response.getStatus()).isEqualTo(HttpServletResponse.SC_OK);
     }
 }
