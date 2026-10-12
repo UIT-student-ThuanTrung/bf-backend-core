@@ -40,3 +40,13 @@ build/
 docs/
 .antigravity/
 antigravity/
+
+### Local agent instructions and skills ###
+/AGENT.md
+/AGENTS.md
+/.agent/skills/
+/.agents/skills/
+/.claude/skills/
+.agent/
+GEMINI.md
+
