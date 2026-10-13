@@ -1,12 +1,12 @@
 package com.bf.catalog.dto.request;
 
 import com.bf.catalog.dto.options.OptionsConfig;
+import com.bf.catalog.entity.enums.ProductStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
@@ -43,7 +43,6 @@ public record UpdateProductRequest(
     @Schema(description = "Đánh dấu nếu đây là Topping bán kèm")
     Boolean isTopping,
 
-    @Schema(description = "Trạng thái kinh doanh", example = "ACTIVE", allowableValues = {"ACTIVE", "OUT_OF_STOCK", "INACTIVE"})
-    @Pattern(regexp = "^(ACTIVE|OUT_OF_STOCK|INACTIVE)$", message = "Status must be ACTIVE, OUT_OF_STOCK, or INACTIVE")
-    String status
+    @Schema(description = "Trạng thái kinh doanh", example = "ACTIVE")
+    ProductStatus status
 ) {}

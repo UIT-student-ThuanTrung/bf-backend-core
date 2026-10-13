@@ -1,5 +1,6 @@
 package com.bf.catalog.dto.response;
 
+import com.bf.catalog.entity.enums.CategoryStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.time.Instant;
@@ -26,7 +27,7 @@ public record CategoryResponse(
     int displayOrder,
 
     @Schema(description = "Trạng thái danh mục", example = "ACTIVE")
-    String status,
+    CategoryStatus status,
 
     @Schema(description = "Thời điểm tạo")
     Instant createdAt,

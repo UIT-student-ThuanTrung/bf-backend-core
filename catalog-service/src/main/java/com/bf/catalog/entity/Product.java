@@ -1,6 +1,7 @@
 package com.bf.catalog.entity;
 
 import com.bf.catalog.dto.options.OptionsConfig;
+import com.bf.catalog.entity.enums.ProductStatus;
 import jakarta.persistence.*;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -57,9 +58,10 @@ public class Product {
     @Builder.Default
     private boolean isTopping = false;
 
+    @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 30)
     @Builder.Default
-    private String status = "ACTIVE";
+    private ProductStatus status = ProductStatus.ACTIVE;
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)

@@ -1,5 +1,6 @@
 package com.bf.catalog.entity;
 
+import com.bf.catalog.entity.enums.CategoryStatus;
 import jakarta.persistence.*;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -39,9 +40,10 @@ public class Category {
     @Builder.Default
     private int displayOrder = 0;
 
+    @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 30)
     @Builder.Default
-    private String status = "ACTIVE";
+    private CategoryStatus status = CategoryStatus.ACTIVE;
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)

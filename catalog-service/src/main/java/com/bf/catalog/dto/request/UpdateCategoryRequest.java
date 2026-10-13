@@ -1,8 +1,8 @@
 package com.bf.catalog.dto.request;
 
+import com.bf.catalog.entity.enums.CategoryStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 @Schema(description = "Yêu cầu cập nhật thông tin danh mục món ăn")
@@ -19,7 +19,6 @@ public record UpdateCategoryRequest(
     @Schema(description = "Thứ tự hiển thị trên menu POS", example = "1")
     Integer displayOrder,
 
-    @Schema(description = "Trạng thái danh mục", example = "ACTIVE", allowableValues = {"ACTIVE", "INACTIVE"})
-    @Pattern(regexp = "^(ACTIVE|INACTIVE)$", message = "Status must be ACTIVE or INACTIVE")
-    String status
+    @Schema(description = "Trạng thái danh mục", example = "ACTIVE")
+    CategoryStatus status
 ) {}

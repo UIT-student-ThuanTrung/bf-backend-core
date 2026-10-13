@@ -1,6 +1,7 @@
 package com.bf.catalog.dto.response;
 
 import com.bf.catalog.dto.options.OptionsConfig;
+import com.bf.catalog.entity.enums.ProductStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
@@ -43,7 +44,7 @@ public record ProductInfoResponse(
     boolean isTopping,
 
     @Schema(description = "Trạng thái sẵn sàng phục vụ", example = "ACTIVE")
-    String status,
+    ProductStatus status,
 
     @Schema(description = "Thời điểm tạo")
     Instant createdAt,
