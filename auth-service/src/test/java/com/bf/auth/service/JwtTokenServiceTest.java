@@ -1,0 +1,120 @@
+package com.bf.auth.service;
+
+import com.bf.auth.config.JwtProperties;
+import com.bf.auth.config.RsaKeyProvider;
+import com.bf.auth.entity.User;
+import com.bf.auth.entity.enums.UserStatus;
+import com.bf.auth.service.impl.JwtTokenServiceImpl;
+import com.nimbusds.jose.crypto.RSASSAVerifier;
+import com.nimbusds.jwt.SignedJWT;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.core.io.DefaultResourceLoader;
+
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
+import java.util.Date;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.when;
+
+@ExtendWith(MockitoExtension.class)
+class JwtTokenServiceTest {
+
+    private JwtProperties jwtProperties;
+    private JwtTokenService jwtTokenService;
+
+    @Mock
+    private RsaKeyProvider rsaKeyProvider;
+
+    private RSAPublicKey publicKey;
+    private RSAPrivateKey privateKey;
+    private UUID sampleUserId;
+    private UUID sampleTenantId;
+    private User sampleStaff;
+
+    @BeforeEach
+    void setUp() throws Exception {
+        // Generate test RSA KeyPair
+        KeyPairGenerator keyPairGen = KeyPairGenerator.getInstance("RSA");
+        keyPairGen.initialize(2048);
+        KeyPair keyPair = keyPairGen.generateKeyPair();
+        publicKey = (RSAPublicKey) keyPair.getPublic();
+        privateKey = (RSAPrivateKey) keyPair.getPrivate();
+
+        jwtProperties = new JwtProperties();
+        jwtProperties.setIssuer("bf-auth-service");
+        jwtProperties.setKeyId("bf-auth-key-v1");
+        jwtProperties.setExpirationSeconds(28800L);
+
+        when(rsaKeyProvider.getPrivateKey()).thenReturn(privateKey);
+
+        jwtTokenService = new JwtTokenServiceImpl(jwtProperties, rsaKeyProvider);
+
+        sampleUserId = UUID.randomUUID();
+        sampleTenantId = UUID.randomUUID();
+        sampleStaff = User.builder()
+                .id(sampleUserId)
+                .tenantId(sampleTenantId)
+                .username("thungan")
+                .fullName("Nguyễn Thị Thu Ngân")
+                .roleCode("CASHIER")
+                .status(UserStatus.ACTIVE)
+                .build();
+    }
+
+    @Test
+    @DisplayName("JWT: Should generate valid RSA-256 JWT with correct claims, header, and signature")
+    void generateStaffToken_ValidPayloadAndSignature() throws Exception {
+        String token = jwtTokenService.generateStaffToken(sampleStaff, sampleTenantId);
+
+        assertThat(token).isNotBlank();
+
+        SignedJWT signedJWT = SignedJWT.parse(token);
+
+        // Verify Header
+        assertThat(signedJWT.getHeader().getAlgorithm().getName()).isEqualTo("RS256");
+        assertThat(signedJWT.getHeader().getKeyID()).isEqualTo("bf-auth-key-v1");
+        assertThat(signedJWT.getHeader().getType().getType()).isEqualTo("JWT");
+
+        // Verify Signature with Public Key
+        RSASSAVerifier verifier = new RSASSAVerifier(publicKey);
+        assertThat(signedJWT.verify(verifier)).isTrue();
+
+        // Verify Claims
+        var claims = signedJWT.getJWTClaimsSet();
+        assertThat(claims.getSubject()).isEqualTo(sampleUserId.toString());
+        assertThat(claims.getIssuer()).isEqualTo("bf-auth-service");
+        assertThat(claims.getStringClaim("tenant_id")).isEqualTo(sampleTenantId.toString());
+        assertThat(claims.getStringClaim("role")).isEqualTo("CASHIER");
+        assertThat(claims.getStringClaim("username")).isEqualTo("thungan");
+        assertThat(claims.getStringClaim("full_name")).isEqualTo("Nguyễn Thị Thu Ngân");
+        assertThat(claims.getJWTID()).isNotBlank();
+        assertThat(claims.getIssueTime()).isBeforeOrEqualTo(new Date());
+        assertThat(claims.getExpirationTime()).isAfter(new Date());
+
+        long durationSeconds = (claims.getExpirationTime().getTime() - claims.getIssueTime().getTime()) / 1000;
+        assertThat(durationSeconds).isEqualTo(28800L);
+    }
+
+    @Test
+    @DisplayName("JWT: Should support custom token duration configured for shift staff")
+    void generateStaffToken_CustomShiftExpiration() throws Exception {
+        long customDurationSeconds = 14400L; // 4 hours
+        String token = jwtTokenService.generateStaffToken(sampleStaff, sampleTenantId, customDurationSeconds);
+
+        SignedJWT signedJWT = SignedJWT.parse(token);
+        var claims = signedJWT.getJWTClaimsSet();
+
+        long durationSeconds = (claims.getExpirationTime().getTime() - claims.getIssueTime().getTime()) / 1000;
+        assertThat(durationSeconds).isEqualTo(customDurationSeconds);
+    }
+}
+

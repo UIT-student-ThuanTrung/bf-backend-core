@@ -1,6 +1,8 @@
 package com.bf.auth.service.impl;
 
 import com.bf.auth.dto.request.CreateStaffRequest;
+import com.bf.auth.dto.request.StaffLoginRequest;
+import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
 import com.bf.auth.entity.Role;
 import com.bf.auth.entity.Tenant;
@@ -11,6 +13,7 @@ import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.exception.BadRequestException;
 import com.bf.auth.exception.DuplicateResourceException;
 import com.bf.auth.exception.ResourceNotFoundException;
+import com.bf.auth.exception.UnauthorizedException;
 import com.bf.auth.mapper.StaffMapper;
 import com.bf.auth.repository.RoleRepository;
 import com.bf.auth.repository.TenantRepository;
@@ -36,6 +39,7 @@ public class StaffServiceImpl implements StaffService {
     private final UserRoleRepository userRoleRepository;
     private final PasswordEncoder passwordEncoder;
     private final StaffMapper staffMapper;
+    private final com.bf.auth.service.JwtTokenService jwtTokenService;
 
     @Override
     @Transactional
@@ -93,4 +97,38 @@ public class StaffServiceImpl implements StaffService {
         // 6. Map to StaffResponse DTO
         return staffMapper.toStaffResponse(savedStaff);
     }
+
+    @Override
+    @Transactional(readOnly = true)
+    public StaffLoginResponse loginStaff(UUID tenantId, StaffLoginRequest request) {
+        log.info("Staff login attempt for username '{}' in tenant '{}'", request.username(), tenantId);
+
+        // 1. Verify tenant exists and is active
+        Tenant tenant = tenantRepository.findById(tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Store not found with ID: " + tenantId));
+
+        if (tenant.getStatus() != TenantStatus.ACTIVE) {
+            throw new BadRequestException("Store is not active. Cannot authenticate staff members.");
+        }
+
+        // 2. Query staff user by tenantId and normalized username
+        String normalizedUsername = request.username().toLowerCase().trim();
+        User staff = userRepository.findByTenantIdAndUsernameIgnoreCase(tenantId, normalizedUsername)
+                .orElseThrow(() -> new UnauthorizedException("Invalid username or PIN"));
+
+        // 3. Check staff status and verify 4-digit PIN hash
+        if (staff.getStatus() != UserStatus.ACTIVE || !passwordEncoder.matches(request.pin(), staff.getPasswordHash())) {
+            log.warn("Failed staff login attempt for username '{}' in tenant '{}'", normalizedUsername, tenantId);
+            throw new UnauthorizedException("Invalid username or PIN");
+        }
+
+        log.info("Staff user '{}' (ID: {}) authenticated successfully for tenant '{}'",
+                staff.getUsername(), staff.getId(), tenantId);
+
+        String token = jwtTokenService.generateStaffToken(staff, tenantId);
+        long expiresIn = jwtTokenService.getExpirationSeconds();
+
+        return staffMapper.toStaffLoginResponse(staff, token, "Bearer", expiresIn);
+    }
 }
+

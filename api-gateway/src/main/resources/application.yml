@@ -4,6 +4,11 @@ server:
 spring:
   application:
     name: api-gateway
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2000ms
 
   cloud:
     gateway:
@@ -12,7 +17,7 @@ spring:
           routes:
             # Route 1: Chuyển tiếp OpenAPI Docs của Catalog Service
             - id: catalog-service-docs
-              uri: http://localhost:8081
+              uri: ${CATALOG_SERVICE_URL:http://localhost:8081}
               predicates:
                 - Path=/v3/api-docs/catalog-service
               filters:
@@ -20,7 +25,7 @@ spring:
 
             # Route 2: Chuyển tiếp OpenAPI Docs của Order Service
             - id: order-service-docs
-              uri: http://localhost:8082
+              uri: ${ORDER_SERVICE_URL:http://localhost:8082}
               predicates:
                 - Path=/v3/api-docs/order-service
               filters:
@@ -28,7 +33,7 @@ spring:
 
             # Route 3: Chuyển tiếp OpenAPI Docs của Auth Service
             - id: auth-service-docs
-              uri: http://localhost:8083
+              uri: ${AUTH_SERVICE_URL:http://localhost:8083}
               predicates:
                 - Path=/v3/api-docs/auth-service
               filters:
@@ -36,13 +41,13 @@ spring:
 
             # Route 4: Chuyển tiếp các request nghiệp vụ Catalog Service
             - id: catalog-service-api
-              uri: http://localhost:8081
+              uri: ${CATALOG_SERVICE_URL:http://localhost:8081}
               predicates:
                 - Path=/api/v1/products/**, /api/v1/categories/**
 
             # Route 5: Chuyển tiếp các request nghiệp vụ Order Service
             - id: order-service-api
-              uri: http://localhost:8082
+              uri: ${ORDER_SERVICE_URL:http://localhost:8082}
               predicates:
                 - Path=/api/v1/orders/**
 
@@ -68,6 +73,11 @@ spring:
                 allowedHeaders: "*"
                 allowCredentials: true
                 maxAge: 3600
+
+gateway:
+  rate-limit:
+    replenish-rate: 10
+    burst-capacity: 20
 
 springdoc:
   api-docs:

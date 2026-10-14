@@ -36,7 +36,25 @@ build/
 ### VS Code ###
 .vscode/
 
+bin/
+**/bin/
+
 ### Documentation & Antigravity ###
-docs/
 .antigravity/
 antigravity/
+
+### Local agent instructions and skills ###
+/AGENT.md
+/AGENTS.md
+/.agent/skills/
+/.agents/skills/
+/.claude/skills/
+.agent/
+GEMINI.md
+
+### JVM Crash Logs ###
+hs_err_pid*.log
+replay_pid*.log
+
+### docs: 
+docs/
