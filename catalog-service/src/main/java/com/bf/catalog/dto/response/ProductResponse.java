@@ -9,7 +9,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 @Schema(description = "Thông tin chi tiết món ăn / sản phẩm trong thực đơn")
-public record ProductInfoResponse(
+public record ProductResponse(
     @Schema(description = "ID món ăn (UUID)", example = "f5a6b7c8-7c2b-4c71-a7a3-e857f2a35344")
     UUID id,
 

@@ -70,4 +70,12 @@ public class Product {
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
+
+    public boolean getIsTopping() {
+        return isTopping;
+    }
+
+    public void setIsTopping(boolean isTopping) {
+        this.isTopping = isTopping;
+    }
 }

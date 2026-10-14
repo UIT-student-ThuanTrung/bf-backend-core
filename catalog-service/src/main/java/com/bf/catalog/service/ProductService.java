@@ -1,6 +1,6 @@
 package com.bf.catalog.service;
 
-import com.bf.catalog.dto.ProductResponse;
+import com.bf.catalog.dto.response.ProductResponse;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;

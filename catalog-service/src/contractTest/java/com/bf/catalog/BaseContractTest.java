@@ -1,7 +1,6 @@
 package com.bf.catalog;
 
 import com.bf.catalog.controller.ProductController;
-import com.bf.catalog.dto.ProductResponse;
 import com.bf.catalog.service.ProductService;
 import io.restassured.module.mockmvc.RestAssuredMockMvc;
 import org.junit.jupiter.api.BeforeEach;

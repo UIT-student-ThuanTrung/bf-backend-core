@@ -1,6 +1,5 @@
 package com.bf.catalog.controller;
 
-import com.bf.catalog.dto.ProductResponse;
 import com.bf.catalog.service.ProductService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
