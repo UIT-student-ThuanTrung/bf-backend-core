@@ -31,6 +31,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @AutoConfigureStubRunner
 public class GatewayFiltersAndRateLimitingIntegrationTest {
 
+    private static final String PRODUCT_DETAIL_URI = "/api/v1/products/f5a6b7c8-7c2b-4c71-a7a3-e857f2a35344";
+
     @LocalServerPort
     private int port;
 
@@ -50,7 +52,7 @@ public class GatewayFiltersAndRateLimitingIntegrationTest {
     @DisplayName("Filter Test 1: Sinh mới X-Request-Id khi client không truyền lên")
     public void testCorrelationIdGeneratedWhenMissing() {
         webTestClient.get()
-                .uri("/api/v1/products/1")
+                .uri(PRODUCT_DETAIL_URI)
                 .exchange()
                 .expectStatus().isOk()
                 .expectHeader().value("X-Request-Id", val -> {
@@ -64,7 +66,7 @@ public class GatewayFiltersAndRateLimitingIntegrationTest {
     public void testCorrelationIdPreservedWhenPresent() {
         String customId = "trace-client-custom-99999";
         webTestClient.get()
-                .uri("/api/v1/products/1")
+                .uri(PRODUCT_DETAIL_URI)
                 .header("X-Request-Id", customId)
                 .exchange()
                 .expectStatus().isOk()
@@ -150,7 +152,7 @@ public class GatewayFiltersAndRateLimitingIntegrationTest {
     @DisplayName("Rate Limit Test 8: Đính kèm đầy đủ Rate Limiting Headers khi request hợp lệ")
     public void testRateLimitingHeadersPresentOnAllowedRequest() {
         webTestClient.get()
-                .uri("/api/v1/products/1")
+                .uri(PRODUCT_DETAIL_URI)
                 .exchange()
                 .expectStatus().isOk()
                 .expectHeader().exists("X-RateLimit-Replenish-Rate")
@@ -170,7 +172,7 @@ public class GatewayFiltersAndRateLimitingIntegrationTest {
         // Bắn 3 requests đầu tiên -> Hợp lệ (200 OK)
         for (int i = 0; i < 3; i++) {
             webTestClient.get()
-                    .uri("/api/v1/products/1")
+                    .uri(PRODUCT_DETAIL_URI)
                     .header("X-Forwarded-For", testIp)
                     .exchange()
                     .expectStatus().isOk();
@@ -178,7 +180,7 @@ public class GatewayFiltersAndRateLimitingIntegrationTest {
 
         // Request thứ 4 -> Vượt quá capacity 3 -> Chặn với HTTP 429
         webTestClient.get()
-                .uri("/api/v1/products/1")
+                .uri(PRODUCT_DETAIL_URI)
                 .header("X-Forwarded-For", testIp)
                 .exchange()
                 .expectStatus().isEqualTo(429)
