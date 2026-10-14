@@ -34,19 +34,23 @@ public class CatalogGatewayContractIntegrationTest {
     }
 
     @Test
-    @DisplayName("Consumer Test: API Gateway routes GET /api/v1/products/1 to Catalog Service Stub and returns valid response")
+    @DisplayName("Consumer Test: API Gateway routes GET /api/v1/products/{id} to Catalog Service Stub and returns valid response")
     public void testGetProductDetailThroughGatewayStub() {
         webTestClient.get()
-                .uri("/api/v1/products/1")
+                .uri("/api/v1/products/f5a6b7c8-7c2b-4c71-a7a3-e857f2a35344")
+                .header("X-Tenant-Id", "e27bb998-7c2b-4c71-a7a3-e857f2a35349")
                 .accept(MediaType.APPLICATION_JSON)
                 .exchange()
                 .expectStatus().isOk()
                 .expectHeader().contentTypeCompatibleWith(MediaType.APPLICATION_JSON)
                 .expectBody()
-                .jsonPath("$.id").isEqualTo(1)
-                .jsonPath("$.name").isEqualTo("Special Pho Bo")
-                .jsonPath("$.price").isEqualTo(65000.0)
-                .jsonPath("$.status").isEqualTo("AVAILABLE")
-                .jsonPath("$.description").isEqualTo("Traditional Vietnamese beef noodle soup");
+                .jsonPath("$.success").isEqualTo(true)
+                .jsonPath("$.code").isEqualTo(200)
+                .jsonPath("$.data.id").isEqualTo("f5a6b7c8-7c2b-4c71-a7a3-e857f2a35344")
+                .jsonPath("$.data.tenantId").isEqualTo("e27bb998-7c2b-4c71-a7a3-e857f2a35349")
+                .jsonPath("$.data.productCode").isEqualTo("SP-TRASUATAC")
+                .jsonPath("$.data.productName").isEqualTo("Trà sữa Tắc")
+                .jsonPath("$.data.price").isEqualTo(35000.0)
+                .jsonPath("$.data.status").isEqualTo("ACTIVE");
     }
 }

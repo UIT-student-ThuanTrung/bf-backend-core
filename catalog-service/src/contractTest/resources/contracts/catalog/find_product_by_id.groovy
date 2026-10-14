@@ -6,7 +6,7 @@ Contract.make {
     description "Should return product details given an existing product ID"
     request {
         method 'GET'
-        url '/api/v1/products/1'
+        url '/api/v1/products/f5a6b7c8-7c2b-4c71-a7a3-e857f2a35344'
     }
     response {
         status 200
@@ -14,11 +14,25 @@ Contract.make {
             contentType(applicationJson())
         }
         body([
-            id: 1,
-            name: "Special Pho Bo",
-            price: 65000.0,
-            status: "AVAILABLE",
-            description: "Traditional Vietnamese beef noodle soup"
+            success: true,
+            code: 200,
+            message: "Success",
+            data: [
+                id: "f5a6b7c8-7c2b-4c71-a7a3-e857f2a35344",
+                tenantId: "e27bb998-7c2b-4c71-a7a3-e857f2a35349",
+                categoryId: "c0a80123-7c2b-4c71-a7a3-e857f2a35301",
+                categoryName: "Trà Sữa",
+                productCode: "SP-TRASUATAC",
+                productName: "Trà sữa Tắc",
+                price: 35000.0,
+                unit: "Ly",
+                imageUrl: "https://cdn.example.com/images/tra-sua-tac.jpg",
+                optionsConfig: [
+                    allowCustomNote: true
+                ],
+                isTopping: false,
+                status: "ACTIVE"
+            ]
         ])
     }
 }
