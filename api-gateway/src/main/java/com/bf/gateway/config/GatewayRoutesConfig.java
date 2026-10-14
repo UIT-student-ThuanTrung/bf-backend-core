@@ -29,7 +29,7 @@ public class GatewayRoutesConfig {
 
                 // Route 2: Chuyển tiếp request nghiệp vụ Catalog Service
                 .route("catalog-service-api", r -> r
-                        .path("/api/v1/products/**")
+                        .path("/api/v1/products/**", "/api/v1/categories/**")
                         .uri(catalogServiceUrl))
 
                 // Route 3: Chuyển tiếp OpenAPI Docs của Order Service

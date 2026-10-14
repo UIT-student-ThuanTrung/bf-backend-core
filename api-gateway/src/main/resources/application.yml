@@ -38,7 +38,7 @@ spring:
             - id: catalog-service-api
               uri: http://localhost:8081
               predicates:
-                - Path=/api/v1/products/**
+                - Path=/api/v1/products/**, /api/v1/categories/**
 
             # Route 5: Chuyển tiếp các request nghiệp vụ Order Service
             - id: order-service-api
