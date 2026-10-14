@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
@@ -16,6 +17,10 @@ import java.util.UUID;
 public record UpdateProductRequest(
     @Schema(description = "ID nhóm danh mục trực thuộc")
     UUID categoryId,
+
+    @Schema(description = "Mã món ăn duy nhất trong quán (để trống nếu không muốn đổi)", example = "SP-TRASUATAC")
+    @Pattern(regexp = "^[a-zA-Z0-9_-]{2,50}$", message = "Product code must be 2-50 alphanumeric characters")
+    String productCode,
 
     @Schema(description = "Tên món ăn", example = "Trà sữa Tắc Khổng Lồ")
     @NotBlank(message = "Product name is required")

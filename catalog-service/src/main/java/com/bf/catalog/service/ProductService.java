@@ -1,61 +1,29 @@
 package com.bf.catalog.service;
 
+import com.bf.catalog.dto.request.CreateProductRequest;
+import com.bf.catalog.dto.request.UpdateProductRequest;
 import com.bf.catalog.dto.response.ProductResponse;
 import com.bf.catalog.entity.enums.ProductStatus;
-import org.springframework.stereotype.Service;
 
-import java.math.BigDecimal;
-import java.time.Instant;
-import java.util.Map;
+import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
-@Service
-public class ProductService {
+public interface ProductService {
 
-    private final Map<Long, ProductResponse> productRepository = new ConcurrentHashMap<>();
+    ProductResponse createProduct(UUID tenantId, CreateProductRequest request);
 
-    public ProductService() {
-        productRepository.put(1L, new ProductResponse(
-                UUID.randomUUID(),
-                UUID.randomUUID(),
-                UUID.randomUUID(),
-                "Phở",
-                "SP-PHOBO",
-                "Special Pho Bo",
-                new BigDecimal("65000.0"),
-                "Tô",
-                null,
-                null,
-                false,
-                ProductStatus.ACTIVE,
-                Instant.now(),
-                Instant.now()
-        ));
-        productRepository.put(2L, new ProductResponse(
-                UUID.randomUUID(),
-                UUID.randomUUID(),
-                UUID.randomUUID(),
-                "Bánh Mì",
-                "SP-BANHMI",
-                "Bánh Mì Thịt Nướng",
-                new BigDecimal("35000.0"),
-                "Ổ",
-                null,
-                null,
-                false,
-                ProductStatus.ACTIVE,
-                Instant.now(),
-                Instant.now()
-        ));
-    }
+    ProductResponse getProductById(UUID tenantId, UUID productId);
 
-    public ProductResponse getProductById(Long id) {
-        ProductResponse product = productRepository.get(id);
-        if (product == null) {
-            throw new IllegalArgumentException("Product not found with id: " + id);
-        }
-        return product;
-    }
+    List<ProductResponse> getProducts(UUID tenantId, UUID categoryId, Boolean isTopping, ProductStatus status);
+
+    ProductResponse updateProduct(UUID tenantId, UUID productId, UpdateProductRequest request);
+
+    ProductResponse updateProductStatus(UUID tenantId, UUID productId, ProductStatus status);
+
+    void deleteProduct(UUID tenantId, UUID productId);
+
+    /**
+     * Temporary legacy adapter for Spring Cloud Contract test verification until Phase 7.
+     */
+    ProductResponse getProductById(Long id);
 }
-
