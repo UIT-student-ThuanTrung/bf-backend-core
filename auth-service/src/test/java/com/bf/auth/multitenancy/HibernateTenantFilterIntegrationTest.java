@@ -4,6 +4,7 @@ import com.bf.auth.entity.User;
 import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.repository.UserRepository;
 import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.common.multitenancy.TenantFilterAspect;
 import jakarta.persistence.EntityManager;
 import org.hibernate.Session;
 import org.junit.jupiter.api.AfterEach;

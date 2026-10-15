@@ -1,5 +1,6 @@
 package com.bf.auth.multitenancy;
 
+import com.bf.common.multitenancy.TenantFilterAspect;
 import com.bf.common.multitenancy.TenantContextHolder;
 import jakarta.persistence.EntityManager;
 import org.hibernate.Filter;

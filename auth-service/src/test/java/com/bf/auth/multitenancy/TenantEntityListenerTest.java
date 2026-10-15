@@ -1,6 +1,7 @@
 package com.bf.auth.multitenancy;
 
 import com.bf.auth.entity.User;
+import com.bf.common.multitenancy.TenantEntityListener;
 import com.bf.common.multitenancy.TenantContextHolder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;

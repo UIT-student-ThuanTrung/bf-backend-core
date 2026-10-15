@@ -21,9 +21,4 @@ public interface ProductService {
     ProductResponse updateProductStatus(UUID tenantId, UUID productId, ProductStatus status);
 
     void deleteProduct(UUID tenantId, UUID productId);
-
-    /**
-     * Temporary legacy adapter for Spring Cloud Contract test verification until Phase 7.
-     */
-    ProductResponse getProductById(Long id);
 }

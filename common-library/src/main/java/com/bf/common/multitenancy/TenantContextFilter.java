@@ -1,11 +1,11 @@
-package com.bf.auth.multitenancy;
+package com.bf.common.multitenancy;
 
-import com.bf.common.multitenancy.TenantContextHolder;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -20,8 +20,9 @@ import java.util.UUID;
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 5)
-@Slf4j
 public class TenantContextFilter extends OncePerRequestFilter {
+
+    private static final Logger log = LoggerFactory.getLogger(TenantContextFilter.class);
 
     public static final String TENANT_HEADER = "X-Tenant-Id";
 
@@ -51,4 +52,3 @@ public class TenantContextFilter extends OncePerRequestFilter {
         }
     }
 }
-

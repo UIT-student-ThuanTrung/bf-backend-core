@@ -1,10 +1,11 @@
 package com.bf.catalog.entity;
 
 import com.bf.catalog.entity.enums.CategoryStatus;
+import com.bf.common.multitenancy.BaseTenantEntity;
 import jakarta.persistence.*;
-import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
@@ -15,17 +16,13 @@ import java.util.UUID;
 @Entity
 @Table(name = "categories")
 @Data
-@Builder
+@EqualsAndHashCode(callSuper = true)
 @NoArgsConstructor
-@AllArgsConstructor
-public class Category {
+public class Category extends BaseTenantEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
-
-    @Column(name = "tenant_id", nullable = false)
-    private UUID tenantId;
 
     @Column(name = "category_code", nullable = false, length = 30)
     private String categoryCode;
@@ -37,12 +34,10 @@ public class Category {
     private String description;
 
     @Column(name = "display_order", nullable = false)
-    @Builder.Default
     private int displayOrder = 0;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 30)
-    @Builder.Default
     private CategoryStatus status = CategoryStatus.ACTIVE;
 
     @CreationTimestamp
@@ -52,4 +47,17 @@ public class Category {
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
+
+    @Builder
+    public Category(UUID id, UUID tenantId, String categoryCode, String categoryName, String description, Integer displayOrder, CategoryStatus status, Instant createdAt, Instant updatedAt) {
+        this.setTenantId(tenantId);
+        this.id = id;
+        this.categoryCode = categoryCode;
+        this.categoryName = categoryName;
+        this.description = description;
+        this.displayOrder = displayOrder != null ? displayOrder : 0;
+        this.status = status != null ? status : CategoryStatus.ACTIVE;
+        this.createdAt = createdAt;
+        this.updatedAt = updatedAt;
+    }
 }

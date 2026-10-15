@@ -1,6 +1,5 @@
-package com.bf.auth.entity;
+package com.bf.common.multitenancy;
 
-import com.bf.auth.multitenancy.TenantEntityListener;
 import jakarta.persistence.Column;
 import jakarta.persistence.EntityListeners;
 import jakarta.persistence.MappedSuperclass;
@@ -33,4 +32,3 @@ public abstract class BaseTenantEntity {
     @Column(name = "tenant_id")
     private UUID tenantId;
 }
-

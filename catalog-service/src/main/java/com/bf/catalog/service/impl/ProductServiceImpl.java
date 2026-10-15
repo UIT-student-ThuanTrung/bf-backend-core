@@ -8,9 +8,9 @@ import com.bf.catalog.dto.response.ProductResponse;
 import com.bf.catalog.entity.Category;
 import com.bf.catalog.entity.Product;
 import com.bf.catalog.entity.enums.ProductStatus;
-import com.bf.catalog.exception.BadRequestException;
-import com.bf.catalog.exception.DuplicateResourceException;
-import com.bf.catalog.exception.ResourceNotFoundException;
+import com.bf.common.exception.BadRequestException;
+import com.bf.common.exception.DuplicateResourceException;
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.catalog.mapper.ProductMapper;
 import com.bf.catalog.repository.CategoryRepository;
 import com.bf.catalog.repository.ProductRepository;
@@ -186,27 +186,6 @@ public class ProductServiceImpl implements ProductService {
 
         productRepository.delete(product);
         log.info("Successfully deleted product '{}' for tenant '{}'", productId, tenantId);
-    }
-
-    @Override
-    public ProductResponse getProductById(Long id) {
-        // Temporary stub for Spring Cloud Contract verification until Phase 7
-        return new ProductResponse(
-                UUID.fromString("00000000-0000-0000-0000-000000000001"),
-                UUID.fromString("00000000-0000-0000-0000-000000000001"),
-                UUID.fromString("00000000-0000-0000-0000-000000000001"),
-                "Phở",
-                "SP-PHOBO",
-                "Special Pho Bo",
-                new BigDecimal("65000.0"),
-                "Tô",
-                null,
-                null,
-                false,
-                ProductStatus.ACTIVE,
-                Instant.now(),
-                Instant.now()
-        );
     }
 
     private void validateOptionsConfig(UUID tenantId, OptionsConfig optionsConfig) {

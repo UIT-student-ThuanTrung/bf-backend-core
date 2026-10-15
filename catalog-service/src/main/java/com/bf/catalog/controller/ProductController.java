@@ -3,7 +3,7 @@ package com.bf.catalog.controller;
 import com.bf.catalog.dto.request.CreateProductRequest;
 import com.bf.catalog.dto.request.ProductStatusUpdateRequest;
 import com.bf.catalog.dto.request.UpdateProductRequest;
-import com.bf.catalog.dto.response.ApiResponse;
+import com.bf.common.dto.ApiResponse;
 import com.bf.catalog.dto.response.ProductResponse;
 import com.bf.catalog.entity.enums.ProductStatus;
 import com.bf.catalog.service.ProductService;
@@ -106,15 +106,5 @@ public class ProductController {
 
         productService.deleteProduct(tenantId, id);
         return ResponseEntity.ok(ApiResponse.success(null, "Product deleted successfully"));
-    }
-
-    @Operation(summary = "Legacy endpoint for contract test compatibility", hidden = true)
-    @GetMapping(value = "/{id:\\d+}", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ProductResponse> getLegacyProductById(
-            @Parameter(description = "ID của món ăn (số nguyên cũ)", required = true)
-            @PathVariable("id") Long id) {
-
-        ProductResponse product = productService.getProductById(id);
-        return ResponseEntity.ok(product);
     }
 }

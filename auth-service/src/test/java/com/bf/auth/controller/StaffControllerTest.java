@@ -7,7 +7,7 @@ import com.bf.auth.dto.response.StaffResponse;
 import com.bf.auth.entity.enums.StaffRole;
 import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.exception.GlobalExceptionHandler;
-import com.bf.auth.exception.UnauthorizedException;
+import com.bf.common.exception.UnauthorizedException;
 import com.bf.auth.service.StaffService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;

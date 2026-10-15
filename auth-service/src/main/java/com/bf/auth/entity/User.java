@@ -1,6 +1,7 @@
 package com.bf.auth.entity;
 
 import com.bf.auth.entity.enums.UserStatus;
+import com.bf.common.multitenancy.BaseTenantEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;

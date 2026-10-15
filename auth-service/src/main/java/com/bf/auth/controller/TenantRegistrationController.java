@@ -2,7 +2,7 @@ package com.bf.auth.controller;
 
 import com.bf.auth.dto.request.CreateStoreRequest;
 import com.bf.auth.dto.request.RegisterAccountRequest;
-import com.bf.auth.dto.response.ApiResponse;
+import com.bf.common.dto.ApiResponse;
 import com.bf.auth.dto.response.CreateStoreResponse;
 import com.bf.auth.dto.response.RegisterAccountResponse;
 import com.bf.auth.service.TenantRegistrationService;

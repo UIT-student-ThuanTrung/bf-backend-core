@@ -1,17 +1,17 @@
-package com.bf.auth.multitenancy;
+package com.bf.common.multitenancy;
 
-import com.bf.auth.entity.BaseTenantEntity;
-import com.bf.common.multitenancy.TenantContextHolder;
 import jakarta.persistence.PrePersist;
-import lombok.extern.slf4j.Slf4j;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.util.UUID;
 
 /**
  * JPA EntityListener tự động gán tenantId từ TenantContextHolder vào BaseTenantEntity khi persist.
  */
-@Slf4j
 public class TenantEntityListener {
+
+    private static final Logger log = LoggerFactory.getLogger(TenantEntityListener.class);
 
     @PrePersist
     public void prePersist(BaseTenantEntity entity) {
@@ -24,4 +24,3 @@ public class TenantEntityListener {
         }
     }
 }
-

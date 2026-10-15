@@ -1,5 +1,6 @@
 package com.bf.auth.multitenancy;
 
+import com.bf.common.multitenancy.TenantContextFilter;
 import com.bf.common.multitenancy.TenantContextHolder;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;

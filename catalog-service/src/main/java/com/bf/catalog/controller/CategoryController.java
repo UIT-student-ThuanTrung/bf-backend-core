@@ -2,7 +2,7 @@ package com.bf.catalog.controller;
 
 import com.bf.catalog.dto.request.CreateCategoryRequest;
 import com.bf.catalog.dto.request.UpdateCategoryRequest;
-import com.bf.catalog.dto.response.ApiResponse;
+import com.bf.common.dto.ApiResponse;
 import com.bf.catalog.dto.response.CategoryResponse;
 import com.bf.catalog.entity.enums.CategoryStatus;
 import com.bf.catalog.service.CategoryService;

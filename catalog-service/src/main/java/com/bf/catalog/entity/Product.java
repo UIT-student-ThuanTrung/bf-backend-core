@@ -2,10 +2,11 @@ package com.bf.catalog.entity;
 
 import com.bf.catalog.dto.options.OptionsConfig;
 import com.bf.catalog.entity.enums.ProductStatus;
+import com.bf.common.multitenancy.BaseTenantEntity;
 import jakarta.persistence.*;
-import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
+import lombok.EqualsAndHashCode;
 import lombok.NoArgsConstructor;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -19,17 +20,13 @@ import java.util.UUID;
 @Entity
 @Table(name = "products")
 @Data
-@Builder
+@EqualsAndHashCode(callSuper = true)
 @NoArgsConstructor
-@AllArgsConstructor
-public class Product {
+public class Product extends BaseTenantEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
-
-    @Column(name = "tenant_id", nullable = false)
-    private UUID tenantId;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "category_id", nullable = false)
@@ -55,12 +52,10 @@ public class Product {
     private OptionsConfig optionsConfig;
 
     @Column(name = "is_topping", nullable = false)
-    @Builder.Default
     private boolean isTopping = false;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 30)
-    @Builder.Default
     private ProductStatus status = ProductStatus.ACTIVE;
 
     @CreationTimestamp
@@ -77,5 +72,22 @@ public class Product {
 
     public void setIsTopping(boolean isTopping) {
         this.isTopping = isTopping;
+    }
+
+    @Builder
+    public Product(UUID id, UUID tenantId, Category category, String productCode, String productName, BigDecimal price, String unit, String imageUrl, OptionsConfig optionsConfig, Boolean isTopping, ProductStatus status, Instant createdAt, Instant updatedAt) {
+        this.setTenantId(tenantId);
+        this.id = id;
+        this.category = category;
+        this.productCode = productCode;
+        this.productName = productName;
+        this.price = price;
+        this.unit = unit;
+        this.imageUrl = imageUrl;
+        this.optionsConfig = optionsConfig;
+        this.isTopping = isTopping != null ? isTopping : false;
+        this.status = status != null ? status : ProductStatus.ACTIVE;
+        this.createdAt = createdAt;
+        this.updatedAt = updatedAt;
     }
 }

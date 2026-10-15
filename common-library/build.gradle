@@ -4,7 +4,18 @@ bootJar.enabled = false
 jar.enabled = true
 
 dependencies {
-    // Không cần dependency ngoài — chỉ dùng Java standard library.
-    // Lombok đã được khai báo ở root build.gradle cho tất cả subprojects.
+    compileOnly 'jakarta.servlet:jakarta.servlet-api'
+    compileOnly 'jakarta.persistence:jakarta.persistence-api'
+    compileOnly 'org.hibernate.orm:hibernate-core'
+    compileOnly 'org.springframework:spring-web'
+    compileOnly 'org.springframework:spring-webmvc'
+    compileOnly 'org.springframework:spring-context'
+    compileOnly 'org.springframework:spring-tx'
+    compileOnly 'org.springframework.data:spring-data-commons'
+    compileOnly 'org.aspectj:aspectjweaver'
+    compileOnly 'com.fasterxml.jackson.core:jackson-databind'
+    compileOnly 'org.slf4j:slf4j-api'
+    compileOnly 'jakarta.validation:jakarta.validation-api'
+    compileOnly 'org.springframework.boot:spring-boot-autoconfigure'
 }
 

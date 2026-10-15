@@ -1,7 +1,7 @@
 package com.bf.auth.controller;
 
 import com.bf.auth.dto.request.ResolveTenantRequest;
-import com.bf.auth.dto.response.ApiResponse;
+import com.bf.common.dto.ApiResponse;
 import com.bf.auth.dto.response.TenantInfoResponse;
 import com.bf.auth.service.TenantResolutionService;
 import io.swagger.v3.oas.annotations.Operation;

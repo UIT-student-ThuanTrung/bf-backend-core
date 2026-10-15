@@ -1,4 +1,4 @@
-package com.bf.auth.dto.response;
+package com.bf.common.dto;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import org.springframework.http.HttpStatus;
@@ -6,6 +6,9 @@ import org.springframework.http.HttpStatus;
 import java.time.Instant;
 import java.util.Map;
 
+/**
+ * Cấu trúc Response Envelope tiêu chuẩn cho toàn bộ Microservices trong hệ thống.
+ */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ApiResponse<T>(
     boolean success,

@@ -1,12 +1,11 @@
-package com.bf.auth.multitenancy;
+package com.bf.common.multitenancy;
 
-import com.bf.common.multitenancy.TenantContextHolder;
 import jakarta.persistence.EntityManager;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.annotation.Before;
 import org.hibernate.Session;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -16,21 +15,26 @@ import java.util.UUID;
 /**
  * Aspect tự động kích hoạt hoặc vô hiệu hóa Hibernate Filter "tenantFilter"
  * trên Session hiện tại trước khi các phương thức Service / Repository được thực thi.
+ * Áp dụng thống nhất cho toàn bộ các package com.bf..service và com.bf..repository.
  */
 @Aspect
 @Component
 @Order(Ordered.LOWEST_PRECEDENCE)
-@RequiredArgsConstructor
-@Slf4j
 public class TenantFilterAspect {
+
+    private static final Logger log = LoggerFactory.getLogger(TenantFilterAspect.class);
 
     public static final String FILTER_NAME = "tenantFilter";
     public static final String PARAM_TENANT_ID = "tenantId";
 
     private final EntityManager entityManager;
 
-    @Before("execution(* com.bf.auth.service..*.*(..)) || " +
-            "execution(* com.bf.auth.repository..*.*(..)) || " +
+    public TenantFilterAspect(EntityManager entityManager) {
+        this.entityManager = entityManager;
+    }
+
+    @Before("execution(* com.bf..service..*.*(..)) || " +
+            "execution(* com.bf..repository..*.*(..)) || " +
             "@within(org.springframework.transaction.annotation.Transactional) || " +
             "@annotation(org.springframework.transaction.annotation.Transactional)")
     public void applyTenantFilter() {
@@ -68,4 +72,3 @@ public class TenantFilterAspect {
         }
     }
 }
-
