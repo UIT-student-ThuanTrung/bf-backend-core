@@ -26,7 +26,7 @@ public class OpenApiConfig {
                         .description("Microservice định lượng công thức nguyên liệu thô (BOM - Bill of Materials) trong nền tảng Business Platform.")
                         .contact(new Contact()
                                 .name("Business Platform Engineering Team")
-                                .email("engineering@bf.com"))
+                                .email("donthuan090806@gmail.com.com"))
                         .license(new License()
                                 .name("Apache 2.0")
                                 .url("https://springdoc.org")))
