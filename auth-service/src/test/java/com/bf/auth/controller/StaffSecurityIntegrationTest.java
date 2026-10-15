@@ -1,0 +1,217 @@
+package com.bf.auth.controller;
+
+import com.bf.auth.config.InternalAuthFilter;
+import com.bf.auth.dto.request.CreateStaffRequest;
+import com.bf.auth.dto.response.StaffResponse;
+import com.bf.auth.entity.User;
+import com.bf.auth.entity.enums.StaffRole;
+import com.bf.auth.entity.enums.UserStatus;
+import com.bf.auth.service.JwtTokenService;
+import com.bf.auth.service.StaffService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+
+import java.time.Instant;
+import java.util.UUID;
+
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@ActiveProfiles("test")
+@DisplayName("Security Integration Test: Xác thực và phân quyền cho Staff Management API")
+class StaffSecurityIntegrationTest {
+
+    private MockMvc mockMvc;
+
+    @Autowired
+    private WebApplicationContext context;
+
+    private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
+
+    @Autowired
+    private JwtTokenService jwtTokenService;
+
+    @MockitoBean
+    private StaffService staffService;
+
+    @BeforeEach
+    void setUp() {
+        mockMvc = MockMvcBuilders.webAppContextSetup(context)
+                .apply(springSecurity())
+                .build();
+    }
+
+    @Test
+    @DisplayName("Chặn request chưa xác thực khi gọi POST /api/v1/auth/staffs -> HTTP 401 Unauthorized")
+    void createStaff_Unauthenticated_Returns401() throws Exception {
+        CreateStaffRequest request = new CreateStaffRequest(
+                "thungan1",
+                "1234",
+                "Nguyễn Văn A",
+                StaffRole.CASHIER
+        );
+
+        mockMvc.perform(post("/api/v1/auth/staffs")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.code").value(401));
+    }
+
+    @Test
+    @DisplayName("Chặn request role CASHIER (không có quyền OWNER) qua Header nội bộ -> HTTP 403 Forbidden")
+    void createStaff_ForbiddenRole_ViaInternalHeaders_Returns403() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+
+        CreateStaffRequest request = new CreateStaffRequest(
+                "thungan1",
+                "1234",
+                "Nguyễn Văn A",
+                StaffRole.CASHIER
+        );
+
+        mockMvc.perform(post("/api/v1/auth/staffs")
+                        .header("X-Tenant-Id", tenantId.toString())
+                        .header(InternalAuthFilter.USER_ID_HEADER, userId.toString())
+                        .header(InternalAuthFilter.USER_ROLE_HEADER, "CASHIER")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.code").value(403));
+    }
+
+    @Test
+    @DisplayName("Cho phép request role OWNER qua Header nội bộ từ Gateway -> HTTP 201 Created")
+    void createStaff_OwnerRole_ViaInternalHeaders_Returns201() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+
+        CreateStaffRequest request = new CreateStaffRequest(
+                "thungan1",
+                "1234",
+                "Nguyễn Văn A",
+                StaffRole.CASHIER
+        );
+
+        StaffResponse response = new StaffResponse(
+                UUID.randomUUID(),
+                tenantId,
+                "thungan1",
+                "Nguyễn Văn A",
+                "CASHIER",
+                UserStatus.ACTIVE,
+                Instant.now()
+        );
+
+        when(staffService.createStaff(any(CreateStaffRequest.class))).thenReturn(response);
+
+        mockMvc.perform(post("/api/v1/auth/staffs")
+                        .header("X-Tenant-Id", tenantId.toString())
+                        .header(InternalAuthFilter.USER_ID_HEADER, userId.toString())
+                        .header(InternalAuthFilter.USER_ROLE_HEADER, "OWNER")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.username").value("thungan1"))
+                .andExpect(jsonPath("$.data.roleCode").value("CASHIER"));
+    }
+
+    @Test
+    @DisplayName("Chặn request role CASHIER khi gửi Bearer JWT token trực tiếp -> HTTP 403 Forbidden")
+    void createStaff_ForbiddenRole_ViaBearerJwt_Returns403() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+
+        User cashierUser = User.builder()
+                .id(userId)
+                .tenantId(tenantId)
+                .username("cashier1")
+                .roleCode("CASHIER")
+                .fullName("Thu Ngân 1")
+                .status(UserStatus.ACTIVE)
+                .build();
+
+        String cashierToken = jwtTokenService.generateStaffToken(cashierUser, tenantId, null);
+
+        CreateStaffRequest request = new CreateStaffRequest(
+                "thungan2",
+                "1234",
+                "Nguyễn Văn B",
+                StaffRole.CASHIER
+        );
+
+        mockMvc.perform(post("/api/v1/auth/staffs")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + cashierToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.code").value(403));
+    }
+
+    @Test
+    @DisplayName("Cho phép request role OWNER khi gửi Bearer JWT token trực tiếp -> HTTP 201 Created")
+    void createStaff_OwnerRole_ViaBearerJwt_Returns201() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        UUID ownerId = UUID.randomUUID();
+
+        User ownerUser = User.builder()
+                .id(ownerId)
+                .tenantId(tenantId)
+                .username("store_owner")
+                .roleCode("OWNER")
+                .fullName("Chủ Quán 1")
+                .status(UserStatus.ACTIVE)
+                .build();
+
+        String ownerToken = jwtTokenService.generateStaffToken(ownerUser, tenantId, null);
+
+        CreateStaffRequest request = new CreateStaffRequest(
+                "thungan2",
+                "1234",
+                "Nguyễn Văn B",
+                StaffRole.CASHIER
+        );
+
+        StaffResponse response = new StaffResponse(
+                UUID.randomUUID(),
+                tenantId,
+                "thungan2",
+                "Nguyễn Văn B",
+                "CASHIER",
+                UserStatus.ACTIVE,
+                Instant.now()
+        );
+
+        when(staffService.createStaff(any(CreateStaffRequest.class))).thenReturn(response);
+
+        mockMvc.perform(post("/api/v1/auth/staffs")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.username").value("thungan2"))
+                .andExpect(jsonPath("$.data.roleCode").value("CASHIER"));
+    }
+}

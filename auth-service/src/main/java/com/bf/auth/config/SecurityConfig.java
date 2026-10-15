@@ -1,9 +1,15 @@
 package com.bf.auth.config;
 
+import com.bf.common.dto.ApiResponse;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -15,11 +21,13 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 
 @Configuration
 @EnableWebSecurity
+@EnableMethodSecurity
 @EnableConfigurationProperties(JwtProperties.class)
 @RequiredArgsConstructor
 public class SecurityConfig {
 
     private final InternalAuthFilter internalAuthFilter;
+    private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
     @Bean
     public PasswordEncoder passwordEncoder() {
@@ -43,6 +51,26 @@ public class SecurityConfig {
                                 "/swagger-ui.html"
                         ).permitAll()
                         .anyRequest().authenticated()
+                )
+                .exceptionHandling(ex -> ex
+                        .authenticationEntryPoint((request, response, authException) -> {
+                            response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                            ApiResponse<Void> apiResponse = ApiResponse.error(
+                                    HttpStatus.UNAUTHORIZED.value(),
+                                    "Unauthorized: Authentication token is missing, invalid or expired"
+                            );
+                            objectMapper.writeValue(response.getOutputStream(), apiResponse);
+                        })
+                        .accessDeniedHandler((request, response, accessDeniedException) -> {
+                            response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+                            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                            ApiResponse<Void> apiResponse = ApiResponse.error(
+                                    HttpStatus.FORBIDDEN.value(),
+                                    "Access denied: You do not have permission to perform this action"
+                            );
+                            objectMapper.writeValue(response.getOutputStream(), apiResponse);
+                        })
                 )
                 .addFilterBefore(internalAuthFilter, UsernamePasswordAuthenticationFilter.class);
 
