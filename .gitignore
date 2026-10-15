@@ -1,8 +1,15 @@
 HELP.md
 target/
-.mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
+
+### Gradle ###
+.gradle/
+build/
+!**/src/main/**/build/
+!**/src/test/**/build/
+!gradle-wrapper.jar
+!gradle/wrapper/gradle-wrapper.jar
 
 ### STS ###
 .apt_generated
@@ -25,9 +32,29 @@ target/
 /dist/
 /nbdist/
 /.nb-gradle/
-build/
-!**/src/main/**/build/
-!**/src/test/**/build/
 
 ### VS Code ###
 .vscode/
+
+bin/
+**/bin/
+
+### Documentation & Antigravity ###
+.antigravity/
+antigravity/
+
+### Local agent instructions and skills ###
+/AGENT.md
+/AGENTS.md
+/.agent/skills/
+/.agents/skills/
+/.claude/skills/
+.agent/
+GEMINI.md
+
+### JVM Crash Logs ###
+hs_err_pid*.log
+replay_pid*.log
+
+### docs: 
+docs/

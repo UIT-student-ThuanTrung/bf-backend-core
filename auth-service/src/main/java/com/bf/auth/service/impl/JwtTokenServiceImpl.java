@@ -1,0 +1,76 @@
+package com.bf.auth.service.impl;
+
+import com.bf.auth.config.JwtProperties;
+import com.bf.auth.config.RsaKeyProvider;
+import com.bf.auth.entity.User;
+import com.bf.auth.service.JwtTokenService;
+import com.nimbusds.jose.JOSEObjectType;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.JWSSigner;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+
+import java.time.Instant;
+import java.util.Date;
+import java.util.UUID;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class JwtTokenServiceImpl implements JwtTokenService {
+
+    private final JwtProperties jwtProperties;
+    private final RsaKeyProvider rsaKeyProvider;
+
+    @Override
+    public String generateStaffToken(User staff, UUID tenantId, Long customExpirationSeconds) {
+        try {
+            Instant now = Instant.now();
+            long expSeconds = (customExpirationSeconds != null && customExpirationSeconds > 0)
+                    ? customExpirationSeconds
+                    : jwtProperties.getExpirationSeconds();
+            Instant expiresAt = now.plusSeconds(expSeconds);
+
+            JWTClaimsSet claimsSet = new JWTClaimsSet.Builder()
+                    .subject(staff.getId().toString())
+                    .issuer(jwtProperties.getIssuer())
+                    .issueTime(Date.from(now))
+                    .expirationTime(Date.from(expiresAt))
+                    .jwtID(UUID.randomUUID().toString())
+                    .claim("tenant_id", tenantId.toString())
+                    .claim("role", staff.getRoleCode())
+                    .claim("username", staff.getUsername())
+                    .claim("full_name", staff.getFullName())
+                    .build();
+
+            JWSHeader header = new JWSHeader.Builder(JWSAlgorithm.RS256)
+                    .keyID(jwtProperties.getKeyId())
+                    .type(JOSEObjectType.JWT)
+                    .build();
+
+            SignedJWT signedJWT = new SignedJWT(header, claimsSet);
+            JWSSigner signer = new RSASSASigner(rsaKeyProvider.getPrivateKey());
+            signedJWT.sign(signer);
+
+            String token = signedJWT.serialize();
+            log.info("Generated RS256 JWT for staff user '{}' (ID: {}), tenant '{}', expires in {}s",
+                    staff.getUsername(), staff.getId(), tenantId, expSeconds);
+
+            return token;
+        } catch (Exception e) {
+            log.error("Failed to generate RSA-256 JWT for user '{}': {}", staff.getUsername(), e.getMessage(), e);
+            throw new IllegalStateException("Could not generate JWT authentication token", e);
+        }
+    }
+
+    @Override
+    public long getExpirationSeconds() {
+        return jwtProperties.getExpirationSeconds();
+    }
+}
+

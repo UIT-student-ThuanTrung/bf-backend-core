@@ -1,0 +1,14 @@
+rootProject.name = 'bf-backend-core'
+
+include 'common-library'
+include 'ai-service'
+include 'api-gateway'
+include 'auth-service'
+include 'cashflow-service'
+include 'catalog-service'
+include 'inventory-service'
+include 'kitchen-service'
+include 'order-service'
+include 'recipe-service'
+include 'table-service'
+
