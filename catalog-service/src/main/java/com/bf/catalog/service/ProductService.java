@@ -10,15 +10,15 @@ import java.util.UUID;
 
 public interface ProductService {
 
-    ProductResponse createProduct(UUID tenantId, CreateProductRequest request);
+    ProductResponse createProduct(CreateProductRequest request);
 
-    ProductResponse getProductById(UUID tenantId, UUID productId);
+    ProductResponse getProductById(UUID productId);
 
-    List<ProductResponse> getProducts(UUID tenantId, UUID categoryId, Boolean isTopping, ProductStatus status);
+    List<ProductResponse> getProducts(UUID categoryId, Boolean isTopping, ProductStatus status);
 
-    ProductResponse updateProduct(UUID tenantId, UUID productId, UpdateProductRequest request);
+    ProductResponse updateProduct(UUID productId, UpdateProductRequest request);
 
-    ProductResponse updateProductStatus(UUID tenantId, UUID productId, ProductStatus status);
+    ProductResponse updateProductStatus(UUID productId, ProductStatus status);
 
-    void deleteProduct(UUID tenantId, UUID productId);
+    void deleteProduct(UUID productId);
 }

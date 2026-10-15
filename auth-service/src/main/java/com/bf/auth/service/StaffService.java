@@ -5,11 +5,9 @@ import com.bf.auth.dto.request.StaffLoginRequest;
 import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
 
-import java.util.UUID;
-
 public interface StaffService {
 
-    StaffResponse createStaff(UUID tenantId, CreateStaffRequest request);
+    StaffResponse createStaff(CreateStaffRequest request);
 
-    StaffLoginResponse loginStaff(UUID tenantId, StaffLoginRequest request);
+    StaffLoginResponse loginStaff(StaffLoginRequest request);
 }

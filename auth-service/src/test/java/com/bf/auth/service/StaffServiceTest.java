@@ -21,6 +21,8 @@ import com.bf.auth.repository.TenantRepository;
 import com.bf.auth.repository.UserRepository;
 import com.bf.auth.repository.UserRoleRepository;
 import com.bf.auth.service.impl.StaffServiceImpl;
+import com.bf.common.multitenancy.TenantContextHolder;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -79,6 +81,7 @@ class StaffServiceTest {
     @BeforeEach
     void setUp() {
         sampleTenantId = UUID.randomUUID();
+        TenantContextHolder.setTenantId(sampleTenantId);
         sampleUserId = UUID.randomUUID();
         sampleRoleId = UUID.randomUUID();
 
@@ -95,6 +98,11 @@ class StaffServiceTest {
                 .tenantName("Trà Sữa Tắc 1986")
                 .status(TenantStatus.ACTIVE)
                 .build();
+    }
+
+    @AfterEach
+    void tearDown() {
+        TenantContextHolder.clear();
     }
 
     @Test
@@ -124,7 +132,7 @@ class StaffServiceTest {
         when(roleRepository.findByRoleCode("CASHIER")).thenReturn(Optional.of(cashierRole));
         when(userRoleRepository.existsByUserIdAndRoleId(sampleUserId, sampleRoleId)).thenReturn(false);
 
-        StaffResponse response = staffService.createStaff(sampleTenantId, createStaffRequest);
+        StaffResponse response = staffService.createStaff(createStaffRequest);
 
         assertThat(response).isNotNull();
         assertThat(response.userId()).isEqualTo(sampleUserId);
@@ -145,7 +153,7 @@ class StaffServiceTest {
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
         when(userRepository.existsByTenantIdAndUsernameIgnoreCase(eq(sampleTenantId), eq("thuong"))).thenReturn(true);
 
-        assertThatThrownBy(() -> staffService.createStaff(sampleTenantId, createStaffRequest))
+        assertThatThrownBy(() -> staffService.createStaff(createStaffRequest))
                 .isInstanceOf(DuplicateResourceException.class)
                 .hasMessageContaining("Username 'thuong' is already in use in this store");
 
@@ -158,7 +166,7 @@ class StaffServiceTest {
     void createStaff_TenantNotFound() {
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> staffService.createStaff(sampleTenantId, createStaffRequest))
+        assertThatThrownBy(() -> staffService.createStaff(createStaffRequest))
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessageContaining("Store not found with ID");
 
@@ -174,7 +182,7 @@ class StaffServiceTest {
                 .build();
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(inactiveTenant));
 
-        assertThatThrownBy(() -> staffService.createStaff(sampleTenantId, createStaffRequest))
+        assertThatThrownBy(() -> staffService.createStaff(createStaffRequest))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("Store is not active");
 
@@ -202,7 +210,7 @@ class StaffServiceTest {
         when(jwtTokenService.generateStaffToken(staff, sampleTenantId)).thenReturn("mock.rsa256.jwt.token");
         when(jwtTokenService.getExpirationSeconds()).thenReturn(28800L);
 
-        StaffLoginResponse response = staffService.loginStaff(sampleTenantId, loginRequest);
+        StaffLoginResponse response = staffService.loginStaff(loginRequest);
 
         assertThat(response).isNotNull();
         assertThat(response.userId()).isEqualTo(sampleUserId);
@@ -224,7 +232,7 @@ class StaffServiceTest {
         StaffLoginRequest loginRequest = new StaffLoginRequest("thuong", "1234");
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> staffService.loginStaff(sampleTenantId, loginRequest))
+        assertThatThrownBy(() -> staffService.loginStaff(loginRequest))
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessageContaining("Store not found with ID");
     }
@@ -239,7 +247,7 @@ class StaffServiceTest {
                 .build();
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(inactiveTenant));
 
-        assertThatThrownBy(() -> staffService.loginStaff(sampleTenantId, loginRequest))
+        assertThatThrownBy(() -> staffService.loginStaff(loginRequest))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("Store is not active");
     }
@@ -251,7 +259,7 @@ class StaffServiceTest {
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
         when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "nonexistent")).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> staffService.loginStaff(sampleTenantId, loginRequest))
+        assertThatThrownBy(() -> staffService.loginStaff(loginRequest))
                 .isInstanceOf(UnauthorizedException.class)
                 .hasMessage("Invalid username or PIN");
     }
@@ -271,7 +279,7 @@ class StaffServiceTest {
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
         when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "thuong")).thenReturn(Optional.of(inactiveStaff));
 
-        assertThatThrownBy(() -> staffService.loginStaff(sampleTenantId, loginRequest))
+        assertThatThrownBy(() -> staffService.loginStaff(loginRequest))
                 .isInstanceOf(UnauthorizedException.class)
                 .hasMessage("Invalid username or PIN");
 
@@ -294,7 +302,7 @@ class StaffServiceTest {
         when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "thuong")).thenReturn(Optional.of(staff));
         when(passwordEncoder.matches("9999", "$2a$10$hashedPin1234")).thenReturn(false);
 
-        assertThatThrownBy(() -> staffService.loginStaff(sampleTenantId, loginRequest))
+        assertThatThrownBy(() -> staffService.loginStaff(loginRequest))
                 .isInstanceOf(UnauthorizedException.class)
                 .hasMessage("Invalid username or PIN");
     }

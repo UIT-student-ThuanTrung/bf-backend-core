@@ -10,13 +10,13 @@ import java.util.UUID;
 
 public interface CategoryService {
 
-    CategoryResponse createCategory(UUID tenantId, CreateCategoryRequest request);
+    CategoryResponse createCategory(CreateCategoryRequest request);
 
-    CategoryResponse getCategoryById(UUID tenantId, UUID categoryId);
+    CategoryResponse getCategoryById(UUID categoryId);
 
-    List<CategoryResponse> getCategories(UUID tenantId, CategoryStatus status);
+    List<CategoryResponse> getCategories(CategoryStatus status);
 
-    CategoryResponse updateCategory(UUID tenantId, UUID categoryId, UpdateCategoryRequest request);
+    CategoryResponse updateCategory(UUID categoryId, UpdateCategoryRequest request);
 
-    void deleteCategory(UUID tenantId, UUID categoryId);
+    void deleteCategory(UUID categoryId);
 }

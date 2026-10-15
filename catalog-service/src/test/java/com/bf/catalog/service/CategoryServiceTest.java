@@ -5,13 +5,15 @@ import com.bf.catalog.dto.request.UpdateCategoryRequest;
 import com.bf.catalog.dto.response.CategoryResponse;
 import com.bf.catalog.entity.Category;
 import com.bf.catalog.entity.enums.CategoryStatus;
-import com.bf.common.exception.BadRequestException;
-import com.bf.common.exception.DuplicateResourceException;
-import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.catalog.mapper.CategoryMapper;
 import com.bf.catalog.repository.CategoryRepository;
 import com.bf.catalog.repository.ProductRepository;
 import com.bf.catalog.service.impl.CategoryServiceImpl;
+import com.bf.common.exception.BadRequestException;
+import com.bf.common.exception.DuplicateResourceException;
+import com.bf.common.exception.ResourceNotFoundException;
+import com.bf.common.multitenancy.TenantContextHolder;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -54,6 +56,7 @@ class CategoryServiceTest {
     @BeforeEach
     void setUp() {
         tenantId = UUID.randomUUID();
+        TenantContextHolder.setTenantId(tenantId);
         categoryId = UUID.randomUUID();
         category = Category.builder()
                 .id(categoryId)
@@ -68,6 +71,11 @@ class CategoryServiceTest {
                 .build();
     }
 
+    @AfterEach
+    void tearDown() {
+        TenantContextHolder.clear();
+    }
+
     @Test
     @DisplayName("Create category: success when category code is unique in store")
     void createCategory_success() {
@@ -80,7 +88,7 @@ class CategoryServiceTest {
         when(categoryRepository.save(any(Category.class)))
                 .thenReturn(category);
 
-        CategoryResponse response = categoryService.createCategory(tenantId, request);
+        CategoryResponse response = categoryService.createCategory(request);
 
         assertThat(response).isNotNull();
         assertThat(response.categoryCode()).isEqualTo("DM-TRASUA");
@@ -98,7 +106,7 @@ class CategoryServiceTest {
         when(categoryRepository.existsByTenantIdAndCategoryCodeIgnoreCase(tenantId, "DM-TRASUA"))
                 .thenReturn(true);
 
-        assertThatThrownBy(() -> categoryService.createCategory(tenantId, request))
+        assertThatThrownBy(() -> categoryService.createCategory(request))
                 .isInstanceOf(DuplicateResourceException.class)
                 .hasMessageContaining("already exists in this store");
 
@@ -111,7 +119,7 @@ class CategoryServiceTest {
         when(categoryRepository.findByIdAndTenantId(categoryId, tenantId))
                 .thenReturn(Optional.of(category));
 
-        CategoryResponse response = categoryService.getCategoryById(tenantId, categoryId);
+        CategoryResponse response = categoryService.getCategoryById(categoryId);
 
         assertThat(response).isNotNull();
         assertThat(response.id()).isEqualTo(categoryId);
@@ -124,7 +132,7 @@ class CategoryServiceTest {
         when(categoryRepository.findByIdAndTenantId(categoryId, tenantId))
                 .thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> categoryService.getCategoryById(tenantId, categoryId))
+        assertThatThrownBy(() -> categoryService.getCategoryById(categoryId))
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessageContaining("Category not found with ID");
     }
@@ -135,7 +143,7 @@ class CategoryServiceTest {
         when(categoryRepository.findAllByTenantIdOrderByDisplayOrderAsc(tenantId))
                 .thenReturn(List.of(category));
 
-        List<CategoryResponse> responses = categoryService.getCategories(tenantId, null);
+        List<CategoryResponse> responses = categoryService.getCategories(null);
 
         assertThat(responses).hasSize(1);
         assertThat(responses.get(0).categoryName()).isEqualTo("Trà Sữa");
@@ -147,7 +155,7 @@ class CategoryServiceTest {
         when(categoryRepository.findAllByTenantIdAndStatusOrderByDisplayOrderAsc(tenantId, CategoryStatus.ACTIVE))
                 .thenReturn(List.of(category));
 
-        List<CategoryResponse> responses = categoryService.getCategories(tenantId, CategoryStatus.ACTIVE);
+        List<CategoryResponse> responses = categoryService.getCategories(CategoryStatus.ACTIVE);
 
         assertThat(responses).hasSize(1);
         assertThat(responses.get(0).status()).isEqualTo(CategoryStatus.ACTIVE);
@@ -167,7 +175,7 @@ class CategoryServiceTest {
         when(categoryRepository.save(any(Category.class)))
                 .thenReturn(category);
 
-        CategoryResponse response = categoryService.updateCategory(tenantId, categoryId, request);
+        CategoryResponse response = categoryService.updateCategory(categoryId, request);
 
         assertThat(response).isNotNull();
         verify(categoryRepository).save(any(Category.class));
@@ -185,7 +193,7 @@ class CategoryServiceTest {
         when(categoryRepository.existsByTenantIdAndCategoryCodeIgnoreCaseAndIdNot(tenantId, "DM-CAPHE", categoryId))
                 .thenReturn(true);
 
-        assertThatThrownBy(() -> categoryService.updateCategory(tenantId, categoryId, request))
+        assertThatThrownBy(() -> categoryService.updateCategory(categoryId, request))
                 .isInstanceOf(DuplicateResourceException.class)
                 .hasMessageContaining("already in use by another category");
 
@@ -200,7 +208,7 @@ class CategoryServiceTest {
         when(productRepository.countByTenantIdAndCategoryId(tenantId, categoryId))
                 .thenReturn(3L);
 
-        assertThatThrownBy(() -> categoryService.deleteCategory(tenantId, categoryId))
+        assertThatThrownBy(() -> categoryService.deleteCategory(categoryId))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("Cannot delete category containing products. Reassign or delete 3 products first.");
 
@@ -215,7 +223,7 @@ class CategoryServiceTest {
         when(productRepository.countByTenantIdAndCategoryId(tenantId, categoryId))
                 .thenReturn(0L);
 
-        categoryService.deleteCategory(tenantId, categoryId);
+        categoryService.deleteCategory(categoryId);
 
         verify(categoryRepository).delete(category);
     }

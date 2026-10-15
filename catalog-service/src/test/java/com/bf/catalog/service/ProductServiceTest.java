@@ -4,19 +4,22 @@ import com.bf.catalog.dto.options.OptionsConfig;
 import com.bf.catalog.dto.options.SizeOption;
 import com.bf.catalog.dto.options.ToppingReference;
 import com.bf.catalog.dto.request.CreateProductRequest;
+import com.bf.catalog.dto.request.ProductStatusUpdateRequest;
 import com.bf.catalog.dto.request.UpdateProductRequest;
 import com.bf.catalog.dto.response.ProductResponse;
 import com.bf.catalog.entity.Category;
 import com.bf.catalog.entity.Product;
 import com.bf.catalog.entity.enums.CategoryStatus;
 import com.bf.catalog.entity.enums.ProductStatus;
-import com.bf.common.exception.BadRequestException;
-import com.bf.common.exception.DuplicateResourceException;
-import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.catalog.mapper.ProductMapper;
 import com.bf.catalog.repository.CategoryRepository;
 import com.bf.catalog.repository.ProductRepository;
 import com.bf.catalog.service.impl.ProductServiceImpl;
+import com.bf.common.exception.BadRequestException;
+import com.bf.common.exception.DuplicateResourceException;
+import com.bf.common.exception.ResourceNotFoundException;
+import com.bf.common.multitenancy.TenantContextHolder;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -37,6 +40,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
@@ -66,6 +70,7 @@ class ProductServiceTest {
     @BeforeEach
     void setUp() {
         tenantId = UUID.randomUUID();
+        TenantContextHolder.setTenantId(tenantId);
         categoryId = UUID.randomUUID();
         productId = UUID.randomUUID();
         toppingId = UUID.randomUUID();
@@ -115,6 +120,11 @@ class ProductServiceTest {
                 .build();
     }
 
+    @AfterEach
+    void tearDown() {
+        TenantContextHolder.clear();
+    }
+
     @Test
     @DisplayName("Create product: success with options and valid topping")
     void createProduct_success() {
@@ -129,7 +139,9 @@ class ProductServiceTest {
 
         CreateProductRequest request = new CreateProductRequest(
                 categoryId, "SP-TRASUATAC", "Trà sữa Tắc",
-                new BigDecimal("35000.0"), "Ly", null, options, false
+                new BigDecimal("35000.0"), "Ly",
+                "https://cdn.example.com/images/tra-sua-tac.jpg",
+                options, false
         );
 
         when(productRepository.existsByTenantIdAndProductCodeIgnoreCase(tenantId, "SP-TRASUATAC"))
@@ -141,7 +153,7 @@ class ProductServiceTest {
         when(productRepository.save(any(Product.class)))
                 .thenReturn(product);
 
-        ProductResponse response = productService.createProduct(tenantId, request);
+        ProductResponse response = productService.createProduct(request);
 
         assertThat(response).isNotNull();
         assertThat(response.productCode()).isEqualTo("SP-TRASUATAC");
@@ -162,7 +174,7 @@ class ProductServiceTest {
         when(productRepository.existsByTenantIdAndProductCodeIgnoreCase(tenantId, "SP-TRASUATAC"))
                 .thenReturn(true);
 
-        assertThatThrownBy(() -> productService.createProduct(tenantId, request))
+        assertThatThrownBy(() -> productService.createProduct(request))
                 .isInstanceOf(DuplicateResourceException.class)
                 .hasMessageContaining("already exists in this store");
 
@@ -182,7 +194,7 @@ class ProductServiceTest {
         when(categoryRepository.findByIdAndTenantId(categoryId, tenantId))
                 .thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> productService.createProduct(tenantId, request))
+        assertThatThrownBy(() -> productService.createProduct(request))
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessageContaining("Category not found with ID");
     }
@@ -209,7 +221,7 @@ class ProductServiceTest {
         when(productRepository.findByIdAndTenantId(nonExistentToppingId, tenantId))
                 .thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> productService.createProduct(tenantId, request))
+        assertThatThrownBy(() -> productService.createProduct(request))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("does not exist in this store");
     }
@@ -242,7 +254,7 @@ class ProductServiceTest {
         when(productRepository.findByIdAndTenantId(toppingId, tenantId))
                 .thenReturn(Optional.of(notATopping));
 
-        assertThatThrownBy(() -> productService.createProduct(tenantId, request))
+        assertThatThrownBy(() -> productService.createProduct(request))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("is not registered as a topping");
     }
@@ -253,7 +265,7 @@ class ProductServiceTest {
         when(productRepository.findByIdAndTenantId(productId, tenantId))
                 .thenReturn(Optional.of(product));
 
-        ProductResponse response = productService.getProductById(tenantId, productId);
+        ProductResponse response = productService.getProductById(productId);
 
         assertThat(response).isNotNull();
         assertThat(response.id()).isEqualTo(productId);
@@ -267,7 +279,7 @@ class ProductServiceTest {
         when(productRepository.findAll(any(Specification.class)))
                 .thenReturn(List.of(product));
 
-        List<ProductResponse> responses = productService.getProducts(tenantId, categoryId, false, ProductStatus.ACTIVE);
+        List<ProductResponse> responses = productService.getProducts(categoryId, false, ProductStatus.ACTIVE);
 
         assertThat(responses).hasSize(1);
         assertThat(responses.get(0).productCode()).isEqualTo("SP-TRASUATAC");
@@ -288,7 +300,7 @@ class ProductServiceTest {
         when(productRepository.save(any(Product.class)))
                 .thenReturn(product);
 
-        ProductResponse response = productService.updateProduct(tenantId, productId, request);
+        ProductResponse response = productService.updateProduct(productId, request);
 
         assertThat(response).isNotNull();
         verify(productRepository).save(any(Product.class));
@@ -302,7 +314,7 @@ class ProductServiceTest {
         when(productRepository.save(any(Product.class)))
                 .thenReturn(product);
 
-        ProductResponse response = productService.updateProductStatus(tenantId, productId, ProductStatus.OUT_OF_STOCK);
+        ProductResponse response = productService.updateProductStatus(productId, ProductStatus.OUT_OF_STOCK);
 
         assertThat(response).isNotNull();
         verify(productRepository).save(any(Product.class));
@@ -316,7 +328,7 @@ class ProductServiceTest {
         when(productRepository.findProductsByOptionCriteria(eq(tenantId), anyString()))
                 .thenReturn(List.of(product)); // Linked to "Trà sữa Tắc"
 
-        assertThatThrownBy(() -> productService.deleteProduct(tenantId, toppingId))
+        assertThatThrownBy(() -> productService.deleteProduct(toppingId))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("Cannot delete topping product because it is currently linked to 1 product(s)");
 
@@ -329,7 +341,7 @@ class ProductServiceTest {
         when(productRepository.findByIdAndTenantId(productId, tenantId))
                 .thenReturn(Optional.of(product));
 
-        productService.deleteProduct(tenantId, productId);
+        productService.deleteProduct(productId);
 
         verify(productRepository).delete(product);
     }

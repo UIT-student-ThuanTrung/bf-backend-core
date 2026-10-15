@@ -10,16 +10,17 @@ import com.bf.auth.entity.User;
 import com.bf.auth.entity.UserRole;
 import com.bf.auth.entity.enums.TenantStatus;
 import com.bf.auth.entity.enums.UserStatus;
-import com.bf.common.exception.BadRequestException;
-import com.bf.common.exception.DuplicateResourceException;
-import com.bf.common.exception.ResourceNotFoundException;
-import com.bf.common.exception.UnauthorizedException;
 import com.bf.auth.mapper.StaffMapper;
 import com.bf.auth.repository.RoleRepository;
 import com.bf.auth.repository.TenantRepository;
 import com.bf.auth.repository.UserRepository;
 import com.bf.auth.repository.UserRoleRepository;
 import com.bf.auth.service.StaffService;
+import com.bf.common.exception.BadRequestException;
+import com.bf.common.exception.DuplicateResourceException;
+import com.bf.common.exception.ResourceNotFoundException;
+import com.bf.common.exception.UnauthorizedException;
+import com.bf.common.multitenancy.TenantContextHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -43,7 +44,8 @@ public class StaffServiceImpl implements StaffService {
 
     @Override
     @Transactional
-    public StaffResponse createStaff(UUID tenantId, CreateStaffRequest request) {
+    public StaffResponse createStaff(CreateStaffRequest request) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         log.info("Creating staff user '{}' with role '{}' for tenant '{}'",
                 request.username(), request.role(), tenantId);
 
@@ -100,7 +102,8 @@ public class StaffServiceImpl implements StaffService {
 
     @Override
     @Transactional(readOnly = true)
-    public StaffLoginResponse loginStaff(UUID tenantId, StaffLoginRequest request) {
+    public StaffLoginResponse loginStaff(StaffLoginRequest request) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         log.info("Staff login attempt for username '{}' in tenant '{}'", request.username(), tenantId);
 
         // 1. Verify tenant exists and is active
@@ -131,4 +134,3 @@ public class StaffServiceImpl implements StaffService {
         return staffMapper.toStaffLoginResponse(staff, token, "Bearer", expiresIn);
     }
 }
-

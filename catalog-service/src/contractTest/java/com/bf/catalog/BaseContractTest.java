@@ -43,7 +43,7 @@ public abstract class BaseContractTest {
                 Instant.now()
         );
 
-        Mockito.when(productService.getProductById(tenantId, productId))
+        Mockito.when(productService.getProductById(productId))
                 .thenReturn(mockProduct);
 
         ProductController productController = new ProductController(productService);

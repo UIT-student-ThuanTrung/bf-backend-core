@@ -5,13 +5,14 @@ import com.bf.catalog.dto.request.UpdateCategoryRequest;
 import com.bf.catalog.dto.response.CategoryResponse;
 import com.bf.catalog.entity.Category;
 import com.bf.catalog.entity.enums.CategoryStatus;
-import com.bf.common.exception.BadRequestException;
-import com.bf.common.exception.DuplicateResourceException;
-import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.catalog.mapper.CategoryMapper;
 import com.bf.catalog.repository.CategoryRepository;
 import com.bf.catalog.repository.ProductRepository;
 import com.bf.catalog.service.CategoryService;
+import com.bf.common.exception.BadRequestException;
+import com.bf.common.exception.DuplicateResourceException;
+import com.bf.common.exception.ResourceNotFoundException;
+import com.bf.common.multitenancy.TenantContextHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -32,7 +33,8 @@ public class CategoryServiceImpl implements CategoryService {
 
     @Override
     @Transactional
-    public CategoryResponse createCategory(UUID tenantId, CreateCategoryRequest request) {
+    public CategoryResponse createCategory(CreateCategoryRequest request) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         log.info("Creating category '{}' with code '{}' for tenant '{}'",
                 request.categoryName(), request.categoryCode(), tenantId);
 
@@ -58,7 +60,8 @@ public class CategoryServiceImpl implements CategoryService {
     }
 
     @Override
-    public CategoryResponse getCategoryById(UUID tenantId, UUID categoryId) {
+    public CategoryResponse getCategoryById(UUID categoryId) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         Category category = categoryRepository.findByIdAndTenantId(categoryId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Category not found with ID: " + categoryId));
 
@@ -66,7 +69,8 @@ public class CategoryServiceImpl implements CategoryService {
     }
 
     @Override
-    public List<CategoryResponse> getCategories(UUID tenantId, CategoryStatus status) {
+    public List<CategoryResponse> getCategories(CategoryStatus status) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         List<Category> categories;
         if (status != null) {
             categories = categoryRepository.findAllByTenantIdAndStatusOrderByDisplayOrderAsc(tenantId, status);
@@ -79,7 +83,8 @@ public class CategoryServiceImpl implements CategoryService {
 
     @Override
     @Transactional
-    public CategoryResponse updateCategory(UUID tenantId, UUID categoryId, UpdateCategoryRequest request) {
+    public CategoryResponse updateCategory(UUID categoryId, UpdateCategoryRequest request) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         log.info("Updating category '{}' for tenant '{}'", categoryId, tenantId);
 
         Category category = categoryRepository.findByIdAndTenantId(categoryId, tenantId)
@@ -112,7 +117,8 @@ public class CategoryServiceImpl implements CategoryService {
 
     @Override
     @Transactional
-    public void deleteCategory(UUID tenantId, UUID categoryId) {
+    public void deleteCategory(UUID categoryId) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         log.info("Deleting category '{}' for tenant '{}'", categoryId, tenantId);
 
         Category category = categoryRepository.findByIdAndTenantId(categoryId, tenantId)

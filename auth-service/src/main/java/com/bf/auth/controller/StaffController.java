@@ -2,12 +2,11 @@ package com.bf.auth.controller;
 
 import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.request.StaffLoginRequest;
-import com.bf.common.dto.ApiResponse;
 import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
 import com.bf.auth.service.StaffService;
+import com.bf.common.dto.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -15,11 +14,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-
-import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/auth/staffs")
@@ -35,11 +31,9 @@ public class StaffController {
     )
     @PostMapping
     public ResponseEntity<ApiResponse<StaffResponse>> createStaff(
-            @Parameter(description = "ID gian hàng (Tenant ID)", required = true)
-            @RequestHeader("X-Tenant-Id") UUID tenantId,
             @Valid @RequestBody CreateStaffRequest request
     ) {
-        StaffResponse response = staffService.createStaff(tenantId, request);
+        StaffResponse response = staffService.createStaff(request);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.created(response, "Staff account created successfully"));
     }
@@ -50,11 +44,9 @@ public class StaffController {
     )
     @PostMapping("/login")
     public ResponseEntity<ApiResponse<StaffLoginResponse>> loginStaff(
-            @Parameter(description = "ID gian hàng (Tenant ID)", required = true)
-            @RequestHeader("X-Tenant-Id") UUID tenantId,
             @Valid @RequestBody StaffLoginRequest request
     ) {
-        StaffLoginResponse response = staffService.loginStaff(tenantId, request);
+        StaffLoginResponse response = staffService.loginStaff(request);
         return ResponseEntity.ok(ApiResponse.success(response, "Staff authenticated successfully"));
     }
 }

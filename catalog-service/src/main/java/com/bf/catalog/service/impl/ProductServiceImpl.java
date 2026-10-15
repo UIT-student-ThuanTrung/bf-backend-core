@@ -8,13 +8,14 @@ import com.bf.catalog.dto.response.ProductResponse;
 import com.bf.catalog.entity.Category;
 import com.bf.catalog.entity.Product;
 import com.bf.catalog.entity.enums.ProductStatus;
-import com.bf.common.exception.BadRequestException;
-import com.bf.common.exception.DuplicateResourceException;
-import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.catalog.mapper.ProductMapper;
 import com.bf.catalog.repository.CategoryRepository;
 import com.bf.catalog.repository.ProductRepository;
 import com.bf.catalog.service.ProductService;
+import com.bf.common.exception.BadRequestException;
+import com.bf.common.exception.DuplicateResourceException;
+import com.bf.common.exception.ResourceNotFoundException;
+import com.bf.common.multitenancy.TenantContextHolder;
 import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -22,8 +23,6 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.math.BigDecimal;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -40,7 +39,8 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     @Transactional
-    public ProductResponse createProduct(UUID tenantId, CreateProductRequest request) {
+    public ProductResponse createProduct(CreateProductRequest request) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         log.info("Creating product '{}' with code '{}' for tenant '{}'",
                 request.productName(), request.productCode(), tenantId);
 
@@ -77,7 +77,8 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
-    public ProductResponse getProductById(UUID tenantId, UUID productId) {
+    public ProductResponse getProductById(UUID productId) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         Product product = productRepository.findByIdAndTenantId(productId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Product not found with ID: " + productId));
 
@@ -85,7 +86,8 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
-    public List<ProductResponse> getProducts(UUID tenantId, UUID categoryId, Boolean isTopping, ProductStatus status) {
+    public List<ProductResponse> getProducts(UUID categoryId, Boolean isTopping, ProductStatus status) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         Specification<Product> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.equal(root.get("tenantId"), tenantId));
@@ -109,7 +111,8 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     @Transactional
-    public ProductResponse updateProduct(UUID tenantId, UUID productId, UpdateProductRequest request) {
+    public ProductResponse updateProduct(UUID productId, UpdateProductRequest request) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         log.info("Updating product '{}' for tenant '{}'", productId, tenantId);
 
         Product product = productRepository.findByIdAndTenantId(productId, tenantId)
@@ -154,7 +157,8 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     @Transactional
-    public ProductResponse updateProductStatus(UUID tenantId, UUID productId, ProductStatus status) {
+    public ProductResponse updateProductStatus(UUID productId, ProductStatus status) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         log.info("Updating status to '{}' for product '{}' (tenant '{}')", status, productId, tenantId);
 
         Product product = productRepository.findByIdAndTenantId(productId, tenantId)
@@ -168,7 +172,8 @@ public class ProductServiceImpl implements ProductService {
 
     @Override
     @Transactional
-    public void deleteProduct(UUID tenantId, UUID productId) {
+    public void deleteProduct(UUID productId) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
         log.info("Deleting product '{}' for tenant '{}'", productId, tenantId);
 
         Product product = productRepository.findByIdAndTenantId(productId, tenantId)
@@ -189,7 +194,6 @@ public class ProductServiceImpl implements ProductService {
     }
 
     private void validateOptionsConfig(UUID tenantId, OptionsConfig optionsConfig) {
-//        Kieểm tra xem nếu product k có toppings thì nghĩa là không cần xác thực
         if (optionsConfig == null || optionsConfig.toppings() == null || optionsConfig.toppings().isEmpty()) {
             return;
         }

@@ -18,6 +18,8 @@ import com.bf.auth.repository.TenantRepository;
 import com.bf.auth.repository.UserRepository;
 import com.bf.auth.repository.UserRoleRepository;
 import com.bf.auth.service.impl.StaffServiceImpl;
+import com.bf.common.multitenancy.TenantContextHolder;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -39,8 +41,16 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
+/**
+ * Suite kiểm thử cô lập đa khách thuê (Multi-tenancy Isolation Test Suite).
+ * Xác thực nghiệp vụ US-02:
+ * 1. Username của nhân viên có thể trùng nhau giữa các Tenant khác nhau.
+ * 2. Không được phép trùng username trong cùng một Tenant.
+ * 3. Kiểm tra hoa thường (case-insensitive) được cô lập theo từng tenant.
+ * 4. Ngăn chặn triệt để rò rỉ dữ liệu chéo giữa các cửa hàng (Cross-tenant data leak).
+ */
 @ExtendWith(MockitoExtension.class)
-@DisplayName("Unit Test: Kiểm thử chống lọt dữ liệu giữa 2 Tenant (Tenant Data Isolation)")
+@DisplayName("Multi-Tenancy Isolation Test: Cô lập dữ liệu nhân viên giữa các cửa hàng")
 class StaffServiceTenantIsolationTest {
 
     @Mock
@@ -63,7 +73,6 @@ class StaffServiceTenantIsolationTest {
 
     @Spy
     private StaffMapper staffMapper = Mappers.getMapper(StaffMapper.class);
-
 
     @InjectMocks
     private StaffServiceImpl staffService;
@@ -100,10 +109,16 @@ class StaffServiceTenantIsolationTest {
                 .build();
     }
 
+    @AfterEach
+    void tearDown() {
+        TenantContextHolder.clear();
+    }
+
     @Test
     @DisplayName("TC-01: Cho phép 2 Tenant khác nhau tạo nhân viên có cùng username ('thuong') mà không bị xung đột")
     void tc01_createStaff_shouldAllowIdenticalUsernameAcrossDifferentTenants() {
-        // GIVEN: Tenant A đã có nhân viên 'thuong'. Bây giờ Tenant B cũng muốn tạo nhân viên tên 'thuong'
+        TenantContextHolder.setTenantId(tenantIdB);
+
         CreateStaffRequest requestTenantB = new CreateStaffRequest(
                 "thuong",
                 "5678",
@@ -112,7 +127,6 @@ class StaffServiceTenantIsolationTest {
         );
 
         when(tenantRepository.findById(tenantIdB)).thenReturn(Optional.of(activeTenantB));
-        // Kiểm tra phạm vi tenant B: Chưa có username 'thuong' ở Tenant B
         when(userRepository.existsByTenantIdAndUsernameIgnoreCase(eq(tenantIdB), eq("thuong"))).thenReturn(false);
         when(passwordEncoder.encode("5678")).thenReturn("bcrypt_hash_pin_5678");
 
@@ -126,10 +140,8 @@ class StaffServiceTenantIsolationTest {
         when(roleRepository.findByRoleCode("CASHIER")).thenReturn(Optional.of(cashierRole));
         when(userRoleRepository.existsByUserIdAndRoleId(userIdB, cashierRole.getId())).thenReturn(false);
 
-        // WHEN: Tenant B tạo nhân viên
-        StaffResponse responseB = staffService.createStaff(tenantIdB, requestTenantB);
+        StaffResponse responseB = staffService.createStaff(requestTenantB);
 
-        // THEN: Xác thực tính cô lập không gian tên giữa 2 tenant
         assertThat(responseB).isNotNull();
         assertThat(responseB.userId()).isEqualTo(userIdB);
         assertThat(responseB.tenantId()).isEqualTo(tenantIdB);
@@ -138,7 +150,6 @@ class StaffServiceTenantIsolationTest {
         assertThat(responseB.roleCode()).isEqualTo("CASHIER");
         assertThat(responseB.status()).isEqualTo(UserStatus.ACTIVE);
 
-        // Kiểm tra ArgumentCaptor để bảo đảm thực thể lưu vào DB mang đúng tenant_id của Tenant B
         ArgumentCaptor<User> userCaptor = ArgumentCaptor.forClass(User.class);
         verify(userRepository).save(userCaptor.capture());
         User savedUser = userCaptor.getValue();
@@ -146,7 +157,6 @@ class StaffServiceTenantIsolationTest {
         assertThat(savedUser.getTenantId()).isNotEqualTo(tenantIdA);
         assertThat(savedUser.getUsername()).isEqualTo("thuong");
 
-        // Đảm bảo câu lệnh kiểm tra trùng lặp chỉ query với tenantIdB
         verify(userRepository).existsByTenantIdAndUsernameIgnoreCase(eq(tenantIdB), eq("thuong"));
         verify(userRepository, never()).existsByTenantIdAndUsernameIgnoreCase(eq(tenantIdA), any());
     }
@@ -154,7 +164,8 @@ class StaffServiceTenantIsolationTest {
     @Test
     @DisplayName("TC-02: Chặn tạo trùng username ('thuong') khi xảy ra trong CÙNG một Tenant (Tenant A)")
     void tc02_createStaff_shouldRejectDuplicateUsernameWithinSameTenant() {
-        // GIVEN: Tenant A đã có nhân viên 'thuong', thử tạo tiếp nhân viên 'thuong' thứ hai trong Tenant A
+        TenantContextHolder.setTenantId(tenantIdA);
+
         CreateStaffRequest duplicateRequestTenantA = new CreateStaffRequest(
                 "thuong",
                 "1111",
@@ -165,8 +176,7 @@ class StaffServiceTenantIsolationTest {
         when(tenantRepository.findById(tenantIdA)).thenReturn(Optional.of(activeTenantA));
         when(userRepository.existsByTenantIdAndUsernameIgnoreCase(eq(tenantIdA), eq("thuong"))).thenReturn(true);
 
-        // WHEN & THEN: Phải ném DuplicateResourceException và không được lưu DB
-        assertThatThrownBy(() -> staffService.createStaff(tenantIdA, duplicateRequestTenantA))
+        assertThatThrownBy(() -> staffService.createStaff(duplicateRequestTenantA))
                 .isInstanceOf(DuplicateResourceException.class)
                 .hasMessageContaining("Username 'thuong' is already in use in this store");
 
@@ -178,7 +188,8 @@ class StaffServiceTenantIsolationTest {
     @Test
     @DisplayName("TC-03: Kiểm tra phân biệt hoa thường và cô lập không gian tên (Case-Insensitive per Tenant)")
     void tc03_createStaff_shouldIsolateCaseInsensitiveUsernameChecksPerTenant() {
-        // GIVEN: Tenant A có user 'THUONG'. Tenant B tạo user 'thuong' (chữ thường)
+        TenantContextHolder.setTenantId(tenantIdB);
+
         CreateStaffRequest requestTenantB = new CreateStaffRequest(
                 "thuong",
                 "9999",
@@ -187,7 +198,6 @@ class StaffServiceTenantIsolationTest {
         );
 
         when(tenantRepository.findById(tenantIdB)).thenReturn(Optional.of(activeTenantB));
-        // Tại Tenant B: không tồn tại bất kỳ biến thể hoa thường nào của 'thuong'
         when(userRepository.existsByTenantIdAndUsernameIgnoreCase(eq(tenantIdB), eq("thuong"))).thenReturn(false);
         when(passwordEncoder.encode("9999")).thenReturn("bcrypt_hash_pin_9999");
 
@@ -200,10 +210,8 @@ class StaffServiceTenantIsolationTest {
 
         when(roleRepository.findByRoleCode("CASHIER")).thenReturn(Optional.of(cashierRole));
 
-        // WHEN: Thực hiện tạo nhân viên tại Tenant B
-        StaffResponse response = staffService.createStaff(tenantIdB, requestTenantB);
+        StaffResponse response = staffService.createStaff(requestTenantB);
 
-        // THEN: Tạo thành công, chuẩn hóa username về chữ thường và gán tenantIdB
         assertThat(response.tenantId()).isEqualTo(tenantIdB);
         assertThat(response.username()).isEqualTo("thuong");
         verify(userRepository).existsByTenantIdAndUsernameIgnoreCase(eq(tenantIdB), eq("thuong"));
@@ -212,8 +220,9 @@ class StaffServiceTenantIsolationTest {
     @Test
     @DisplayName("TC-04: Từ chối thao tác và không làm rò rỉ thông tin khi tenantId không tồn tại trong hệ thống")
     void tc04_createStaff_shouldThrowResourceNotFoundWhenTenantDoesNotExist() {
-        // GIVEN: Tenant ID không tồn tại
         UUID nonExistentTenantId = UUID.randomUUID();
+        TenantContextHolder.setTenantId(nonExistentTenantId);
+
         CreateStaffRequest request = new CreateStaffRequest(
                 "thuong",
                 "1234",
@@ -223,8 +232,7 @@ class StaffServiceTenantIsolationTest {
 
         when(tenantRepository.findById(nonExistentTenantId)).thenReturn(Optional.empty());
 
-        // WHEN & THEN: Ném ResourceNotFoundException (HTTP 404), không query bảng users
-        assertThatThrownBy(() -> staffService.createStaff(nonExistentTenantId, request))
+        assertThatThrownBy(() -> staffService.createStaff(request))
                 .isInstanceOf(ResourceNotFoundException.class)
                 .hasMessageContaining("Store not found with ID: " + nonExistentTenantId);
 
@@ -235,7 +243,8 @@ class StaffServiceTenantIsolationTest {
     @Test
     @DisplayName("TC-05: Chặn tạo nhân viên khi Tenant ở trạng thái INACTIVE (Bị tạm ngưng hoạt động)")
     void tc05_createStaff_shouldThrowBadRequestWhenTenantIsInactive() {
-        // GIVEN: Tenant B bị tạm khóa (INACTIVE)
+        TenantContextHolder.setTenantId(tenantIdB);
+
         Tenant inactiveTenantB = Tenant.builder()
                 .id(tenantIdB)
                 .tenantCode("phogiastruyen")
@@ -252,8 +261,7 @@ class StaffServiceTenantIsolationTest {
 
         when(tenantRepository.findById(tenantIdB)).thenReturn(Optional.of(inactiveTenantB));
 
-        // WHEN & THEN: Ném BadRequestException
-        assertThatThrownBy(() -> staffService.createStaff(tenantIdB, request))
+        assertThatThrownBy(() -> staffService.createStaff(request))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("Store is not active. Cannot add staff members.");
 
@@ -262,8 +270,10 @@ class StaffServiceTenantIsolationTest {
     }
 
     @Test
-    @DisplayName("TC-06: Đảm bảo thực thể User được lưu vào DB phải có tenantId khớp chính xác 100% với tham số tenantId truyền vào")
+    @DisplayName("TC-06: Đảm bảo thực thể User được lưu vào DB phải có tenantId khớp chính xác 100% với context tenantId")
     void tc06_createStaff_shouldEnsureSavedUserMatchesTargetTenantIdExactly() {
+        TenantContextHolder.setTenantId(tenantIdA);
+
         CreateStaffRequest request = new CreateStaffRequest(
                 "nhanvien1",
                 "4321",
@@ -284,10 +294,8 @@ class StaffServiceTenantIsolationTest {
 
         when(roleRepository.findByRoleCode("CASHIER")).thenReturn(Optional.of(cashierRole));
 
-        // WHEN
-        StaffResponse response = staffService.createStaff(tenantIdA, request);
+        StaffResponse response = staffService.createStaff(request);
 
-        // THEN: Đối soát trực tiếp giữa response và thực thể lưu trữ
         assertThat(response.tenantId()).isEqualTo(tenantIdA);
         assertThat(response.tenantId()).isNotEqualTo(tenantIdB);
 
@@ -296,4 +304,3 @@ class StaffServiceTenantIsolationTest {
         assertThat(captor.getValue().getTenantId()).isEqualTo(tenantIdA);
     }
 }
-
