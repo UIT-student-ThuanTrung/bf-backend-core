@@ -1,0 +1,174 @@
+package com.bf.gateway.filter;
+
+import com.bf.gateway.filter.dto.ErrorResponse;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.cloud.gateway.filter.GatewayFilterChain;
+import org.springframework.cloud.gateway.filter.GlobalFilter;
+import org.springframework.core.Ordered;
+import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.server.reactive.ServerHttpRequest;
+import org.springframework.http.server.reactive.ServerHttpResponse;
+import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
+import org.springframework.stereotype.Component;
+import org.springframework.util.AntPathMatcher;
+import org.springframework.web.server.ServerWebExchange;
+import reactor.core.publisher.Mono;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+
+/**
+ * Filter xác thực JWT tại API Gateway (Chặng bảo mật biên - Security Perimeter).
+ * - Kiểm tra chữ ký số RS256 của Bearer Token thông qua JWKS endpoint của auth-service.
+ * - Header Sanitization: Xóa bỏ các header 'X-Tenant-Id', 'X-User-Id', 'X-User-Role' do Client tự gửi lên.
+ * - Header Enrichment: Bóc tách 'tenant_id', 'user_id', 'role' từ JWT claims đã xác thực và đính kèm vào downstream request.
+ */
+@Slf4j
+@Component
+@RequiredArgsConstructor
+public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
+
+    public static final String HEADER_TENANT_ID = "X-Tenant-Id";
+    public static final String HEADER_USER_ID = "X-User-Id";
+    public static final String HEADER_USER_ROLE = "X-User-Role";
+
+    private static final List<String> WHITELIST_PATHS = List.of(
+            "/api/v1/auth/registration/**",
+            "/api/v1/auth/tenants/resolve",
+            "/api/v1/auth/staffs/login",
+            "/.well-known/jwks.json",
+            "/api/v1/auth/.well-known/jwks.json",
+            "/v3/api-docs/**",
+            "/swagger-ui/**",
+            "/swagger-ui.html",
+            "/webjars/**"
+    );
+
+    private final ReactiveJwtDecoder jwtDecoder;
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final AntPathMatcher pathMatcher = new AntPathMatcher();
+
+    @Value("${gateway.auth.enabled:true}")
+    private boolean authEnabled;
+
+    @Override
+    public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
+        ServerHttpRequest request = exchange.getRequest();
+        String path = request.getURI().getPath();
+
+        // 1. Cho phép đi thẳng nếu là CORS Preflight (OPTIONS)
+        if (HttpMethod.OPTIONS.equals(request.getMethod())) {
+            return chain.filter(exchange);
+        }
+
+        // 2. Cho phép đi thẳng nếu tính năng Auth bị tắt (cho môi trường test/dev)
+        if (!authEnabled) {
+            return chain.filter(exchange);
+        }
+
+        // 3. Nếu là route công khai (Whitelist) hoặc tài nguyên tĩnh ngoài /api
+        if (!path.startsWith("/api/") || isWhitelisted(path)) {
+            // Header Sanitization: Loại bỏ các header người dùng giả mạo từ client
+            ServerHttpRequest sanitizedRequest = request.mutate()
+                    .headers(h -> {
+                        h.remove(HEADER_USER_ID);
+                        h.remove(HEADER_USER_ROLE);
+                    })
+                    .build();
+            return chain.filter(exchange.mutate().request(sanitizedRequest).build());
+        }
+
+        // 4. Tuyến đường được bảo vệ: Bắt buộc phải có Authorization: Bearer <token>
+        String authHeader = request.getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
+        if (authHeader == null || !authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            log.warn("[AUTH GATEWAY] Missing or invalid Authorization header on protected path: {}", path);
+            return writeUnauthorizedResponse(exchange, "Missing or malformed Authorization header. Expected 'Bearer <token>'", path);
+        }
+
+        String token = authHeader.substring(7).trim();
+        if (token.isEmpty()) {
+            log.warn("[AUTH GATEWAY] Empty Bearer token on protected path: {}", path);
+            return writeUnauthorizedResponse(exchange, "Bearer token must not be empty", path);
+        }
+
+        // 5. Xác thực và giải mã chữ ký JWT qua JWKS
+        return jwtDecoder.decode(token)
+                .flatMap(jwt -> {
+                    String tenantId = jwt.getClaimAsString("tenant_id");
+                    if (tenantId == null || tenantId.isBlank()) {
+                        log.warn("[AUTH GATEWAY] Token missing required 'tenant_id' claim. Subject: {}", jwt.getSubject());
+                        return writeUnauthorizedResponse(exchange, "Invalid authentication token: missing 'tenant_id' claim", path);
+                    }
+
+                    String userId = jwt.getSubject();
+                    String role = jwt.getClaimAsString("role");
+
+                    // 6. Header Sanitization & Enrichment:
+                    // Xóa sạch các header do client tự gửi lên và gán lại bằng dữ liệu chuẩn từ JWT
+                    ServerHttpRequest mutatedRequest = request.mutate()
+                            .headers(h -> {
+                                h.remove(HEADER_TENANT_ID);
+                                h.remove(HEADER_USER_ID);
+                                h.remove(HEADER_USER_ROLE);
+                            })
+                            .header(HEADER_TENANT_ID, tenantId)
+                            .header(HEADER_USER_ID, userId != null ? userId : "")
+                            .header(HEADER_USER_ROLE, role != null ? role : "")
+                            .build();
+
+                    log.debug("[AUTH GATEWAY] Successfully authenticated user: '{}', role: '{}', tenant: '{}' for path: {}",
+                            userId, role, tenantId, path);
+
+                    return chain.filter(exchange.mutate().request(mutatedRequest).build());
+                })
+                .onErrorResume(e -> {
+                    log.warn("[AUTH GATEWAY] Token verification failed on path {}: {}", path, e.getMessage());
+                    return writeUnauthorizedResponse(exchange, "Invalid or expired token: " + e.getMessage(), path);
+                });
+    }
+
+    private boolean isWhitelisted(String path) {
+        for (String pattern : WHITELIST_PATHS) {
+            if (pathMatcher.match(pattern, path)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Mono<Void> writeUnauthorizedResponse(ServerWebExchange exchange, String message, String path) {
+        ServerHttpResponse response = exchange.getResponse();
+        response.setStatusCode(HttpStatus.UNAUTHORIZED);
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+
+        ErrorResponse errorResponse = ErrorResponse.of(
+                HttpStatus.UNAUTHORIZED.value(),
+                HttpStatus.UNAUTHORIZED.getReasonPhrase(),
+                message,
+                path
+        );
+
+        byte[] bytes;
+        try {
+            bytes = objectMapper.writeValueAsBytes(errorResponse);
+        } catch (JsonProcessingException e) {
+            bytes = ("{\"status\":401,\"error\":\"Unauthorized\",\"message\":\"" + message + "\"}").getBytes(StandardCharsets.UTF_8);
+        }
+
+        DataBuffer buffer = response.bufferFactory().wrap(bytes);
+        return response.writeWith(Mono.just(buffer));
+    }
+
+    @Override
+    public int getOrder() {
+        return Ordered.HIGHEST_PRECEDENCE + 2;
+    }
+}

@@ -75,6 +75,9 @@ spring:
                 maxAge: 3600
 
 gateway:
+  auth:
+    enabled: ${GATEWAY_AUTH_ENABLED:true}
+    jwk-set-uri: ${AUTH_SERVICE_JWKS_URL:http://localhost:8083/.well-known/jwks.json}
   rate-limit:
     replenish-rate: 10
     burst-capacity: 20

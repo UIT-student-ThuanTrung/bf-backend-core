@@ -14,6 +14,7 @@ import org.springframework.test.web.reactive.server.WebTestClient;
         properties = {
                 "stubrunner.ids=com.bf:catalog-service:+:stubs:8081",
                 "stubrunner.stubs-mode=LOCAL",
+                "gateway.auth.enabled=false",
                 "logging.level.org.springframework.cloud.gateway=TRACE",
                 "logging.level.org.springframework.web.reactive=DEBUG"
         }
