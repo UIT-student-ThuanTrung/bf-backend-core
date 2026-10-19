@@ -19,6 +19,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -58,6 +59,7 @@ public class RecipeController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "422", description = "Đơn vị đo lường không tương thích (vd: kg sang ml)"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "503", description = "Dịch vụ Catalog hoặc Inventory phụ thuộc hiện không khả dụng")
     })
+    @PreAuthorize("hasAnyRole('OWNER', 'STOREKEEPER')")
     @PostMapping(value = "/products/{productId}", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<RecipeDetailDto>> saveRecipe(
             @Parameter(description = "ID món ăn cần thiết lập công thức", required = true)
@@ -83,6 +85,7 @@ public class RecipeController {
             summary = "Cập nhật thay thế toàn bộ công thức cho món ăn (Idempotent PUT)",
             description = "Phương thức PUT tương đương với POST để hỗ trợ cập nhật thay thế công thức theo chuẩn RESTful."
     )
+    @PreAuthorize("hasAnyRole('OWNER', 'STOREKEEPER')")
     @PutMapping(value = "/products/{productId}", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<RecipeDetailDto>> updateRecipe(
             @Parameter(description = "ID món ăn cần cập nhật công thức", required = true)
@@ -99,6 +102,7 @@ public class RecipeController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Truy vấn thành công"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Món ăn chưa có công thức định lượng")
     })
+    @PreAuthorize("hasAnyRole('OWNER', 'STOREKEEPER', 'KITCHEN')")
     @GetMapping(value = "/products/{productId}", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<RecipeDetailDto>> getRecipeByProductId(
             @Parameter(description = "ID món ăn cần tra cứu công thức", required = true)
@@ -117,6 +121,7 @@ public class RecipeController {
     @ApiResponses(value = {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Xóa công thức thành công")
     })
+    @PreAuthorize("hasRole('OWNER')")
     @DeleteMapping(value = "/products/{productId}", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<Void>> deleteRecipe(
             @Parameter(description = "ID món ăn cần xóa công thức", required = true)
@@ -133,6 +138,7 @@ public class RecipeController {
     @ApiResponses(value = {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Xóa nguyên liệu thành phần thành công")
     })
+    @PreAuthorize("hasAnyRole('OWNER', 'STOREKEEPER')")
     @DeleteMapping(value = "/products/{productId}/materials/{rawMaterialId}", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<Void>> deleteRecipeItem(
             @Parameter(description = "ID món ăn", required = true)
@@ -152,6 +158,7 @@ public class RecipeController {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Tính toán thành công"),
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Món ăn chưa có công thức định lượng")
     })
+    @PreAuthorize("isAuthenticated()")
     @GetMapping(value = "/products/{productId}/deductions", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<List<MaterialDeductionDto>>> calculateDeductions(
             @Parameter(description = "ID món ăn", required = true)

@@ -5,6 +5,13 @@ spring:
   application:
     name: recipe-service
 
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: ${AUTH_JWKS_URI:}
+          public-key-location: ${JWT_PUBLIC_KEY_LOCATION:classpath:certs/public_key.pem}
+
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:recipe_db}
     username: ${DB_USER:postgres}
