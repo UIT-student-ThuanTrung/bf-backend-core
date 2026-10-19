@@ -18,6 +18,9 @@ public class GatewayRoutesConfig {
     @Value("${AUTH_SERVICE_URL:http://localhost:8083}")
     private String authServiceUrl;
 
+    @Value("${RECIPE_SERVICE_URL:http://localhost:8084}")
+    private String recipeServiceUrl;
+
     @Bean
     public RouteLocator customRouteLocator(RouteLocatorBuilder builder) {
         return builder.routes()
@@ -53,6 +56,18 @@ public class GatewayRoutesConfig {
                 .route("auth-service-api", r -> r
                         .path("/api/v1/auth", "/api/v1/auth/**")
                         .uri(authServiceUrl))
+
+                // Route 7: Chuyển tiếp OpenAPI Docs của Recipe Service
+                .route("recipe-service-docs", r -> r
+                        .path("/v3/api-docs/recipe-service")
+                        .filters(f -> f.rewritePath("/v3/api-docs/recipe-service", "/v3/api-docs"))
+                        .uri(recipeServiceUrl))
+
+                // Route 8: Chuyển tiếp request nghiệp vụ Recipe Service
+                .route("recipe-service-api", r -> r
+                        .path("/api/v1/recipes", "/api/v1/recipes/**")
+                        .uri(recipeServiceUrl))
                 .build();
     }
 }
+

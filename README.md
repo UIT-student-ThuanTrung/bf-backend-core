@@ -96,8 +96,6 @@ Dùng khi muốn kiểm tra tính toàn vẹn cú pháp và đóng gói nhanh to
 
 ## 🚀 Lệnh chạy dự án (Run Service)
 
-> 📖 **Xem tài liệu chi tiết đầy đủ**: Tham khảo [Hướng dẫn khởi chạy toàn bộ hệ thống](docs/RUN_GUIDE.md) để biết chi tiết cách thiết lập infra, thứ tự khởi động, tránh xung đột port và test trực tiếp qua Swagger UI.
-
 ### 1. Chạy service trực tiếp bằng Gradle (`bootRun`)
 Khởi chạy service trong môi trường phát triển:
 ```bash
