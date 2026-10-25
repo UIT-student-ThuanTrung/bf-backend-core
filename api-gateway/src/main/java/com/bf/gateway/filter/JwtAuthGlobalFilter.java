@@ -3,13 +3,14 @@ package com.bf.gateway.filter;
 import com.bf.gateway.filter.dto.ErrorResponse;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.core.Ordered;
 import org.springframework.core.io.buffer.DataBuffer;
+import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
@@ -28,23 +29,25 @@ import java.util.List;
 /**
  * Global Filter xác thực tập trung toàn bộ request đi qua API Gateway:
  * - Kiểm tra chữ ký số RS256 của Bearer Token thông qua JWKS endpoint của auth-service.
+ * - Kiểm tra danh sách đen (Redis Token Blacklist) xem token đã bị đăng xuất (Logout) hay chưa.
  * - Header Sanitization: Xóa bỏ các header 'X-Internal-Secret', 'X-Tenant-Id', 'X-User-Id', 'X-User-Role' do Client tự gửi lên.
  * - Header Enrichment: Bóc tách 'tenant_id', 'user_id', 'role' từ JWT claims đã xác thực và đính kèm 'X-Internal-Secret' vào downstream request.
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
     public static final String HEADER_INTERNAL_SECRET = "X-Internal-Secret";
     public static final String HEADER_TENANT_ID = "X-Tenant-Id";
     public static final String HEADER_USER_ID = "X-User-Id";
     public static final String HEADER_USER_ROLE = "X-User-Role";
+    public static final String BLACKLIST_PREFIX = "blacklist:token:";
 
     private static final List<String> WHITELIST_PATHS = List.of(
             "/api/v1/auth/registration/**",
             "/api/v1/auth/tenants/resolve",
             "/api/v1/auth/staffs/login",
+            "/api/v1/auth/logout",
             "/.well-known/jwks.json",
             "/api/v1/auth/.well-known/jwks.json",
             "/v3/api-docs/**",
@@ -54,6 +57,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     );
 
     private final ReactiveJwtDecoder jwtDecoder;
+    private final ReactiveStringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final AntPathMatcher pathMatcher = new AntPathMatcher();
 
@@ -62,6 +66,14 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
     @Value("${gateway.internal-secret:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}")
     private String internalSecretKey;
+
+    @Autowired
+    public JwtAuthGlobalFilter(
+            ReactiveJwtDecoder jwtDecoder,
+            @Autowired(required = false) ReactiveStringRedisTemplate redisTemplate) {
+        this.jwtDecoder = jwtDecoder;
+        this.redisTemplate = redisTemplate;
+    }
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
@@ -108,34 +120,50 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
         // 5. Xác thực và giải mã chữ ký JWT qua JWKS
         return jwtDecoder.decode(token)
                 .flatMap(jwt -> {
-                    String tenantId = jwt.getClaimAsString("tenant_id");
-                    if (tenantId == null || tenantId.isBlank()) {
-                        log.warn("[AUTH GATEWAY] Token missing required 'tenant_id' claim. Subject: {}", jwt.getSubject());
-                        return writeUnauthorizedResponse(exchange, "Invalid authentication token: missing 'tenant_id' claim", path);
+                    String jti = jwt.getId();
+                    Mono<Boolean> isRevokedMono = Mono.just(false);
+
+                    // Kiểm tra Redis Blacklist xem token đã bị thu hồi (Logout) chưa
+                    if (redisTemplate != null && jti != null && !jti.isBlank()) {
+                        isRevokedMono = redisTemplate.hasKey(BLACKLIST_PREFIX + jti)
+                                .onErrorReturn(false);
                     }
 
-                    String userId = jwt.getSubject();
-                    String role = jwt.getClaimAsString("role");
+                    return isRevokedMono.flatMap(isRevoked -> {
+                        if (Boolean.TRUE.equals(isRevoked)) {
+                            log.warn("[AUTH GATEWAY] Blocked revoked token with jti: {}", jti);
+                            return writeUnauthorizedResponse(exchange, "Authentication token has been revoked (logged out)", path);
+                        }
 
-                    // 6. Header Sanitization & Enrichment:
-                    // Xóa sạch các header do client tự gửi lên và gán lại bằng dữ liệu chuẩn từ JWT kèm X-Internal-Secret
-                    ServerHttpRequest mutatedRequest = request.mutate()
-                            .headers(h -> {
-                                h.remove(HEADER_INTERNAL_SECRET);
-                                h.remove(HEADER_TENANT_ID);
-                                h.remove(HEADER_USER_ID);
-                                h.remove(HEADER_USER_ROLE);
-                            })
-                            .header(HEADER_INTERNAL_SECRET, internalSecretKey)
-                            .header(HEADER_TENANT_ID, tenantId)
-                            .header(HEADER_USER_ID, userId != null ? userId : "")
-                            .header(HEADER_USER_ROLE, role != null ? role : "")
-                            .build();
+                        String tenantId = jwt.getClaimAsString("tenant_id");
+                        if (tenantId == null || tenantId.isBlank()) {
+                            log.warn("[AUTH GATEWAY] Token missing required 'tenant_id' claim. Subject: {}", jwt.getSubject());
+                            return writeUnauthorizedResponse(exchange, "Invalid authentication token: missing 'tenant_id' claim", path);
+                        }
 
-                    log.debug("[AUTH GATEWAY] Successfully authenticated user: '{}', role: '{}', tenant: '{}' for path: {}",
-                            userId, role, tenantId, path);
+                        String userId = jwt.getSubject();
+                        String role = jwt.getClaimAsString("role");
 
-                    return chain.filter(exchange.mutate().request(mutatedRequest).build());
+                        // 6. Header Sanitization & Enrichment:
+                        // Xóa sạch các header do client tự gửi lên và gán lại bằng dữ liệu chuẩn từ JWT kèm X-Internal-Secret
+                        ServerHttpRequest mutatedRequest = request.mutate()
+                                .headers(h -> {
+                                    h.remove(HEADER_INTERNAL_SECRET);
+                                    h.remove(HEADER_TENANT_ID);
+                                    h.remove(HEADER_USER_ID);
+                                    h.remove(HEADER_USER_ROLE);
+                                })
+                                .header(HEADER_INTERNAL_SECRET, internalSecretKey)
+                                .header(HEADER_TENANT_ID, tenantId)
+                                .header(HEADER_USER_ID, userId != null ? userId : "")
+                                .header(HEADER_USER_ROLE, role != null ? role : "")
+                                .build();
+
+                        log.debug("[AUTH GATEWAY] Successfully authenticated user: '{}', role: '{}', tenant: '{}' for path: {}",
+                                userId, role, tenantId, path);
+
+                        return chain.filter(exchange.mutate().request(mutatedRequest).build());
+                    });
                 })
                 .onErrorResume(e -> {
                     log.warn("[AUTH GATEWAY] Token verification failed on path {}: {}", path, e.getMessage());
