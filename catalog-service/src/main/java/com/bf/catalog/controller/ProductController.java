@@ -16,6 +16,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -31,6 +32,7 @@ public class ProductController {
     private final ProductService productService;
 
     @Operation(summary = "Tạo mới món ăn hoặc Topping", description = "Tạo món ăn mới với giá niêm yết, đơn vị tính và cấu hình tùy chọn (Size, Đường, Đá, Topping) dạng JSONB.")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<ProductResponse>> createProduct(
             @Valid @RequestBody CreateProductRequest request) {
@@ -65,6 +67,7 @@ public class ProductController {
     }
 
     @Operation(summary = "Cập nhật thông tin món ăn", description = "Cập nhật tên, mã, giá, đơn vị tính, hình ảnh và cấu hình optionsConfig.")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     @PutMapping(value = "/{id:[0-9a-fA-F\\-]{36}}", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<ProductResponse>> updateProduct(
             @Parameter(description = "ID món ăn cần cập nhật", required = true)
@@ -76,6 +79,7 @@ public class ProductController {
     }
 
     @Operation(summary = "Cập nhật nhanh trạng thái kinh doanh", description = "Dành cho nhân viên thu ngân hoặc Bếp/Bar chuyển đổi nhanh trạng thái món (ACTIVE, OUT_OF_STOCK, INACTIVE).")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'CASHIER', 'KITCHEN')")
     @PatchMapping(value = "/{id:[0-9a-fA-F\\-]{36}}/status", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<ProductResponse>> updateProductStatus(
             @Parameter(description = "ID món ăn cần cập nhật trạng thái", required = true)
@@ -87,6 +91,7 @@ public class ProductController {
     }
 
     @Operation(summary = "Xóa món ăn", description = "Xóa món ăn khỏi thực đơn quán. Nếu món là Topping đang được gắn trong món chính khác, hệ thống sẽ chặn không cho xóa.")
+    @PreAuthorize("hasRole('OWNER')")
     @DeleteMapping(value = "/{id:[0-9a-fA-F\\-]{36}}", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<Void>> deleteProduct(
             @Parameter(description = "ID món ăn cần xóa", required = true)

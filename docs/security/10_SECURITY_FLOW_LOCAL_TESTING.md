@@ -1,7 +1,7 @@
 # Luồng Chạy Bảo Mật Khi Kiểm Thử & Lập Trình Cục Bộ (Local & Standalone Testing Flow)
 
 > **Đường dẫn tệp:** [`docs/security/10_SECURITY_FLOW_LOCAL_TESTING.md`](file:///d:/bf-backend-core/docs/security/10_SECURITY_FLOW_LOCAL_TESTING.md)  
-> **Ngữ cảnh:** Lập trình viên chạy độc lập một microservice (ví dụ: chỉ chạy `auth-service:8083` hoặc `catalog-service:8082`), test API bằng Postman/Swagger trực tiếp vào service hoặc chạy các bài kiểm thử tự động (Unit / Integration Tests) mà **không cần bật API Gateway**.
+> **Ngữ cảnh:** Lập trình viên chạy độc lập một microservice (ví dụ: chỉ chạy `auth-service:8083` hoặc `catalog-service:8081`), test API bằng Postman/Swagger trực tiếp vào service hoặc chạy các bài kiểm thử tự động (Unit / Integration Tests) mà **không cần bật API Gateway**.
 
 ---
 
@@ -10,7 +10,7 @@
 Khi lập trình viên phát triển tính năng hoặc kiểm thử mã nguồn trên máy cá nhân:
 * **Vấn đề:** Nếu bắt buộc phải bật toàn bộ hệ sinh thái (`api-gateway`, Redis, RabbitMQ, PostgreSQL, `catalog-service`...) thì máy tính sẽ rất tốn RAM, nặng nề và khó gỡ lỗi (debug).
 * **Giải pháp:** Hệ thống hỗ trợ **Chế độ kiểm thử độc lập (Direct Standalone Mode)**. Lập trình viên có thể dùng Postman gửi request có kèm `Authorization: Bearer <token>` **trực tiếp vào cổng của microservice** (ví dụ: `http://localhost:8083/api/v1/auth/staffs`), microservice sẽ tự đứng ra giải mã và phân quyền an toàn.
-* **Nguyên tắc an ninh với `X-Internal-Secret`:** Ở chế độ này, lập trình viên **không có `X-Internal-Secret`**, do đó **không được phép tự gửi header `X-User-Role` hay `X-User-Id`**. Microservice chỉ chấp nhận danh tính thông qua việc giải mã chữ ký RS256 của Bearer Token. Mọi hành vi tự chế `X-User-Role` mà không có `X-Internal-Secret` hợp lệ đều bị từ chối 100%.
+* **Nguyên tắc an ninh với `X-Internal-Secret`:** Ở chế độ này, lập trình viên **không có `X-Internal-Secret`**, do đó **không được phép tự gửi header `X-User-Role` hay `X-User-Id`**. Microservice chỉ chấp nhận danh tính thông qua việc giải mã chữ ký RS256 của Bearer Token (hoặc kiểm thử Integration test có nạp secret). Mọi hành vi tự chế `X-User-Role` mà không có `X-Internal-Secret` hợp lệ đều bị từ chối 100%.
 
 ---
 
@@ -24,7 +24,7 @@ sequenceDiagram
     actor Dev as 👨‍💻 Developer (Postman / Unit Test)
     participant TCF as 🏷️ TenantContextFilter (common-library)
     participant IAF as 🔑 InternalAuthFilter (common-library)
-    participant RSA as 🗝️ RsaKeyProvider / Public Key
+    participant AuthImpl as 🗝️ JwtDirectAuthenticator (RsaJwtDirectAuthenticator)
     participant Sec as 🛡️ Spring Security (@PreAuthorize)
     participant Ctrl as 🎮 StaffController & Service
     participant Aspect as ⚙️ TenantFilterAspect
@@ -41,15 +41,15 @@ sequenceDiagram
 
     TCF->>IAF: Chuyển tiếp sang InternalAuthFilter
 
-    Note over IAF,RSA: 3. Chế độ Fallback tự thẩm định Token
+    Note over IAF,AuthImpl: 3. Chế độ Fallback qua JwtDirectAuthenticator
     rect rgb(240, 248, 255)
     IAF->>IAF: request.getHeader("X-User-Id") -> NULL<br/>(Nhận diện: Request không đi qua Gateway!)
     IAF->>IAF: Nhảy vào nhánh ELSE: Đọc header "Authorization: Bearer ..."
-    IAF->>RSA: Lấy Public Key từ RsaKeyProvider
-    IAF->>IAF: Verify chữ ký số RS256 & Kiểm tra ngày hết hạn (exp)
-    IAF->>IAF: Trích xuất claims từ JWT:<br/>• sub = 'user_owner_01'<br/>• role = 'OWNER'<br/>• tenant_id = 'trasua123'
-    IAF->>IAF: TỰ ĐỘNG NẠP HỘ: TenantContextHolder.setTenantId('trasua123')<br/>(Bật cờ: tenantSetByToken = true)
-    IAF->>IAF: Nạp SecurityContextHolder: Principal='user_owner_01', Authority='ROLE_OWNER'
+    IAF->>AuthImpl: jwtDirectAuthenticator.authenticate(token)
+    AuthImpl->>AuthImpl: Verify chữ ký số RS256 & Kiểm tra ngày hết hạn (exp)
+    AuthImpl->>AuthImpl: Trích xuất claims: sub='user_owner_01', role='OWNER', tenant_id='trasua123'
+    AuthImpl->>AuthImpl: TỰ ĐỘNG NẠP HỘ: TenantContextHolder.setTenantId('trasua123')
+    AuthImpl->>AuthImpl: Nạp SecurityContextHolder: Principal='user_owner_01', Authority='ROLE_OWNER'
     end
 
     IAF->>Sec: Cho request đi tiếp
@@ -92,93 +92,54 @@ sequenceDiagram
 * Vì gọi trực tiếp nên `headerValue` bằng `null`. Filter này không báo lỗi mà để request đi tiếp sang filter phía sau.
 
 ### Điểm chạm 2: `InternalAuthFilter` xử lý an toàn với `X-Internal-Secret`
-* Logic rẽ nhánh trong [`InternalAuthFilter.java`](file:///d:/bf-backend-core/common-library/):
+* Logic rẽ nhánh trong [`InternalAuthFilter.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/security/InternalAuthFilter.java):
   ```java
-  String internalSecret = request.getHeader("X-Internal-Secret");
-  String userId = request.getHeader("X-User-Id");
-  String role = request.getHeader("X-User-Role");
+  String internalSecret = request.getHeader(INTERNAL_SECRET_HEADER);
+  String userId = request.getHeader(USER_ID_HEADER);
+  String role = request.getHeader(USER_ROLE_HEADER);
 
   if (userId != null && !userId.isBlank()) {
-      // Nhánh Gateway: BẮT BUỘC phải có Secret hợp lệ
-      if (internalSecret != null && internalSecret.equals(expectedSecret)) {
-          setAuthenticationContext(userId.trim(), role);
-      } else {
-          // Kẻ gian tự gửi X-User-Id mà không có Secret hợp lệ -> BỊ CHẶN NGAY!
-          response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Invalid internal secret");
+      // Bắt buộc phải có X-Internal-Secret hợp lệ
+      if (expectedSecretKey != null && !expectedSecretKey.isBlank() && !expectedSecretKey.equals(internalSecret)) {
+          sendUnauthorizedError(response, "Invalid or missing internal gateway secret");
           return;
       }
+      setAuthenticationContext(userId.trim(), role);
   } else {
-      // 👉 NHÁNH LOCAL TESTING: Không có X-User-Id, đọc trực tiếp Bearer JWT
+      // Ủy quyền cho JwtDirectAuthenticator (nếu có đăng ký bean)
       String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
-      if (authHeader != null && authHeader.startsWith("Bearer ")) {
+      if (authHeader != null && authHeader.startsWith("Bearer ") && jwtDirectAuthenticator != null) {
           String token = authHeader.substring(7).trim();
-          tenantSetByToken = authenticateJwt(token); // Tự giải mã JWT bằng RSA Public Key!
+          tenantSetByToken = jwtDirectAuthenticator.authenticate(token);
       }
   }
   ```
-* **Hành động "Làm hộ":** Vì `TenantContextFilter` không đọc được `X-Tenant-Id`, hàm `authenticateJwt()` tự đọc claim `tenant_id` từ Token và nạp vào `TenantContextHolder`:
-  ```java
-  TenantContextHolder.setTenantId(UUID.fromString(tenantIdStr));
-  setTenant = true;
-  ```
-  Nhờ đó, tầng Service và Repository bên dưới vẫn có đầy đủ `tenantId` để truy vấn dữ liệu mà không bị văng lỗi `IllegalStateException`.
 
-### Điểm chạm 3: Dọn dẹp độc lập trong khối `finally`
-* Nhờ cờ `tenantSetByToken = true`, khối `finally` của `InternalAuthFilter` biết rằng chính nó đã nạp `tenantId` vào ThreadLocal:
-  ```java
-  finally {
-      SecurityContextHolder.clearContext();
-      if (tenantSetByToken) {
-          TenantContextHolder.clear(); // Tự dọn sạch RAM luồng hiện tại
-      }
-  }
-  ```
+### Điểm chạm 3: Decoupling bằng `JwtDirectAuthenticator`
+* Nhờ thiết kế interface [`JwtDirectAuthenticator.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/security/JwtDirectAuthenticator.java), các downstream microservices (`catalog-service`, `order-service`) không cần kéo thêm thư viện mã hóa nặng nề Nimbus JOSE JWT mà vẫn dùng được `InternalAuthFilter`. Chỉ riêng `auth-service` (nơi nắm giữ cặp khóa RSA) mới triển khai `RsaJwtDirectAuthenticator`.
 
 ---
 
-## 🧪 4. Kịch Bản Kiểm Thử Tự Động (Integration Test Minh Họa)
+## 💡 4. Cách Lập Trình Viên Gọi Test Local
 
-Cơ chế này được áp dụng trực tiếp trong bộ kiểm thử [`StaffSecurityIntegrationTest.java`](file:///d:/bf-backend-core/auth-service/src/test/java/com/bf/auth/controller/StaffSecurityIntegrationTest.java):
-
-```java
-@Test
-@DisplayName("Cho phép request role OWNER khi gửi Bearer JWT token trực tiếp -> HTTP 201 Created")
-void createStaff_OwnerRole_ViaBearerJwt_Returns201() throws Exception {
-    // 1. Sinh Token RS256 chuẩn của OWNER
-    String ownerToken = jwtTokenService.generateStaffToken(ownerUser, tenantId, null);
-
-    // 2. Bắn trực tiếp vào MockMvc với Header Authorization (Không kẹp X-Tenant-Id hay X-User-Role)
-    mockMvc.perform(post("/api/v1/auth/staffs")
-                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerToken)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(objectMapper.writeValueAsString(request)))
-            .andExpect(status().isCreated())
-            .andExpect(jsonPath("$.success").value(true));
-}
-
-@Test
-@DisplayName("Chặn đứng nếu tự gửi X-User-Role mà không có X-Internal-Secret hợp lệ -> HTTP 401 Unauthorized")
-void reject_SpoofedUserRole_WithoutInternalSecret() throws Exception {
-    mockMvc.perform(post("/api/v1/auth/staffs")
-                    .header("X-User-Id", "hacker_01")
-                    .header("X-User-Role", "OWNER")
-                    // Cố tình không gửi X-Internal-Secret
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .content(objectMapper.writeValueAsString(request)))
-            .andExpect(status().isUnauthorized());
-}
+### Trường hợp A: Test trực tiếp vào `auth-service`
+```bash
+curl -X POST http://localhost:8083/api/v1/auth/staffs \
+  -H "Authorization: Bearer <JWT_TOKEN_CUA_OWNER>" \
+  -H "Content-Type: application/json" \
+  -d '{"username":"cashier01","pin":"1234","fullName":"Thu Ngan 1","roleCode":"CASHIER"}'
 ```
+* Service tự động bóc tách claim, nạp `TenantContext` và cấp quyền `ROLE_OWNER`.
 
----
-
-## 💡 5. Tổng Kết Luồng Local Testing
-| Đặc điểm | Trạng thái ở Local Testing |
-| :--- | :--- |
-| **API Gateway** | Không cần bật (Offline) |
-| **Yêu cầu `X-Internal-Secret`** | Không yêu cầu (Bỏ trống vì không đi qua Gateway) |
-| **Chống giả mạo Header** | Tự chế `X-User-Role` mà thiếu Secret sẽ bị chặn ngay (HTTP 401) |
-| **Nơi giải mã JWT** | Tự giải mã tại microservice bằng Public Key |
-| **Nguồn nạp `tenantId`** | Trích xuất trực tiếp từ claim `tenant_id` trong JWT |
-| **Nguồn nạp `role`** | Trích xuất trực tiếp từ claim `role` trong JWT |
-| **Dọn dẹp bộ nhớ** | `InternalAuthFilter` tự nạp và tự xóa trong `finally` |
-| **Ưu điểm** | Tiết kiệm RAM máy tính, debug nhanh, viết Unit/Integration test độc lập |
+### Trường hợp B: Integration Test giả lập Gateway
+Trong các bài kiểm thử tự động (`CategorySecurityIntegrationTest`, `ProductSecurityIntegrationTest`):
+```java
+mockMvc.perform(delete("/api/v1/products/" + productId)
+        .header("X-Tenant-Id", tenantId.toString())
+        .header("X-User-Id", userId.toString())
+        .header("X-User-Role", "OWNER")
+        .header("X-Internal-Secret", "bf-internal-secret-token-2026")
+        .contentType(MediaType.APPLICATION_JSON))
+    .andExpect(status().isOk());
+```
+* MockMvc giả lập chính xác gói tin do API Gateway gửi xuống, không cần chạy server Gateway thật.

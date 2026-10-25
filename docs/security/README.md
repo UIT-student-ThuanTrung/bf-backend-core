@@ -45,17 +45,17 @@ Mỗi tệp dưới đây phân tích chi tiết một thành phần bảo mật
 
 | STT | Tên tài liệu | Tệp mã nguồn tương ứng | Mô tả nội dung |
 | :---: | :--- | :--- | :--- |
-| **01** | [`01_GATEWAY_JWT_AUTH_GLOBAL_FILTER.md`](./01_GATEWAY_JWT_AUTH_GLOBAL_FILTER.md) | `JwtAuthGlobalFilter.java` | Chốt chặn Gateway, tước bỏ header giả mạo, giải mã JWT RS256 và làm giàu header nội bộ kèm `X-Internal-Secret`. |
+| **01** | [`01_GATEWAY_JWT_AUTH_GLOBAL_FILTER.md`](./01_GATEWAY_JWT_AUTH_GLOBAL_FILTER.md) | `JwtAuthGlobalFilter.java` | Chốt chặn Gateway, tước bỏ header giả mạo, kiểm tra Redis Blacklist, giải mã JWT RS256 và làm giàu header nội bộ kèm `X-Internal-Secret`. |
 | **02** | [`02_GATEWAY_SECURITY_CONFIG.md`](./02_GATEWAY_SECURITY_CONFIG.md) | `SecurityConfig.java` (Gateway) | Cấu hình Spring Security WebFlux, vô hiệu hóa CSRF và đăng ký `ReactiveJwtDecoder`. |
 | **03** | [`03_GATEWAY_RATE_LIMITER.md`](./03_GATEWAY_RATE_LIMITER.md) | `RedisTokenBucketRateLimiter.java` | Thuật toán Token Bucket qua Redis Lua script kèm cơ chế tự phục hồi (In-memory fallback). |
-| **04** | [`04_AUTH_INTERNAL_AUTH_FILTER.md`](./04_AUTH_INTERNAL_AUTH_FILTER.md) | `InternalAuthFilter.java` | Filter xác thực 2 chế độ (Gateway headers vs Bearer Token RS256), nạp `SecurityContext`. |
+| **04** | [`04_AUTH_INTERNAL_AUTH_FILTER.md`](./04_AUTH_INTERNAL_AUTH_FILTER.md) | `InternalAuthFilter.java` (common-library) | Filter xác thực 2 chế độ (Gateway headers kèm `X-Internal-Secret` vs Bearer Token), nạp `SecurityContext`. |
 | **05** | [`05_AUTH_SECURITY_CONFIG.md`](./05_AUTH_SECURITY_CONFIG.md) | `SecurityConfig.java` (Auth) | Kích hoạt Method Security (`@PreAuthorize`), xử lý tập trung lỗi `401`/`403` theo chuẩn `ApiResponse`. |
 | **06** | [`06_AUTH_RSA_KEY_PROVIDER.md`](./06_AUTH_RSA_KEY_PROVIDER.md) | `RsaKeyProvider.java` | Tải và quản lý cặp khóa RSA (PKCS8/X509), xuất bản JWK Set công khai cho Gateway. |
 | **07** | [`07_AUTH_JWT_TOKEN_SERVICE.md`](./07_AUTH_JWT_TOKEN_SERVICE.md) | `JwtTokenServiceImpl.java` | Ký số JWT bất đối xứng RS256, đóng gói claims `tenant_id`, `role`, `username`, thời hạn. |
 | **08** | [`08_COMMON_TENANT_CONTEXT_FILTER.md`](./08_COMMON_TENANT_CONTEXT_FILTER.md) | `TenantContextFilter.java` & `TenantContextHolder.java` | Quản lý vòng đời `ThreadLocal` của `tenantId`, cơ chế Scoped Execution và chống rò rỉ bộ nhớ. |
 | **09** | [`09_COMMON_TENANT_FILTER_ASPECT.md`](./09_COMMON_TENANT_FILTER_ASPECT.md) | `TenantFilterAspect.java`, `TenantEntityListener.java`, `BaseTenantEntity.java` | AOP tự động chèn `WHERE tenant_id = ?` vào Hibernate SQL và tự động gán tenant khi `INSERT`. |
 | **10** | [`10_SECURITY_FLOW_LOCAL_TESTING.md`](./10_SECURITY_FLOW_LOCAL_TESTING.md) | *Toàn bộ quy trình Local Dev* | Sơ đồ tuần tự và phân tích chi tiết luồng chạy bảo mật khi chạy độc lập service, test Postman/Swagger và Unit Test. |
-| **11** | [`11_SECURITY_FLOW_PRODUCTION_E2E.md`](./11_SECURITY_FLOW_PRODUCTION_E2E.md) | *Toàn bộ quy trình Production* | Sơ đồ tuần tự End-to-End từ Client $\rightarrow$ Gateway (Sanitization/Enrichment với `X-Internal-Secret`) $\rightarrow$ Microservice $\rightarrow$ Database. |
+| **11** | [`11_SECURITY_FLOW_PRODUCTION_E2E.md`](./11_SECURITY_FLOW_PRODUCTION_E2E.md) | *Toàn bộ quy trình Production* | Sơ đồ tuần tự End-to-End từ Client $\rightarrow$ Gateway (Sanitization/Enrichment với `X-Internal-Secret` & Redis Blacklist) $\rightarrow$ Microservice $\rightarrow$ Database. |
 | **12** | [`12_INTERNAL_GATEWAY_SECRET.md`](./12_INTERNAL_GATEWAY_SECRET.md) | *Mô hình tin cậy Gateway - Microservice* | Giải thích vì sao cần `X-Internal-Secret`, phân tích lỗ hổng Header Spoofing, rủi ro bypass Gateway và so sánh các giải pháp tin cậy. |
 
 ---

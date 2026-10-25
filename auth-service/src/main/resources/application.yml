@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: auth-service
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
 
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:auth_db}
@@ -40,4 +44,8 @@ jwt:
   public-key-path: ${JWT_PUBLIC_KEY_PATH:classpath:certs/public_key.pem}
   private-key-pem: ${JWT_PRIVATE_KEY_PEM:}
   public-key-pem: ${JWT_PUBLIC_KEY_PEM:}
+
+security:
+  internal:
+    secret-key: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}
 

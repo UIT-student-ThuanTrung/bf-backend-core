@@ -75,6 +75,7 @@ spring:
                 maxAge: 3600
 
 gateway:
+  internal-secret: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}
   auth:
     enabled: ${GATEWAY_AUTH_ENABLED:true}
     jwk-set-uri: ${AUTH_SERVICE_JWKS_URL:http://localhost:8083/.well-known/jwks.json}
