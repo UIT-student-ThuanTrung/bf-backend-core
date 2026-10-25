@@ -1,0 +1,50 @@
+server:
+  port: ${PORT:8084}
+
+spring:
+  application:
+    name: recipe-service
+
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: ${AUTH_JWKS_URI:}
+          public-key-location: ${JWT_PUBLIC_KEY_LOCATION:classpath:certs/public_key.pem}
+
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:recipe_db}
+    username: ${DB_USER:postgres}
+    password: ${DB_PASSWORD:secretpassword}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: true
+    properties:
+      hibernate:
+        format_sql: true
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+    enabled: true
+  swagger-ui:
+    path: /swagger-ui.html
+    enabled: true
+
+services:
+  catalog:
+    url: ${CATALOG_SERVICE_URL:http://localhost:8081}
+  inventory:
+    url: ${INVENTORY_SERVICE_URL:http://localhost:8085}
+  client:
+    connect-timeout-ms: ${CLIENT_CONNECT_TIMEOUT_MS:2000}
+    read-timeout-ms: ${CLIENT_READ_TIMEOUT_MS:3000}
+

@@ -15,10 +15,25 @@ permissions:
   contents: read
 
 jobs:
+  security-scan:
+    name: Secret Scanning (TruffleHog)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan for Leaked Secrets
+        uses: trufflesecurity/trufflehog@main
+        with:
+          extra_args: --only-verified
+
   detect-changes:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      infra: ${{ steps.filter.outputs.infra }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -33,24 +48,28 @@ jobs:
               - 'settings.gradle'
               - 'gradle/**'
               - '.github/workflows/**'
-            ai-service:
-              - 'ai-service/**'
+            common-library:
+              - 'common-library/**'
+            infra:
+              - 'infra/**'
             api-gateway:
               - 'api-gateway/**'
             auth-service:
               - 'auth-service/**'
-            cashflow-service:
-              - 'cashflow-service/**'
             catalog-service:
               - 'catalog-service/**'
+            recipe-service:
+              - 'recipe-service/**'
+            ai-service:
+              - 'ai-service/**'
+            cashflow-service:
+              - 'cashflow-service/**'
             inventory-service:
               - 'inventory-service/**'
             kitchen-service:
               - 'kitchen-service/**'
             order-service:
               - 'order-service/**'
-            recipe-service:
-              - 'recipe-service/**'
             table-service:
               - 'table-service/**'
 
@@ -58,24 +77,44 @@ jobs:
         id: set-matrix
         run: |
           CHANGES='${{ steps.filter.outputs.changes }}'
-          # Nếu có thay đổi ở root (build.gradle hoặc cấu hình CI), trigger build cho tất cả các service
-          if echo "$CHANGES" | grep -q '"root"'; then
-            echo 'matrix=["ai-service","api-gateway","auth-service","cashflow-service","catalog-service","inventory-service","kitchen-service","order-service","recipe-service","table-service"]' >> $GITHUB_OUTPUT
+          echo "Detected changes: $CHANGES"
+
+          # Danh sách các module và service đang hoạt động (có mã nguồn và kiểm thử)
+          ACTIVE_SERVICES='["common-library","api-gateway","auth-service","catalog-service","recipe-service"]'
+
+          # Nếu có thay đổi ở root (build config, Gradle wrapper, CI) hoặc common-library,
+          # kích hoạt kiểm thử toàn bộ các active services để đảm bảo không bị regression.
+          if echo "$CHANGES" | grep -q -E '"root"|"common-library"'; then
+            echo "Changes detected in root or common-library. Triggering build for all active services."
+            echo "matrix=$ACTIVE_SERVICES" >> $GITHUB_OUTPUT
           else
-            # Ngược lại, chỉ trả về danh sách các service có thay đổi
-            echo "matrix=$CHANGES" >> $GITHUB_OUTPUT
+            # Loại bỏ 'infra' (nếu có) vì infra được kiểm tra ở job validate-infra riêng
+            FILTERED=$(echo "$CHANGES" | jq -c '[.[] | select(. != "infra")]')
+            echo "Filtered service matrix: $FILTERED"
+            echo "matrix=$FILTERED" >> $GITHUB_OUTPUT
           fi
+
+  validate-infra:
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.infra == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Validate Docker Compose Configuration
+        run: docker compose -f infra/docker-compose.yml config
 
   build-and-test:
     needs: detect-changes
-    # Chỉ chạy job nếu matrix không rỗng (có ít nhất 1 service thay đổi)
+    # Chỉ chạy job nếu matrix không rỗng (có ít nhất 1 service/module thay đổi)
     if: ${{ needs.detect-changes.outputs.matrix != '[]' && needs.detect-changes.outputs.matrix != '' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         service: ${{ fromJSON(needs.detect-changes.outputs.matrix) }}
-    
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -85,10 +124,35 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
-          cache: 'gradle'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Build and Test ${{ matrix.service }}
+      # Đối với api-gateway: Consumer Contract Tests yêu cầu Stubs của catalog-service trong ~/.m2
+      - name: Prepare Contract Stubs for API Gateway
+        if: matrix.service == 'api-gateway'
+        run: |
+          echo "Preparing catalog-service contract stubs in local Maven repo..."
+          ./gradlew :catalog-service:verifierStubsJar :catalog-service:publishToMavenLocal
+
+      # Chạy kiểm thử tự động cho module/service
+      - name: Run Tests (${{ matrix.service }})
         run: ./gradlew :${{ matrix.service }}:test
+
+      # Xác thực đóng gói (assemble / bootJar) để phát hiện sớm lỗi packaging, resource hoặc annotation processor
+      - name: Verify Packaging (${{ matrix.service }})
+        run: ./gradlew :${{ matrix.service }}:assemble
+
+      # Lưu trữ kết quả kiểm thử (Test Reports) khi gặp sự cố để dễ dàng tra cứu stacktrace
+      - name: Upload Test Results on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports-${{ matrix.service }}
+          path: |
+            ${{ matrix.service }}/build/reports/tests/
+            build/reports/problems/
+          retention-days: 7
