@@ -27,13 +27,13 @@ import org.springframework.security.web.SecurityFilterChain;
 public class CommonAutoConfiguration {
 
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(name = "mdcCorrelationIdFilter")
     public MdcCorrelationIdFilter mdcCorrelationIdFilter() {
         return new MdcCorrelationIdFilter();
     }
 
     @Bean
-    @ConditionalOnMissingBean
+    @ConditionalOnMissingBean(name = "tenantContextFilter")
     public TenantContextFilter tenantContextFilter() {
         return new TenantContextFilter();
     }
@@ -43,7 +43,7 @@ public class CommonAutoConfiguration {
     public static class JpaMultitenancyConfiguration {
 
         @Bean
-        @ConditionalOnMissingBean
+        @ConditionalOnMissingBean(name = "tenantFilterAspect")
         public TenantFilterAspect tenantFilterAspect(EntityManager entityManager) {
             return new TenantFilterAspect(entityManager);
         }
@@ -55,7 +55,7 @@ public class CommonAutoConfiguration {
     public static class SecurityInfrastructureConfiguration {
 
         @Bean
-        @ConditionalOnMissingBean
+        @ConditionalOnMissingBean(name = "internalAuthFilter")
         public InternalAuthFilter internalAuthFilter(
                 @Autowired(required = false) JwtDirectAuthenticator jwtDirectAuthenticator,
                 @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}") String expectedSecretKey) {

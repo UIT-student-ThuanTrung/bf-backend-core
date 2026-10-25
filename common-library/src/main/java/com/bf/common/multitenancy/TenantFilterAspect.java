@@ -8,7 +8,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
-import org.springframework.stereotype.Component;
 
 import java.util.UUID;
 
@@ -18,7 +17,6 @@ import java.util.UUID;
  * Áp dụng thống nhất cho toàn bộ các package com.bf..service và com.bf..repository.
  */
 @Aspect
-@Component
 @Order(Ordered.LOWEST_PRECEDENCE)
 public class TenantFilterAspect {
 
