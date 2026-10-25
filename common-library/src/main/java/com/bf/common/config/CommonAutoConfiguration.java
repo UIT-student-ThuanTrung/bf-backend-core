@@ -8,6 +8,7 @@ import com.bf.common.security.InternalAuthFilter;
 import com.bf.common.security.JwtDirectAuthenticator;
 import jakarta.persistence.EntityManager;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -55,8 +56,10 @@ public class CommonAutoConfiguration {
 
         @Bean
         @ConditionalOnMissingBean
-        public InternalAuthFilter internalAuthFilter(@Autowired(required = false) JwtDirectAuthenticator jwtDirectAuthenticator) {
-            return new InternalAuthFilter(jwtDirectAuthenticator);
+        public InternalAuthFilter internalAuthFilter(
+                @Autowired(required = false) JwtDirectAuthenticator jwtDirectAuthenticator,
+                @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}") String expectedSecretKey) {
+            return new InternalAuthFilter(jwtDirectAuthenticator, expectedSecretKey);
         }
     }
 }

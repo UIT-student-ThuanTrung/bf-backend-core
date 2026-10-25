@@ -26,16 +26,17 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 /**
- * Filter xác thực JWT tại API Gateway (Chặng bảo mật biên - Security Perimeter).
+ * Global Filter xác thực tập trung toàn bộ request đi qua API Gateway:
  * - Kiểm tra chữ ký số RS256 của Bearer Token thông qua JWKS endpoint của auth-service.
- * - Header Sanitization: Xóa bỏ các header 'X-Tenant-Id', 'X-User-Id', 'X-User-Role' do Client tự gửi lên.
- * - Header Enrichment: Bóc tách 'tenant_id', 'user_id', 'role' từ JWT claims đã xác thực và đính kèm vào downstream request.
+ * - Header Sanitization: Xóa bỏ các header 'X-Internal-Secret', 'X-Tenant-Id', 'X-User-Id', 'X-User-Role' do Client tự gửi lên.
+ * - Header Enrichment: Bóc tách 'tenant_id', 'user_id', 'role' từ JWT claims đã xác thực và đính kèm 'X-Internal-Secret' vào downstream request.
  */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
+    public static final String HEADER_INTERNAL_SECRET = "X-Internal-Secret";
     public static final String HEADER_TENANT_ID = "X-Tenant-Id";
     public static final String HEADER_USER_ID = "X-User-Id";
     public static final String HEADER_USER_ROLE = "X-User-Role";
@@ -59,6 +60,9 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     @Value("${gateway.auth.enabled:true}")
     private boolean authEnabled;
 
+    @Value("${gateway.internal-secret:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}")
+    private String internalSecretKey;
+
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest request = exchange.getRequest();
@@ -76,9 +80,11 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
         // 3. Nếu là route công khai (Whitelist) hoặc tài nguyên tĩnh ngoài /api
         if (!path.startsWith("/api/") || isWhitelisted(path)) {
-            // Header Sanitization: Loại bỏ các header người dùng giả mạo từ client
+            // Header Sanitization: Loại bỏ các header người dùng và secret giả mạo từ client
             ServerHttpRequest sanitizedRequest = request.mutate()
                     .headers(h -> {
+                        h.remove(HEADER_INTERNAL_SECRET);
+                        h.remove(HEADER_TENANT_ID);
                         h.remove(HEADER_USER_ID);
                         h.remove(HEADER_USER_ROLE);
                     })
@@ -112,13 +118,15 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                     String role = jwt.getClaimAsString("role");
 
                     // 6. Header Sanitization & Enrichment:
-                    // Xóa sạch các header do client tự gửi lên và gán lại bằng dữ liệu chuẩn từ JWT
+                    // Xóa sạch các header do client tự gửi lên và gán lại bằng dữ liệu chuẩn từ JWT kèm X-Internal-Secret
                     ServerHttpRequest mutatedRequest = request.mutate()
                             .headers(h -> {
+                                h.remove(HEADER_INTERNAL_SECRET);
                                 h.remove(HEADER_TENANT_ID);
                                 h.remove(HEADER_USER_ID);
                                 h.remove(HEADER_USER_ROLE);
                             })
+                            .header(HEADER_INTERNAL_SECRET, internalSecretKey)
                             .header(HEADER_TENANT_ID, tenantId)
                             .header(HEADER_USER_ID, userId != null ? userId : "")
                             .header(HEADER_USER_ROLE, role != null ? role : "")

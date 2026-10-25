@@ -25,6 +25,7 @@ import org.springframework.web.context.WebApplicationContext;
 import java.time.Instant;
 import java.util.UUID;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
@@ -76,6 +77,32 @@ class StaffSecurityIntegrationTest {
     }
 
     @Test
+    @DisplayName("Chặn request giả mạo header nội bộ khi thiếu hoặc sai X-Internal-Secret -> HTTP 401 Unauthorized")
+    void createStaff_SpoofedHeaders_WithoutSecret_Returns401() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+
+        CreateStaffRequest request = new CreateStaffRequest(
+                "hacker_staff",
+                "1234",
+                "Hacker Tấn Công",
+                StaffRole.CASHIER
+        );
+
+        mockMvc.perform(post("/api/v1/auth/staffs")
+                        .header("X-Tenant-Id", tenantId.toString())
+                        .header(InternalAuthFilter.USER_ID_HEADER, userId.toString())
+                        .header(InternalAuthFilter.USER_ROLE_HEADER, "OWNER")
+                        // Cố tình gửi sai X-Internal-Secret
+                        .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, "invalid-secret-key")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.message").value(containsString("internal gateway secret")));
+    }
+
+    @Test
     @DisplayName("Chặn request role CASHIER (không có quyền OWNER) qua Header nội bộ -> HTTP 403 Forbidden")
     void createStaff_ForbiddenRole_ViaInternalHeaders_Returns403() throws Exception {
         UUID tenantId = UUID.randomUUID();
@@ -92,6 +119,7 @@ class StaffSecurityIntegrationTest {
                         .header("X-Tenant-Id", tenantId.toString())
                         .header(InternalAuthFilter.USER_ID_HEADER, userId.toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "CASHIER")
+                        .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, "bf-internal-secret-token-2026")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isForbidden())
@@ -100,7 +128,7 @@ class StaffSecurityIntegrationTest {
     }
 
     @Test
-    @DisplayName("Cho phép request role OWNER qua Header nội bộ từ Gateway -> HTTP 201 Created")
+    @DisplayName("Cho phép request role OWNER qua Header nội bộ từ Gateway có Secret -> HTTP 201 Created")
     void createStaff_OwnerRole_ViaInternalHeaders_Returns201() throws Exception {
         UUID tenantId = UUID.randomUUID();
         UUID userId = UUID.randomUUID();
@@ -128,6 +156,7 @@ class StaffSecurityIntegrationTest {
                         .header("X-Tenant-Id", tenantId.toString())
                         .header(InternalAuthFilter.USER_ID_HEADER, userId.toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "OWNER")
+                        .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, "bf-internal-secret-token-2026")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isCreated())

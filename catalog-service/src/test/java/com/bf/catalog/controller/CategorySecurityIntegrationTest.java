@@ -57,12 +57,28 @@ class CategorySecurityIntegrationTest {
     }
 
     @Test
+    @DisplayName("Chặn request giả mạo header OWNER khi thiếu X-Internal-Secret hợp lệ -> HTTP 401 Unauthorized")
+    void deleteCategory_SpoofedOwnerRole_WithoutSecret_Returns401() throws Exception {
+        mockMvc.perform(delete("/api/v1/categories/" + categoryId)
+                        .header("X-Tenant-Id", tenantId.toString())
+                        .header(InternalAuthFilter.USER_ID_HEADER, UUID.randomUUID().toString())
+                        .header(InternalAuthFilter.USER_ROLE_HEADER, "OWNER")
+                        // Cố tình gửi thiếu hoặc gửi sai X-Internal-Secret
+                        .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, "fake-secret")
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.message").value(containsString("internal gateway secret")));
+    }
+
+    @Test
     @DisplayName("Chặn STAFF khi cố tình xóa danh mục yêu cầu quyền OWNER -> HTTP 403 Forbidden")
     void deleteCategory_StaffRole_Returns403() throws Exception {
         mockMvc.perform(delete("/api/v1/categories/" + categoryId)
                         .header("X-Tenant-Id", tenantId.toString())
                         .header(InternalAuthFilter.USER_ID_HEADER, UUID.randomUUID().toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "STAFF")
+                        .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, "bf-internal-secret-token-2026")
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.success").value(false))
@@ -70,12 +86,13 @@ class CategorySecurityIntegrationTest {
     }
 
     @Test
-    @DisplayName("Cho phép OWNER xóa danh mục thành công -> HTTP 200 OK")
+    @DisplayName("Cho phép OWNER có Secret Gateway xóa danh mục thành công -> HTTP 200 OK")
     void deleteCategory_OwnerRole_Returns200() throws Exception {
         mockMvc.perform(delete("/api/v1/categories/" + categoryId)
                         .header("X-Tenant-Id", tenantId.toString())
                         .header(InternalAuthFilter.USER_ID_HEADER, UUID.randomUUID().toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "OWNER")
+                        .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, "bf-internal-secret-token-2026")
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
