@@ -1,6 +1,6 @@
 package com.bf.auth.controller;
 
-import com.bf.auth.config.InternalAuthFilter;
+import com.bf.common.security.InternalAuthFilter;
 import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.response.StaffResponse;
 import com.bf.auth.entity.User;

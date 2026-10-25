@@ -17,5 +17,5 @@ dependencies {
     compileOnly 'org.slf4j:slf4j-api'
     compileOnly 'jakarta.validation:jakarta.validation-api'
     compileOnly 'org.springframework.boot:spring-boot-autoconfigure'
+    compileOnly 'org.springframework.boot:spring-boot-starter-security'
 }
-

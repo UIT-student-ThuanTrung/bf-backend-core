@@ -1,6 +1,7 @@
 package com.bf.auth.config;
 
 import com.bf.common.dto.ApiResponse;
+import com.bf.common.security.InternalAuthFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;

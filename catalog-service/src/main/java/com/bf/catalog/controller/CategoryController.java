@@ -15,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -30,6 +31,7 @@ public class CategoryController {
     private final CategoryService categoryService;
 
     @Operation(summary = "Tạo mới danh mục món ăn", description = "Tạo danh mục mới cho quán ăn. Mã danh mục phải là duy nhất trong cùng một gian hàng.")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<CategoryResponse>> createCategory(
             @Valid @RequestBody CreateCategoryRequest request) {
@@ -60,6 +62,7 @@ public class CategoryController {
     }
 
     @Operation(summary = "Cập nhật danh mục món ăn", description = "Cập nhật tên, mã, mô tả, thứ tự hiển thị hoặc trạng thái của danh mục.")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     @PutMapping(value = "/{id}", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<CategoryResponse>> updateCategory(
             @Parameter(description = "ID danh mục cần cập nhật", required = true)
@@ -71,6 +74,7 @@ public class CategoryController {
     }
 
     @Operation(summary = "Xóa danh mục món ăn", description = "Xóa danh mục khỏi quán. Hệ thống sẽ chặn không cho xóa nếu danh mục đang chứa món ăn.")
+    @PreAuthorize("hasRole('OWNER')")
     @DeleteMapping(value = "/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<Void>> deleteCategory(
             @Parameter(description = "ID danh mục cần xóa", required = true)
