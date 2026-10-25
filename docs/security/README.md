@@ -66,6 +66,7 @@ Mỗi tệp dưới đây phân tích chi tiết một thành phần bảo mật
 | :---: | :--- | :---: | :--- |
 | **Lỗ hổng 1** | [`REMEDIATION_GAP_1_COMMON_SECURITY.md`](./REMEDIATION_GAP_1_COMMON_SECURITY.md) | ✅ Hoàn thành | Đưa `InternalAuthFilter` và `CommonSecurityConfig` vào `common-library`, kích hoạt RBAC cho `catalog-service`. |
 | **Lỗ hổng 2** | [`REMEDIATION_GAP_2_INTERNAL_SECRET.md`](./REMEDIATION_GAP_2_INTERNAL_SECRET.md) | ✅ Hoàn thành | Bắt buộc `X-Internal-Secret` giữa Gateway và Microservices, triệt tiêu 100% Header Spoofing / Gateway Bypass. |
+| **Lỗ hổng 6** | [`REMEDIATION_GAP_3_ROLE_EXPANSION.md`](./REMEDIATION_GAP_3_ROLE_EXPANSION.md) | ✅ Hoàn thành | Mở rộng hệ thống Role F&B POS với `ROLE_CASHIER`, `ROLE_WAITER`, `ROLE_KITCHEN`, `ROLE_MANAGER`. |
 
 ---
 
