@@ -48,3 +48,7 @@ services:
     connect-timeout-ms: ${CLIENT_CONNECT_TIMEOUT_MS:2000}
     read-timeout-ms: ${CLIENT_READ_TIMEOUT_MS:3000}
 
+security:
+  internal:
+    secret-key: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}
+

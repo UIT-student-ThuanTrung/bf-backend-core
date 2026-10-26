@@ -88,7 +88,7 @@ class RecipeSecurityIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.code").value(403))
-                .andExpect(jsonPath("$.message").value("Access denied: insufficient permissions to perform this operation"));
+                .andExpect(jsonPath("$.message").value("Access denied: You do not have permission to perform this action"));
     }
 
     @Test
