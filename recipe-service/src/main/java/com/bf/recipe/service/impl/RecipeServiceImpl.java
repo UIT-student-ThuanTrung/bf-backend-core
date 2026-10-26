@@ -12,7 +12,7 @@ import com.bf.recipe.dto.SaveProductRecipeCommand;
 import com.bf.recipe.entity.ProductRecipe;
 import com.bf.recipe.exception.DuplicateRecipeItemException;
 import com.bf.recipe.exception.InvalidRecipeException;
-import com.bf.recipe.exception.ResourceNotFoundException;
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.recipe.repository.ProductRecipeRepository;
 import com.bf.recipe.service.RecipeService;
 import com.bf.recipe.uom.UnitConversionEngine;

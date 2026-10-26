@@ -1,6 +1,7 @@
 package com.bf.recipe.multitenancy;
 
 import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.common.multitenancy.TenantEntityListener;
 import com.bf.recipe.entity.ProductRecipe;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;

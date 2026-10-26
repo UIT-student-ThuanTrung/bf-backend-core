@@ -2,7 +2,7 @@ package com.bf.recipe.repository;
 
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.recipe.entity.ProductRecipe;
-import com.bf.recipe.multitenancy.TenantFilterAspect;
+import com.bf.common.multitenancy.TenantFilterAspect;
 import jakarta.persistence.EntityManager;
 import org.hibernate.Session;
 import org.junit.jupiter.api.AfterEach;

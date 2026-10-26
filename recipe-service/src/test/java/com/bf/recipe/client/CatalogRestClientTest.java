@@ -4,7 +4,7 @@ import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.recipe.client.config.TenantHeaderInterceptor;
 import com.bf.recipe.client.dto.ProductDto;
 import com.bf.recipe.client.impl.CatalogRestClient;
-import com.bf.recipe.exception.ResourceNotFoundException;
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.recipe.exception.ServiceUnavailableException;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;

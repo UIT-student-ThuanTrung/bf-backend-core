@@ -6,7 +6,7 @@ import com.bf.recipe.client.dto.ProductDto;
 import com.bf.recipe.client.dto.RawMaterialDto;
 import com.bf.recipe.dto.RecipeItemRequest;
 import com.bf.recipe.dto.SaveRecipeRequest;
-import com.bf.recipe.exception.ResourceNotFoundException;
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.recipe.exception.ServiceUnavailableException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;

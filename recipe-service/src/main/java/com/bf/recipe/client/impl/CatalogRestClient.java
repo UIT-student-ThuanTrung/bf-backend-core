@@ -2,7 +2,7 @@ package com.bf.recipe.client.impl;
 
 import com.bf.recipe.client.CatalogIntegrationClient;
 import com.bf.recipe.client.dto.ProductDto;
-import com.bf.recipe.exception.ResourceNotFoundException;
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.recipe.exception.ServiceUnavailableException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
