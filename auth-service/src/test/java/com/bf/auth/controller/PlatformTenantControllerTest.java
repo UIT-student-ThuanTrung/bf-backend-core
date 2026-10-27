@@ -4,14 +4,17 @@ import com.bf.auth.dto.request.ChangePlanRequest;
 import com.bf.auth.dto.request.SupportAccessRequest;
 import com.bf.auth.dto.request.UpdateTenantStatusRequest;
 import com.bf.auth.dto.response.PageResponse;
+import com.bf.auth.dto.response.PlatformAuditLogResponse;
 import com.bf.auth.dto.response.SupportAccessResponse;
 import com.bf.auth.dto.response.TenantDetailPlatformResponse;
 import com.bf.auth.dto.response.TenantMetricsResponse;
 import com.bf.auth.dto.response.TenantPlatformSummaryResponse;
 import com.bf.auth.dto.response.TenantSupportAccessLogResponse;
+import com.bf.auth.entity.enums.AuditAction;
 import com.bf.auth.entity.enums.SubscriptionPlan;
 import com.bf.auth.entity.enums.TenantStatus;
 import com.bf.auth.exception.GlobalExceptionHandler;
+import com.bf.auth.service.PlatformAuditLogService;
 import com.bf.auth.service.PlatformSupportAccessService;
 import com.bf.auth.service.PlatformTenantService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -63,6 +66,9 @@ class PlatformTenantControllerTest {
 
     @Mock
     private PlatformSupportAccessService platformSupportAccessService;
+
+    @Mock
+    private PlatformAuditLogService platformAuditLogService;
 
     @InjectMocks
     private PlatformTenantController platformTenantController;
@@ -286,4 +292,30 @@ class PlatformTenantControllerTest {
 
         verify(platformSupportAccessService).revokeSupportAccess(eq(sessionId), eq(adminId), anyString(), anyString());
     }
+
+    @Test
+    @DisplayName("GET /api/v1/platform/tenants/{tenantId}/audit-logs: Tra cứu lịch sử kiểm toán của gian hàng thành công")
+    void getTenantAuditLogs_Success() throws Exception {
+        PlatformAuditLogResponse auditLog = new PlatformAuditLogResponse(
+                UUID.randomUUID(), adminId, "superadmin", AuditAction.TENANT_LOCK,
+                tenantId, "store01", "Cửa hàng số 1",
+                Map.of("previousStatus", "ACTIVE", "newStatus", "SUSPENDED"),
+                "Vi phạm chính sách thanh toán", "127.0.0.1", "AdminPortal/2.0", Instant.now()
+        );
+        PageResponse<PlatformAuditLogResponse> pageResponse = new PageResponse<>(
+                List.of(auditLog), 0, 20, 1, 1, true, true
+        );
+
+        when(platformAuditLogService.getTenantAuditTrail(eq(tenantId), any(Pageable.class))).thenReturn(pageResponse);
+
+        mockMvc.perform(get("/api/v1/platform/tenants/{tenantId}/audit-logs", tenantId)
+                        .principal(auth)
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.content[0].action").value("TENANT_LOCK"))
+                .andExpect(jsonPath("$.data.content[0].targetTenantCode").value("store01"))
+                .andExpect(jsonPath("$.data.content[0].reason").value("Vi phạm chính sách thanh toán"));
+    }
 }
+

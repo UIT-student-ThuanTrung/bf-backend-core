@@ -4,6 +4,7 @@ import com.bf.auth.dto.request.ChangePlanRequest;
 import com.bf.auth.dto.request.SupportAccessRequest;
 import com.bf.auth.dto.request.UpdateTenantStatusRequest;
 import com.bf.auth.dto.response.PageResponse;
+import com.bf.auth.dto.response.PlatformAuditLogResponse;
 import com.bf.auth.dto.response.SupportAccessResponse;
 import com.bf.auth.dto.response.TenantDetailPlatformResponse;
 import com.bf.auth.dto.response.TenantMetricsResponse;
@@ -11,6 +12,7 @@ import com.bf.auth.dto.response.TenantPlatformSummaryResponse;
 import com.bf.auth.dto.response.TenantSupportAccessLogResponse;
 import com.bf.auth.entity.enums.SubscriptionPlan;
 import com.bf.auth.entity.enums.TenantStatus;
+import com.bf.auth.service.PlatformAuditLogService;
 import com.bf.auth.service.PlatformSupportAccessService;
 import com.bf.auth.service.PlatformTenantService;
 import com.bf.common.dto.ApiResponse;
@@ -48,6 +50,7 @@ public class PlatformTenantController {
 
     private final PlatformTenantService platformTenantService;
     private final PlatformSupportAccessService platformSupportAccessService;
+    private final PlatformAuditLogService platformAuditLogService;
 
     @Operation(summary = "Tìm kiếm và phân trang danh sách gian hàng trên toàn nền tảng")
     @GetMapping
@@ -174,6 +177,16 @@ public class PlatformTenantController {
         return ResponseEntity.ok(ApiResponse.success(null, "Support access session revoked successfully"));
     }
 
+    @Operation(summary = "Tra cứu nhật ký kiểm toán toàn bộ thao tác tác động lên gian hàng")
+    @GetMapping("/{tenantId:[0-9a-fA-F\\-]{36}}/audit-logs")
+    public ResponseEntity<ApiResponse<PageResponse<PlatformAuditLogResponse>>> getTenantAuditLogs(
+            @PathVariable UUID tenantId,
+            @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable
+    ) {
+        PageResponse<PlatformAuditLogResponse> response = platformAuditLogService.getTenantAuditTrail(tenantId, pageable);
+        return ResponseEntity.ok(ApiResponse.success(response, "Tenant audit trail retrieved successfully"));
+    }
+
     private String getClientIp(HttpServletRequest request) {
         String xff = request.getHeader("X-Forwarded-For");
         if (xff != null && !xff.isBlank()) {
@@ -187,3 +200,4 @@ public class PlatformTenantController {
         return (ua != null && !ua.isBlank()) ? ua : "Unknown";
     }
 }
+
