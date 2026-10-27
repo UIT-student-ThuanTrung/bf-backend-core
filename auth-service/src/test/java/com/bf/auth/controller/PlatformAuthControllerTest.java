@@ -10,6 +10,8 @@ import com.bf.auth.dto.response.PlatformLoginResponse;
 import com.bf.auth.dto.response.Setup2FaResponse;
 import com.bf.auth.exception.GlobalExceptionHandler;
 import com.bf.auth.service.PlatformAuthService;
+import com.bf.common.exception.BadRequestException;
+import com.bf.common.exception.UnauthorizedException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -152,5 +154,37 @@ class PlatformAuthControllerTest {
                 .andExpect(jsonPath("$.data.accessToken").value("mock.jwt.token"));
 
         verify(platformAuthService).enable2Fa(any(Enable2FaRequest.class), any(), any());
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/platform/auth/login sai thông tin đăng nhập trả về 401 Unauthorized")
+    void testLogin_InvalidCredentials_ReturnsUnauthorized() throws Exception {
+        PlatformLoginRequest request = new PlatformLoginRequest("admin@platform.com", "WrongPassword123@");
+
+        when(platformAuthService.login(any(PlatformLoginRequest.class), any(), any()))
+                .thenThrow(new UnauthorizedException("Invalid email or password"));
+
+        mockMvc.perform(post("/api/v1/platform/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.message").value("Invalid email or password"));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/platform/auth/verify-2fa mã TOTP không hợp lệ trả về 400 Bad Request")
+    void testVerify2Fa_InvalidTotpCode_ReturnsBadRequest() throws Exception {
+        Verify2FaRequest request = new Verify2FaRequest("temp-token-uuid-1234", "999999");
+
+        when(platformAuthService.verify2Fa(any(Verify2FaRequest.class), any(), any()))
+                .thenThrow(new BadRequestException("Invalid or expired 2FA code"));
+
+        mockMvc.perform(post("/api/v1/platform/auth/verify-2fa")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.message").value("Invalid or expired 2FA code"));
     }
 }

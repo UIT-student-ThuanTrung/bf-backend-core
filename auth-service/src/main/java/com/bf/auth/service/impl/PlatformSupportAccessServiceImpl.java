@@ -63,13 +63,11 @@ public class PlatformSupportAccessServiceImpl implements PlatformSupportAccessSe
         Instant now = Instant.now();
         Instant expiresAt = now.plus(Duration.ofMinutes(durationMinutes));
         long durationSeconds = Duration.ofMinutes(durationMinutes).toSeconds();
-        UUID sessionId = UUID.randomUUID();
         String consentBasis = (request.consentBasis() != null && !request.consentBasis().isBlank())
                 ? request.consentBasis()
                 : "TERMS_OF_SERVICE";
 
         TenantSupportAccessLog accessLog = TenantSupportAccessLog.builder()
-                .id(sessionId)
                 .tenantId(tenantId)
                 .adminId(admin.getId())
                 .ticketNumber(request.ticketNumber())
@@ -77,7 +75,8 @@ public class PlatformSupportAccessServiceImpl implements PlatformSupportAccessSe
                 .consentBasis(consentBasis)
                 .expiresAt(expiresAt)
                 .build();
-        tenantSupportAccessLogRepository.save(accessLog);
+        TenantSupportAccessLog savedLog = tenantSupportAccessLogRepository.save(accessLog);
+        UUID sessionId = (savedLog != null && savedLog.getId() != null) ? savedLog.getId() : UUID.randomUUID();
 
         String accessToken = jwtTokenService.generateSupportAccessToken(
                 admin, tenant, request.ticketNumber(), sessionId, durationSeconds
