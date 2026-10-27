@@ -8,8 +8,10 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Date;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -20,12 +22,14 @@ import java.util.concurrent.ConcurrentHashMap;
 public class TokenRevocationServiceImpl implements TokenRevocationService {
 
     public static final String BLACKLIST_PREFIX = "blacklist:token:";
+    public static final String USER_REVOCATION_PREFIX = "blacklist:user:";
 
     @Autowired(required = false)
     private StringRedisTemplate redisTemplate;
 
     // Fallback in-memory map khi Redis chưa sẵn sàng hoặc cho môi trường unit test
     private final Map<String, Long> localBlacklist = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> localUserRevocations = new ConcurrentHashMap<>();
 
     @Override
     public void revokeToken(String token) {
@@ -83,6 +87,53 @@ public class TokenRevocationServiceImpl implements TokenRevocationService {
             } else {
                 localBlacklist.remove(jti);
             }
+        }
+        return false;
+    }
+
+    @Override
+    public void revokeAllUserTokens(UUID userId) {
+        if (userId == null) {
+            return;
+        }
+        long nowEpochSeconds = Instant.now().getEpochSecond();
+        long ttlSeconds = 28800; // 8 giờ (khớp thời hạn tối đa của JWT)
+        String key = USER_REVOCATION_PREFIX + userId + ":revoked_at";
+
+        if (redisTemplate != null) {
+            try {
+                redisTemplate.opsForValue().set(key, String.valueOf(nowEpochSeconds), Duration.ofSeconds(ttlSeconds));
+                log.info("All tokens for user '{}' revoked at epoch {}s (TTL: {}s) in Redis", userId, nowEpochSeconds, ttlSeconds);
+            } catch (Exception e) {
+                log.warn("Redis error setting user revocation for '{}': {}. Falling back to in-memory.", userId, e.getMessage());
+            }
+        }
+
+        localUserRevocations.put(userId, nowEpochSeconds);
+        log.info("All tokens for user '{}' revoked at epoch {}s in local fallback map", userId, nowEpochSeconds);
+    }
+
+    @Override
+    public boolean isUserTokenRevoked(UUID userId, long iatEpochSeconds) {
+        if (userId == null) {
+            return false;
+        }
+
+        if (redisTemplate != null) {
+            try {
+                String val = redisTemplate.opsForValue().get(USER_REVOCATION_PREFIX + userId + ":revoked_at");
+                if (val != null) {
+                    long revokedAt = Long.parseLong(val);
+                    return iatEpochSeconds <= revokedAt;
+                }
+            } catch (Exception e) {
+                log.warn("Redis error checking user revocation for '{}': {}", userId, e.getMessage());
+            }
+        }
+
+        Long localRevokedAt = localUserRevocations.get(userId);
+        if (localRevokedAt != null) {
+            return iatEpochSeconds <= localRevokedAt;
         }
         return false;
     }
