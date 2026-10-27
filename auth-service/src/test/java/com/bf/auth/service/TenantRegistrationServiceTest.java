@@ -4,19 +4,22 @@ import com.bf.auth.dto.request.CreateStoreRequest;
 import com.bf.auth.dto.request.RegisterAccountRequest;
 import com.bf.auth.dto.response.CreateStoreResponse;
 import com.bf.auth.dto.response.RegisterAccountResponse;
+import com.bf.auth.entity.Branch;
 import com.bf.auth.entity.Role;
 import com.bf.auth.entity.Tenant;
 import com.bf.auth.entity.User;
+import com.bf.auth.entity.UserRole;
 import com.bf.auth.entity.enums.TenantStatus;
 import com.bf.auth.entity.enums.UserStatus;
-import com.bf.common.exception.DuplicateResourceException;
-import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.auth.mapper.TenantRegistrationMapper;
+import com.bf.auth.repository.BranchRepository;
 import com.bf.auth.repository.RoleRepository;
 import com.bf.auth.repository.TenantRepository;
 import com.bf.auth.repository.UserRepository;
 import com.bf.auth.repository.UserRoleRepository;
 import com.bf.auth.service.impl.TenantRegistrationServiceImpl;
+import com.bf.common.exception.DuplicateResourceException;
+import com.bf.common.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -50,6 +53,9 @@ class TenantRegistrationServiceTest {
 
     @Mock
     private UserRoleRepository userRoleRepository;
+
+    @Mock
+    private BranchRepository branchRepository;
 
     @Mock
     private PasswordEncoder passwordEncoder;
@@ -87,7 +93,7 @@ class TenantRegistrationServiceTest {
     }
 
     @Test
-    @DisplayName("Step 1: Should register owner account successfully")
+    @DisplayName("Step 1: Should register owner account successfully with PENDING_STORE status")
     void registerAccount_Success() {
         when(userRepository.existsByEmail("owner@trasuatac.com")).thenReturn(false);
         when(userRepository.existsByPhone("0901234567")).thenReturn(false);
@@ -107,7 +113,10 @@ class TenantRegistrationServiceTest {
         assertThat(response).isNotNull();
         assertThat(response.userId()).isEqualTo(sampleUserId);
         assertThat(response.email()).isEqualTo("owner@trasuatac.com");
+        assertThat(response.phone()).isEqualTo("0901234567");
+        assertThat(response.fullName()).isEqualTo("Nguyễn Văn A");
         assertThat(response.status()).isEqualTo(UserStatus.PENDING_STORE);
+
         verify(userRepository, times(1)).save(any(User.class));
     }
 
@@ -188,6 +197,7 @@ class TenantRegistrationServiceTest {
         assertThat(response.userStatus()).isEqualTo(UserStatus.ACTIVE);
 
         verify(tenantRepository, times(1)).save(any(Tenant.class));
+        verify(branchRepository, times(1)).save(any(Branch.class));
         verify(userRepository, times(1)).save(any(User.class));
         verify(userRoleRepository, times(1)).save(any());
     }
@@ -270,6 +280,7 @@ class TenantRegistrationServiceTest {
         assertThat(response.userStatus()).isEqualTo(UserStatus.ACTIVE);
 
         verify(tenantRepository, times(1)).save(any(Tenant.class));
+        verify(branchRepository, times(1)).save(any(Branch.class));
         verify(passwordEncoder, never()).encode(any()); // Existing password preserved
     }
 }
