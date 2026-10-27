@@ -13,7 +13,13 @@ public interface ProductVariantRepository extends JpaRepository<ProductVariant, 
 
     List<ProductVariant> findByProductId(UUID productId);
 
+    List<ProductVariant> findByProductIdOrderBySortOrderAsc(UUID productId);
+
+    List<ProductVariant> findByProductIdInOrderBySortOrderAsc(List<UUID> productIds);
+
     Optional<ProductVariant> findByProductIdAndSizeCode(UUID productId, String sizeCode);
 
     boolean existsByProductIdAndSizeCode(UUID productId, String sizeCode);
+
+    void deleteAllByProductId(UUID productId);
 }

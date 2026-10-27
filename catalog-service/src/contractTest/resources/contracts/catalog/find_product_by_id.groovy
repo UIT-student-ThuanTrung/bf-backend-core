@@ -27,8 +27,15 @@ Contract.make {
                 price: 35000.0,
                 unit: "Ly",
                 imageUrl: "https://cdn.example.com/images/tra-sua-tac.jpg",
-                optionsConfig: [
-                    allowCustomNote: true
+                variants: [
+                    [
+                        id: "a1b2c3d4-1111-2222-3333-444455556666",
+                        sizeCode: "DEFAULT",
+                        sizeName: "Tiêu chuẩn",
+                        basePrice: 35000.0,
+                        sortOrder: 0,
+                        isActive: true
+                    ]
                 ],
                 isTopping: false,
                 status: "ACTIVE"

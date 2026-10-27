@@ -1,6 +1,5 @@
 package com.bf.catalog.dto.request;
 
-import com.bf.catalog.dto.options.OptionsConfig;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
@@ -10,6 +9,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 
 @Schema(description = "Yêu cầu tạo món ăn / Topping mới")
@@ -42,9 +42,9 @@ public record CreateProductRequest(
     @Size(max = 255, message = "Image URL must not exceed 255 characters")
     String imageUrl,
 
-    @Schema(description = "Cấu hình tùy chọn món (Size, Đường, Đá, Topping, Ghi chú) dạng JSONB")
+    @Schema(description = "Danh sách các kích cỡ / biến thể khởi tạo (để trống sẽ tự tạo biến thể DEFAULT)")
     @Valid
-    OptionsConfig optionsConfig,
+    List<VariantRequest> variants,
 
     @Schema(description = "Đánh dấu nếu đây là Topping bán kèm", example = "false")
     Boolean isTopping
