@@ -52,9 +52,9 @@ public class GatewayRoutesConfig {
                         .filters(f -> f.rewritePath("/v3/api-docs/auth-service", "/v3/api-docs"))
                         .uri(authServiceUrl))
 
-                // Route 6: Chuyển tiếp request nghiệp vụ Auth Service
+                // Route 6: Chuyển tiếp request nghiệp vụ Auth Service & Platform Admin
                 .route("auth-service-api", r -> r
-                        .path("/api/v1/auth", "/api/v1/auth/**")
+                        .path("/api/v1/auth", "/api/v1/auth/**", "/api/v1/platform", "/api/v1/platform/**")
                         .uri(authServiceUrl))
 
                 // Route 7: Chuyển tiếp OpenAPI Docs của Recipe Service
@@ -70,4 +70,3 @@ public class GatewayRoutesConfig {
                 .build();
     }
 }
-

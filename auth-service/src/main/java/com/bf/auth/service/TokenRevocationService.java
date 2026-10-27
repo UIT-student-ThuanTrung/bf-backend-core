@@ -38,4 +38,28 @@ public interface TokenRevocationService {
      * @return true nếu token phát hành trước hoặc tại thời điểm thu hồi
      */
     boolean isUserTokenRevoked(UUID userId, long iatEpochSeconds);
+
+    /**
+     * Thu hồi toàn bộ các phiên làm việc của một tenant (khi SUPER_ADMIN khóa gian hàng).
+     * Thiết lập mốc thời gian thu hồi trong Redis để Gateway từ chối mọi token của tenant được phát hành trước hoặc tại mốc này.
+     *
+     * @param tenantId UUID của tenant
+     */
+    void revokeTenant(UUID tenantId);
+
+    /**
+     * Hủy bỏ trạng thái khóa của một tenant trong danh sách đen khi tenant được mở khóa.
+     *
+     * @param tenantId UUID của tenant
+     */
+    void unrevokeTenant(UUID tenantId);
+
+    /**
+     * Kiểm tra xem token của tenant phát hành tại thời điểm iatEpochSeconds đã bị thu hồi do khóa tenant hay chưa.
+     *
+     * @param tenantId UUID của tenant
+     * @param iatEpochSeconds Thời điểm phát hành token (claim iat)
+     * @return true nếu token phát hành trước hoặc tại thời điểm khóa tenant
+     */
+    boolean isTenantRevoked(UUID tenantId, long iatEpochSeconds);
 }

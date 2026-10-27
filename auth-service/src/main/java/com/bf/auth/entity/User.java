@@ -54,12 +54,24 @@ public class User extends BaseTenantEntity {
     @Column(name = "status", length = 30)
     private UserStatus status = UserStatus.ACTIVE;
 
+    @Column(name = "two_factor_enabled", nullable = false)
+    private boolean twoFactorEnabled = false;
+
+    @Column(name = "two_factor_secret", length = 64)
+    private String twoFactorSecret;
+
     @Column(name = "created_at", updatable = false)
     private Instant createdAt;
 
-    @Builder
     public User(UUID id, UUID tenantId, String username, String email, String phone,
                 String passwordHash, String fullName, String roleCode, UserStatus status, Instant createdAt) {
+        this(id, tenantId, username, email, phone, passwordHash, fullName, roleCode, status, createdAt, false, null);
+    }
+
+    @Builder
+    public User(UUID id, UUID tenantId, String username, String email, String phone,
+                String passwordHash, String fullName, String roleCode, UserStatus status,
+                Instant createdAt, boolean twoFactorEnabled, String twoFactorSecret) {
         this.id = id;
         setTenantId(tenantId);
         this.username = username;
@@ -70,6 +82,8 @@ public class User extends BaseTenantEntity {
         this.roleCode = roleCode;
         this.status = status != null ? status : UserStatus.ACTIVE;
         this.createdAt = createdAt;
+        this.twoFactorEnabled = twoFactorEnabled;
+        this.twoFactorSecret = twoFactorSecret;
     }
 
     @PrePersist

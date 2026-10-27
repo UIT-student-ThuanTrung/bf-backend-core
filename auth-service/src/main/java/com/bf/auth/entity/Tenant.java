@@ -1,5 +1,6 @@
 package com.bf.auth.entity;
 
+import com.bf.auth.entity.enums.SubscriptionPlan;
 import com.bf.auth.entity.enums.TenantStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -46,6 +47,20 @@ public class Tenant {
     @Builder.Default
     private TenantStatus status = TenantStatus.ACTIVE;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "subscription_plan", nullable = false, length = 50)
+    @Builder.Default
+    private SubscriptionPlan subscriptionPlan = SubscriptionPlan.FREE_TRIAL;
+
+    @Column(name = "plan_expires_at")
+    private Instant planExpiresAt;
+
+    @Column(name = "suspension_reason")
+    private String suspensionReason;
+
+    @Column(name = "suspended_at")
+    private Instant suspendedAt;
+
     @Column(name = "created_at", updatable = false)
     private Instant createdAt;
 
@@ -56,6 +71,9 @@ public class Tenant {
         }
         if (this.status == null) {
             this.status = TenantStatus.ACTIVE;
+        }
+        if (this.subscriptionPlan == null) {
+            this.subscriptionPlan = SubscriptionPlan.FREE_TRIAL;
         }
     }
 }
