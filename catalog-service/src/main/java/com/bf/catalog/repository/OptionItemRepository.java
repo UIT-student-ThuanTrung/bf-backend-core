@@ -1,0 +1,17 @@
+package com.bf.catalog.repository;
+
+import com.bf.catalog.entity.OptionItem;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface OptionItemRepository extends JpaRepository<OptionItem, UUID> {
+
+    List<OptionItem> findByOptionGroupId(UUID optionGroupId);
+
+    Optional<OptionItem> findByOptionGroupIdAndItemCode(UUID optionGroupId, String itemCode);
+}

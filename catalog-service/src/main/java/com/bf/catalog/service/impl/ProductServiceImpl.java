@@ -1,28 +1,32 @@
 package com.bf.catalog.service.impl;
 
 import com.bf.catalog.dto.options.OptionsConfig;
+import com.bf.catalog.dto.options.SizeOption;
 import com.bf.catalog.dto.options.ToppingReference;
 import com.bf.catalog.dto.request.CreateProductRequest;
 import com.bf.catalog.dto.request.UpdateProductRequest;
 import com.bf.catalog.dto.response.ProductResponse;
 import com.bf.catalog.entity.Category;
 import com.bf.catalog.entity.Product;
+import com.bf.catalog.entity.ProductVariant;
 import com.bf.catalog.entity.enums.ProductStatus;
 import com.bf.catalog.mapper.ProductMapper;
 import com.bf.catalog.repository.CategoryRepository;
 import com.bf.catalog.repository.ProductRepository;
+import com.bf.catalog.repository.ProductVariantRepository;
 import com.bf.catalog.service.ProductService;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
-import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -36,6 +40,9 @@ public class ProductServiceImpl implements ProductService {
     private final ProductRepository productRepository;
     private final CategoryRepository categoryRepository;
     private final ProductMapper productMapper;
+
+    @Autowired(required = false)
+    private ProductVariantRepository productVariantRepository;
 
     @Override
     @Transactional
@@ -70,6 +77,8 @@ public class ProductServiceImpl implements ProductService {
                 .build();
 
         Product savedProduct = productRepository.save(product);
+        syncVariants(savedProduct, request.optionsConfig());
+
         log.info("Successfully created product '{}' ({}) for tenant '{}'",
                 savedProduct.getProductName(), savedProduct.getId(), tenantId);
 
@@ -81,15 +90,17 @@ public class ProductServiceImpl implements ProductService {
         UUID tenantId = TenantContextHolder.requireTenantId();
         Product product = productRepository.findByIdAndTenantId(productId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Product not found with ID: " + productId));
-
         return productMapper.toResponse(product);
     }
 
     @Override
     public List<ProductResponse> getProducts(UUID categoryId, Boolean isTopping, ProductStatus status) {
         UUID tenantId = TenantContextHolder.requireTenantId();
+        log.debug("Fetching products with filter: categoryId={}, isTopping={}, status={} for tenant '{}'",
+                categoryId, isTopping, status, tenantId);
+
         Specification<Product> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
+            List<jakarta.persistence.criteria.Predicate> predicates = new ArrayList<>();
             predicates.add(cb.equal(root.get("tenantId"), tenantId));
 
             if (categoryId != null) {
@@ -102,11 +113,12 @@ public class ProductServiceImpl implements ProductService {
                 predicates.add(cb.equal(root.get("status"), status));
             }
 
-            return cb.and(predicates.toArray(new Predicate[0]));
+            return cb.and(predicates.toArray(new jakarta.persistence.criteria.Predicate[0]));
         };
 
-        List<Product> products = productRepository.findAll(spec);
-        return productMapper.toResponseList(products);
+        return productRepository.findAll(spec).stream()
+                .map(productMapper::toResponse)
+                .toList();
     }
 
     @Override
@@ -118,15 +130,13 @@ public class ProductServiceImpl implements ProductService {
         Product product = productRepository.findByIdAndTenantId(productId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Product not found with ID: " + productId));
 
-        if (request.productCode() != null && !request.productCode().isBlank()) {
-            String normalizedCode = request.productCode().trim();
-            if (productRepository.existsByTenantIdAndProductCodeIgnoreCaseAndIdNot(tenantId, normalizedCode, productId)) {
-                throw new DuplicateResourceException("Product code '" + normalizedCode + "' is already in use by another product");
-            }
-            product.setProductCode(normalizedCode.toUpperCase());
+        String normalizedCode = request.productCode().trim().toUpperCase();
+        if (productRepository.existsByTenantIdAndProductCodeIgnoreCaseAndIdNot(tenantId, normalizedCode, productId)) {
+            throw new DuplicateResourceException("Product code '" + normalizedCode + "' already exists in this store");
         }
+        product.setProductCode(normalizedCode);
 
-        if (request.categoryId() != null && !request.categoryId().equals(product.getCategory().getId())) {
+        if (!product.getCategory().getId().equals(request.categoryId())) {
             Category category = categoryRepository.findByIdAndTenantId(request.categoryId(), tenantId)
                     .orElseThrow(() -> new ResourceNotFoundException("Category not found with ID: " + request.categoryId()));
             product.setCategory(category);
@@ -149,6 +159,8 @@ public class ProductServiceImpl implements ProductService {
         }
 
         Product updatedProduct = productRepository.save(product);
+        syncVariants(updatedProduct, request.optionsConfig());
+
         log.info("Successfully updated product '{}' ({}) for tenant '{}'",
                 updatedProduct.getProductName(), productId, tenantId);
 
@@ -191,6 +203,42 @@ public class ProductServiceImpl implements ProductService {
 
         productRepository.delete(product);
         log.info("Successfully deleted product '{}' for tenant '{}'", productId, tenantId);
+    }
+
+    private void syncVariants(Product product, OptionsConfig optionsConfig) {
+        if (productVariantRepository == null) {
+            return;
+        }
+        if (optionsConfig != null && optionsConfig.sizes() != null && !optionsConfig.sizes().isEmpty()) {
+            int order = 0;
+            for (SizeOption size : optionsConfig.sizes()) {
+                String sizeCode = size.code().toUpperCase().trim();
+                ProductVariant variant = productVariantRepository.findByProductIdAndSizeCode(product.getId(), sizeCode)
+                        .orElseGet(() -> ProductVariant.builder()
+                                .tenantId(product.getTenantId())
+                                .product(product)
+                                .sizeCode(sizeCode)
+                                .build());
+                variant.setSizeName(size.name().trim());
+                BigDecimal calculatedPrice = product.getPrice().add(size.extraPrice() != null ? size.extraPrice() : BigDecimal.ZERO);
+                variant.setBasePrice(calculatedPrice);
+                variant.setSortOrder(order++);
+                variant.setActive(true);
+                productVariantRepository.save(variant);
+            }
+        } else {
+            ProductVariant defaultVariant = productVariantRepository.findByProductIdAndSizeCode(product.getId(), "DEFAULT")
+                    .orElseGet(() -> ProductVariant.builder()
+                            .tenantId(product.getTenantId())
+                            .product(product)
+                            .sizeCode("DEFAULT")
+                            .build());
+            defaultVariant.setSizeName("Tiêu chuẩn");
+            defaultVariant.setBasePrice(product.getPrice());
+            defaultVariant.setSortOrder(0);
+            defaultVariant.setActive(true);
+            productVariantRepository.save(defaultVariant);
+        }
     }
 
     private void validateOptionsConfig(UUID tenantId, OptionsConfig optionsConfig) {
