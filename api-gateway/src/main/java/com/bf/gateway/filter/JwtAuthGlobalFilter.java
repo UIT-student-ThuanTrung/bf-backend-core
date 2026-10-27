@@ -30,8 +30,8 @@ import java.util.List;
  * Global Filter xác thực tập trung toàn bộ request đi qua API Gateway:
  * - Kiểm tra chữ ký số RS256 của Bearer Token thông qua JWKS endpoint của auth-service.
  * - Kiểm tra danh sách đen (Redis Token Blacklist) xem token đã bị đăng xuất (Logout) hay chưa.
- * - Header Sanitization: Xóa bỏ các header 'X-Internal-Secret', 'X-Tenant-Id', 'X-User-Id', 'X-User-Role' do Client tự gửi lên.
- * - Header Enrichment: Bóc tách 'tenant_id', 'user_id', 'role' từ JWT claims đã xác thực và đính kèm 'X-Internal-Secret' vào downstream request.
+ * - Header Sanitization: Xóa bỏ các header 'X-Internal-Secret', 'X-Tenant-Id', 'X-Branch-Id', 'X-User-Id', 'X-User-Role' do Client tự gửi lên.
+ * - Header Enrichment: Bóc tách 'tenant_id', 'branch_id', 'user_id', 'role' từ JWT claims đã xác thực và đính kèm 'X-Internal-Secret' vào downstream request.
  */
 @Slf4j
 @Component
@@ -39,6 +39,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
     public static final String HEADER_INTERNAL_SECRET = "X-Internal-Secret";
     public static final String HEADER_TENANT_ID = "X-Tenant-Id";
+    public static final String HEADER_BRANCH_ID = "X-Branch-Id";
     public static final String HEADER_USER_ID = "X-User-Id";
     public static final String HEADER_USER_ROLE = "X-User-Role";
     public static final String BLACKLIST_PREFIX = "blacklist:token:";
@@ -97,6 +98,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                     .headers(h -> {
                         h.remove(HEADER_INTERNAL_SECRET);
                         h.remove(HEADER_TENANT_ID);
+                        h.remove(HEADER_BRANCH_ID);
                         h.remove(HEADER_USER_ID);
                         h.remove(HEADER_USER_ROLE);
                     })
@@ -141,6 +143,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                             return writeUnauthorizedResponse(exchange, "Invalid authentication token: missing 'tenant_id' claim", path);
                         }
 
+                        String branchId = jwt.getClaimAsString("branch_id");
                         String userId = jwt.getSubject();
                         String role = jwt.getClaimAsString("role");
 
@@ -150,17 +153,19 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                                 .headers(h -> {
                                     h.remove(HEADER_INTERNAL_SECRET);
                                     h.remove(HEADER_TENANT_ID);
+                                    h.remove(HEADER_BRANCH_ID);
                                     h.remove(HEADER_USER_ID);
                                     h.remove(HEADER_USER_ROLE);
                                 })
                                 .header(HEADER_INTERNAL_SECRET, internalSecretKey)
                                 .header(HEADER_TENANT_ID, tenantId)
+                                .header(HEADER_BRANCH_ID, branchId != null ? branchId : "")
                                 .header(HEADER_USER_ID, userId != null ? userId : "")
                                 .header(HEADER_USER_ROLE, role != null ? role : "")
                                 .build();
 
-                        log.debug("[AUTH GATEWAY] Successfully authenticated user: '{}', role: '{}', tenant: '{}' for path: {}",
-                                userId, role, tenantId, path);
+                        log.debug("[AUTH GATEWAY] Successfully authenticated user: '{}', role: '{}', tenant: '{}', branch: '{}' for path: {}",
+                                userId, role, tenantId, branchId, path);
 
                         return chain.filter(exchange.mutate().request(mutatedRequest).build());
                     });
