@@ -261,4 +261,74 @@ class JwtAuthGlobalFilterTest {
 
         verify(chain).filter(any());
     }
+
+    @Test
+    @DisplayName("Whitelist: Endpoint đăng nhập nền tảng không yêu cầu token")
+    void whitelistPath_PlatformAuthLogin_PassesWithoutToken() {
+        MockServerHttpRequest request = MockServerHttpRequest.post("/api/v1/platform/auth/login")
+                .build();
+        MockServerWebExchange exchange = MockServerWebExchange.from(request);
+
+        when(chain.filter(any())).thenReturn(Mono.empty());
+
+        StepVerifier.create(filter.filter(exchange, chain))
+                .verifyComplete();
+
+        verify(chain).filter(any());
+    }
+
+    @Test
+    @DisplayName("Whitelist: Endpoint xác thực 2FA nền tảng không yêu cầu token")
+    void whitelistPath_PlatformAuthVerify2fa_PassesWithoutToken() {
+        MockServerHttpRequest request = MockServerHttpRequest.post("/api/v1/platform/auth/verify-2fa")
+                .build();
+        MockServerWebExchange exchange = MockServerWebExchange.from(request);
+
+        when(chain.filter(any())).thenReturn(Mono.empty());
+
+        StepVerifier.create(filter.filter(exchange, chain))
+                .verifyComplete();
+
+        verify(chain).filter(any());
+    }
+
+    @Test
+    @DisplayName("Tenant bị khóa trên nền tảng: Token mới có iat > tenant revoked_at -> Cho phép truy cập")
+    void tenantSuspended_NewTokenAfterRevocation_AllowsAccess() {
+        String token = "tenant.new.token";
+        String jti = UUID.randomUUID().toString();
+        String userId = "user-456";
+        String tenantId = "tenant-unlocked-99";
+        long tenantRevokedAt = Instant.now().minusSeconds(100).getEpochSecond();
+        Instant issuedAt = Instant.now();
+
+        Jwt jwt = Jwt.withTokenValue(token)
+                .header("alg", "RS256")
+                .subject(userId)
+                .claim("jti", jti)
+                .claim("tenant_id", tenantId)
+                .claim("role", "CASHIER")
+                .issuedAt(issuedAt)
+                .expiresAt(Instant.now().plusSeconds(3600))
+                .build();
+
+        when(jwtDecoder.decode(token)).thenReturn(Mono.just(jwt));
+        when(redisTemplate.hasKey(JwtAuthGlobalFilter.BLACKLIST_PREFIX + jti)).thenReturn(Mono.just(false));
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.get(JwtAuthGlobalFilter.USER_REVOCATION_PREFIX + userId + ":revoked_at"))
+                .thenReturn(Mono.empty());
+        when(valueOperations.get(JwtAuthGlobalFilter.TENANT_REVOCATION_PREFIX + tenantId + ":revoked_at"))
+                .thenReturn(Mono.just(String.valueOf(tenantRevokedAt)));
+        when(chain.filter(any())).thenReturn(Mono.empty());
+
+        MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/products")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .build();
+        MockServerWebExchange exchange = MockServerWebExchange.from(request);
+
+        StepVerifier.create(filter.filter(exchange, chain))
+                .verifyComplete();
+
+        verify(chain).filter(any());
+    }
 }

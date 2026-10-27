@@ -236,7 +236,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                         });
                     });
                 })
-                .onErrorResume(e -> {
+                .onErrorResume(e -> e instanceof org.springframework.security.oauth2.jwt.JwtException || e instanceof IllegalArgumentException, e -> {
                     log.warn("[AUTH GATEWAY] Token verification failed on path {}: {}", path, e.getMessage());
                     return writeUnauthorizedResponse(exchange, "Invalid or expired token: " + e.getMessage(), path);
                 });

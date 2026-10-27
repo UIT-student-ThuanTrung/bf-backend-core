@@ -144,6 +144,25 @@ public class GatewayJwtAuthenticationIntegrationTest {
                 .jsonPath("$.data.tenantId").isEqualTo("e27bb998-7c2b-4c71-a7a3-e857f2a35349");
     }
 
+    @Test
+    @DisplayName("Security 8: Whitelist Platform Auth: /api/v1/platform/auth/login không yêu cầu Token")
+    public void testPlatformAuthWhitelistPassesWithoutToken() {
+        webTestClient.post()
+                .uri("/api/v1/platform/auth/login")
+                .exchange()
+                .expectStatus().value(status -> assertThat(status).isNotEqualTo(401));
+    }
+
+    @Test
+    @DisplayName("Security 9: Token SUPER_ADMIN không cần claim tenant_id vẫn vượt qua Gateway Auth")
+    public void testSuperAdminTokenWithoutTenantIdPassesAuth() {
+        webTestClient.get()
+                .uri("/api/v1/platform/tenants")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer super-admin-token")
+                .exchange()
+                .expectStatus().value(status -> assertThat(status).isNotEqualTo(401));
+    }
+
     @TestConfiguration
     static class TestSecurityConfig {
 
@@ -172,6 +191,17 @@ public class GatewayJwtAuthenticationIntegrationTest {
                                 .subject("user-owner-123")
                                 .claim("tenant_id", "e27bb998-7c2b-4c71-a7a3-e857f2a35349")
                                 .claim("role", "OWNER")
+                                .issuedAt(Instant.now())
+                                .expiresAt(Instant.now().plusSeconds(3600))
+                                .build();
+                        return Mono.just(jwt);
+                    }
+                    if ("super-admin-token".equals(token)) {
+                        Jwt jwt = Jwt.withTokenValue(token)
+                                .header("alg", "RS256")
+                                .subject("superadmin-1")
+                                .claim("role", "SUPER_ADMIN")
+                                .claim("is_platform_admin", true)
                                 .issuedAt(Instant.now())
                                 .expiresAt(Instant.now().plusSeconds(3600))
                                 .build();
