@@ -1,5 +1,7 @@
 package com.bf.auth.service;
 
+import java.util.UUID;
+
 /**
  * Service quản lý việc thu hồi token và kiểm tra token trong danh sách đen (Blacklist).
  */
@@ -19,4 +21,21 @@ public interface TokenRevocationService {
      * @return true nếu token đã bị thu hồi
      */
     boolean isTokenRevoked(String jti);
+
+    /**
+     * Thu hồi toàn bộ các phiên làm việc của một người dùng (khi đổi mật khẩu hoặc đăng xuất toàn bộ).
+     * Thiết lập mốc thời gian thu hồi trong Redis để Gateway từ chối mọi token được phát hành trước hoặc tại mốc này.
+     *
+     * @param userId UUID của người dùng
+     */
+    void revokeAllUserTokens(UUID userId);
+
+    /**
+     * Kiểm tra xem token của người dùng phát hành tại thời điểm iatEpochSeconds đã bị thu hồi hay chưa.
+     *
+     * @param userId UUID của người dùng
+     * @param iatEpochSeconds Thời điểm phát hành token (claim iat)
+     * @return true nếu token phát hành trước hoặc tại thời điểm thu hồi
+     */
+    boolean isUserTokenRevoked(UUID userId, long iatEpochSeconds);
 }
