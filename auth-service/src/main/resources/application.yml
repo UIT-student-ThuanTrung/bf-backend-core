@@ -48,4 +48,7 @@ jwt:
 security:
   internal:
     secret-key: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}
-
+  auth:
+    max-failed-attempts: ${AUTH_MAX_FAILED_ATTEMPTS:5}
+    lockout-duration-minutes: ${AUTH_LOCKOUT_DURATION_MINUTES:15}
+    reset-token-expiration-minutes: ${AUTH_RESET_TOKEN_EXPIRATION_MINUTES:30}
