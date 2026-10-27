@@ -51,11 +51,11 @@ spring:
               predicates:
                 - Path=/api/v1/orders/**
 
-            # Route 6: Chuyển tiếp các request nghiệp vụ Auth Service
+            # Route 6: Chuyển tiếp các request nghiệp vụ Auth Service & Platform Admin
             - id: auth-service-api
               uri: ${AUTH_SERVICE_URL:http://localhost:8083}
               predicates:
-                - Path=/api/v1/auth/**
+                - Path=/api/v1/auth/**, /api/v1/platform/**
 
             # Route 7: Chuyển tiếp OpenAPI Docs của Recipe Service
             - id: recipe-service-docs
@@ -112,4 +112,3 @@ springdoc:
         url: /v3/api-docs/auth-service
       - name: Recipe Service
         url: /v3/api-docs/recipe-service
-

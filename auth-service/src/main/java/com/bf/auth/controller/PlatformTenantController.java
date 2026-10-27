@@ -1,13 +1,17 @@
 package com.bf.auth.controller;
 
 import com.bf.auth.dto.request.ChangePlanRequest;
+import com.bf.auth.dto.request.SupportAccessRequest;
 import com.bf.auth.dto.request.UpdateTenantStatusRequest;
 import com.bf.auth.dto.response.PageResponse;
+import com.bf.auth.dto.response.SupportAccessResponse;
 import com.bf.auth.dto.response.TenantDetailPlatformResponse;
 import com.bf.auth.dto.response.TenantMetricsResponse;
 import com.bf.auth.dto.response.TenantPlatformSummaryResponse;
+import com.bf.auth.dto.response.TenantSupportAccessLogResponse;
 import com.bf.auth.entity.enums.SubscriptionPlan;
 import com.bf.auth.entity.enums.TenantStatus;
+import com.bf.auth.service.PlatformSupportAccessService;
 import com.bf.auth.service.PlatformTenantService;
 import com.bf.common.dto.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
@@ -19,11 +23,14 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -35,11 +42,12 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1/platform/tenants")
 @RequiredArgsConstructor
-@Tag(name = "US-58: Platform Tenant Management", description = "Quản lý danh sách gian hàng, khóa/mở khóa, đổi gói cước và chỉ số vận hành dành cho SUPER_ADMIN")
+@Tag(name = "US-58: Platform Tenant Management", description = "Quản lý danh sách gian hàng, khóa/mở khóa, đổi gói cước, chỉ số vận hành và cấp quyền truy cập hỗ trợ dành cho SUPER_ADMIN")
 @PreAuthorize("hasRole('SUPER_ADMIN')")
 public class PlatformTenantController {
 
     private final PlatformTenantService platformTenantService;
+    private final PlatformSupportAccessService platformSupportAccessService;
 
     @Operation(summary = "Tìm kiếm và phân trang danh sách gian hàng trên toàn nền tảng")
     @GetMapping
@@ -104,6 +112,66 @@ public class PlatformTenantController {
                 tenantId, request, adminId, ipAddress, userAgent
         );
         return ResponseEntity.ok(ApiResponse.success(response, "Subscription plan updated successfully"));
+    }
+
+    @Operation(summary = "Cấp quyền truy cập hỗ trợ tạm thời vào dữ liệu gian hàng (Delegated Support Access)")
+    @PostMapping("/{tenantId:[0-9a-fA-F\\-]{36}}/support-access")
+    public ResponseEntity<ApiResponse<SupportAccessResponse>> grantSupportAccess(
+            @PathVariable UUID tenantId,
+            @Valid @RequestBody SupportAccessRequest request,
+            Authentication authentication,
+            HttpServletRequest servletRequest
+    ) {
+        UUID adminId = UUID.fromString(authentication.getName());
+        String ipAddress = getClientIp(servletRequest);
+        String userAgent = getUserAgent(servletRequest);
+
+        SupportAccessResponse response = platformSupportAccessService.grantSupportAccess(
+                tenantId, request, adminId, ipAddress, userAgent
+        );
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.created(response, "Delegated support access granted successfully"));
+    }
+
+    @Operation(summary = "Tra cứu lịch sử các phiên hỗ trợ kỹ thuật vào gian hàng")
+    @GetMapping("/{tenantId:[0-9a-fA-F\\-]{36}}/support-sessions")
+    public ResponseEntity<ApiResponse<PageResponse<TenantSupportAccessLogResponse>>> getSupportSessions(
+            @PathVariable UUID tenantId,
+            @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable
+    ) {
+        PageResponse<TenantSupportAccessLogResponse> response = platformSupportAccessService.getSupportSessions(tenantId, pageable);
+        return ResponseEntity.ok(ApiResponse.success(response, "Support access sessions retrieved successfully"));
+    }
+
+    @Operation(summary = "Thu hồi sớm phiên hỗ trợ kỹ thuật đang hoạt động")
+    @DeleteMapping("/{tenantId:[0-9a-fA-F\\-]{36}}/support-sessions/{sessionId:[0-9a-fA-F\\-]{36}}")
+    public ResponseEntity<ApiResponse<Void>> revokeSupportAccess(
+            @PathVariable UUID tenantId,
+            @PathVariable UUID sessionId,
+            Authentication authentication,
+            HttpServletRequest servletRequest
+    ) {
+        UUID adminId = UUID.fromString(authentication.getName());
+        String ipAddress = getClientIp(servletRequest);
+        String userAgent = getUserAgent(servletRequest);
+
+        platformSupportAccessService.revokeSupportAccess(sessionId, adminId, ipAddress, userAgent);
+        return ResponseEntity.ok(ApiResponse.success(null, "Support access session revoked successfully"));
+    }
+
+    @Operation(summary = "Thu hồi sớm phiên hỗ trợ kỹ thuật trực tiếp theo mã session")
+    @DeleteMapping("/support-sessions/{sessionId:[0-9a-fA-F\\-]{36}}")
+    public ResponseEntity<ApiResponse<Void>> revokeSupportAccessDirect(
+            @PathVariable UUID sessionId,
+            Authentication authentication,
+            HttpServletRequest servletRequest
+    ) {
+        UUID adminId = UUID.fromString(authentication.getName());
+        String ipAddress = getClientIp(servletRequest);
+        String userAgent = getUserAgent(servletRequest);
+
+        platformSupportAccessService.revokeSupportAccess(sessionId, adminId, ipAddress, userAgent);
+        return ResponseEntity.ok(ApiResponse.success(null, "Support access session revoked successfully"));
     }
 
     private String getClientIp(HttpServletRequest request) {

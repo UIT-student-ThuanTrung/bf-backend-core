@@ -28,12 +28,16 @@ import java.time.Instant;
 import java.util.List;
 
 /**
- * Global Filter xác thực tập trung toàn bộ request đi qua API Gateway:
- * - Kiểm tra chữ ký số RS256 của Bearer Token thông qua JWKS endpoint của auth-service.
- * - Kiểm tra danh sách đen (Redis Token Blacklist) xem token đã bị đăng xuất (Logout) hay chưa.
- * - Kiểm tra mốc thời gian thu hồi toàn bộ phiên của User (User Session Revocation) khi đổi mật khẩu.
- * - Header Sanitization: Xóa bỏ các header 'X-Internal-Secret', 'X-Tenant-Id', 'X-User-Id', 'X-User-Role' do Client tự gửi lên.
- * - Header Enrichment: Bóc tách 'tenant_id', 'user_id', 'role' từ JWT claims đã xác thực và đính kèm 'X-Internal-Secret' vào downstream request.
+ * Global Filter xác thực Bearer JWT tập trung tại API Gateway.
+ * Nhiệm vụ:
+ * 1. Bỏ qua xác thực cho các route công khai (Whitelist: Auth login, refresh, docs, etc.)
+ * 2. Giải mã và thẩm định chữ ký JWT qua JWKS (asymmetric RSA)
+ * 3. Kiểm tra Redis Blacklist xem token đơn lẻ (jti), phiên người dùng (userId) hay gian hàng (tenantId) đã bị thu hồi chưa
+ * 4. Header Sanitization & Enrichment: loại bỏ các header giả mạo từ client và inject các header tin cậy:
+ *    - X-Internal-Secret: Khóa bí mật dùng chung giữa Gateway và Microservices
+ *    - X-Tenant-Id: ID của gian hàng
+ *    - X-User-Id: ID của người dùng
+ *    - X-User-Role: Quyền hạn của người dùng (OWNER, CASHIER, SUPER_ADMIN, etc.)
  */
 @Slf4j
 @Component
@@ -45,6 +49,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     public static final String HEADER_USER_ROLE = "X-User-Role";
     public static final String BLACKLIST_PREFIX = "blacklist:token:";
     public static final String USER_REVOCATION_PREFIX = "blacklist:user:";
+    public static final String TENANT_REVOCATION_PREFIX = "blacklist:tenant:";
 
     private static final List<String> WHITELIST_PATHS = List.of(
             "/api/v1/auth/registration/**",
@@ -55,6 +60,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
             "/api/v1/auth/reset-password",
             "/api/v1/auth/reset-password/validate",
             "/api/v1/auth/logout",
+            "/api/v1/platform/auth/**",
             "/.well-known/jwks.json",
             "/api/v1/auth/.well-known/jwks.json",
             "/v3/api-docs/**",
@@ -167,32 +173,66 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                             }
 
                             String tenantId = jwt.getClaimAsString("tenant_id");
-                            if (tenantId == null || tenantId.isBlank()) {
+                            String role = jwt.getClaimAsString("role");
+                            Boolean isPlatformAdmin = jwt.getClaimAsBoolean("is_platform_admin");
+
+                            if ((tenantId == null || tenantId.isBlank()) && !Boolean.TRUE.equals(isPlatformAdmin) && !"SUPER_ADMIN".equals(role)) {
                                 log.warn("[AUTH GATEWAY] Token missing required 'tenant_id' claim. Subject: {}", jwt.getSubject());
                                 return writeUnauthorizedResponse(exchange, "Invalid authentication token: missing 'tenant_id' claim", path);
                             }
 
-                            String role = jwt.getClaimAsString("role");
+                            // Kiểm tra thu hồi toàn bộ phiên của Tenant (khi Tenant bị khóa trên toàn nền tảng)
+                            Mono<Boolean> isTenantRevokedMono = Mono.just(false);
+                            if (redisTemplate != null && tenantId != null && !tenantId.isBlank() && issuedAt != null) {
+                                var ops = redisTemplate.opsForValue();
+                                if (ops != null) {
+                                    Mono<String> getMono = ops.get(TENANT_REVOCATION_PREFIX + tenantId + ":revoked_at");
+                                    if (getMono != null) {
+                                        isTenantRevokedMono = getMono
+                                                .map(revokedAtStr -> {
+                                                    try {
+                                                        long revokedAtEpoch = Long.parseLong(revokedAtStr);
+                                                        return issuedAt.getEpochSecond() <= revokedAtEpoch;
+                                                    } catch (NumberFormatException e) {
+                                                        return false;
+                                                    }
+                                                })
+                                                .defaultIfEmpty(false)
+                                                .onErrorReturn(false);
+                                    }
+                                }
+                            }
 
-                            // 6. Header Sanitization & Enrichment:
-                            // Xóa sạch các header do client tự gửi lên và gán lại bằng dữ liệu chuẩn từ JWT kèm X-Internal-Secret
-                            ServerHttpRequest mutatedRequest = request.mutate()
-                                    .headers(h -> {
-                                        h.remove(HEADER_INTERNAL_SECRET);
-                                        h.remove(HEADER_TENANT_ID);
-                                        h.remove(HEADER_USER_ID);
-                                        h.remove(HEADER_USER_ROLE);
-                                    })
-                                    .header(HEADER_INTERNAL_SECRET, internalSecretKey)
-                                    .header(HEADER_TENANT_ID, tenantId)
-                                    .header(HEADER_USER_ID, userId != null ? userId : "")
-                                    .header(HEADER_USER_ROLE, role != null ? role : "")
-                                    .build();
+                            return isTenantRevokedMono.flatMap(isTenantRevoked -> {
+                                if (Boolean.TRUE.equals(isTenantRevoked)) {
+                                    log.warn("[AUTH GATEWAY] Blocked request for locked tenantId: {}", tenantId);
+                                    return writeForbiddenResponse(exchange, "Store is currently suspended by platform administration", path);
+                                }
 
-                            log.debug("[AUTH GATEWAY] Successfully authenticated user: '{}', role: '{}', tenant: '{}' for path: {}",
-                                    userId, role, tenantId, path);
+                                // 6. Header Sanitization & Enrichment:
+                                // Xóa sạch các header do client tự gửi lên và gán lại bằng dữ liệu chuẩn từ JWT kèm X-Internal-Secret
+                                ServerHttpRequest.Builder reqBuilder = request.mutate()
+                                        .headers(h -> {
+                                            h.remove(HEADER_INTERNAL_SECRET);
+                                            h.remove(HEADER_TENANT_ID);
+                                            h.remove(HEADER_USER_ID);
+                                            h.remove(HEADER_USER_ROLE);
+                                        })
+                                        .header(HEADER_INTERNAL_SECRET, internalSecretKey)
+                                        .header(HEADER_USER_ID, userId != null ? userId : "")
+                                        .header(HEADER_USER_ROLE, role != null ? role : "");
 
-                            return chain.filter(exchange.mutate().request(mutatedRequest).build());
+                                if (tenantId != null && !tenantId.isBlank()) {
+                                    reqBuilder.header(HEADER_TENANT_ID, tenantId);
+                                }
+
+                                ServerHttpRequest mutatedRequest = reqBuilder.build();
+
+                                log.debug("[AUTH GATEWAY] Successfully authenticated user: '{}', role: '{}', tenant: '{}' for path: {}",
+                                        userId, role, tenantId, path);
+
+                                return chain.filter(exchange.mutate().request(mutatedRequest).build());
+                            });
                         });
                     });
                 })
@@ -228,6 +268,29 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
             bytes = objectMapper.writeValueAsBytes(errorResponse);
         } catch (JsonProcessingException e) {
             bytes = ("{\"status\":401,\"error\":\"Unauthorized\",\"message\":\"" + message + "\"}").getBytes(StandardCharsets.UTF_8);
+        }
+
+        DataBuffer buffer = response.bufferFactory().wrap(bytes);
+        return response.writeWith(Mono.just(buffer));
+    }
+
+    private Mono<Void> writeForbiddenResponse(ServerWebExchange exchange, String message, String path) {
+        ServerHttpResponse response = exchange.getResponse();
+        response.setStatusCode(HttpStatus.FORBIDDEN);
+        response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
+
+        ErrorResponse errorResponse = ErrorResponse.of(
+                HttpStatus.FORBIDDEN.value(),
+                HttpStatus.FORBIDDEN.getReasonPhrase(),
+                message,
+                path
+        );
+
+        byte[] bytes;
+        try {
+            bytes = objectMapper.writeValueAsBytes(errorResponse);
+        } catch (JsonProcessingException e) {
+            bytes = ("{\"status\":403,\"error\":\"Forbidden\",\"message\":\"" + message + "\"}").getBytes(StandardCharsets.UTF_8);
         }
 
         DataBuffer buffer = response.bufferFactory().wrap(bytes);

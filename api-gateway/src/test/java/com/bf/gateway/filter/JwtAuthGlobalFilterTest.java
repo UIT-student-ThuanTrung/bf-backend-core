@@ -20,9 +20,11 @@ import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.time.Instant;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -52,19 +54,45 @@ class JwtAuthGlobalFilterTest {
     }
 
     @Test
-    @DisplayName("Token bị thu hồi qua JTI blacklist -> Trả về 401")
-    void testJtiRevoked_Returns401() {
-        String token = "valid-format-token";
-        String jti = "revoked-jti-123";
+    @DisplayName("Whitelist: Đường dẫn đăng ký không yêu cầu token")
+    void whitelistPath_Registration_PassesWithoutToken() {
+        MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/auth/registration/check-slug?slug=store1")
+                .build();
+        MockServerWebExchange exchange = MockServerWebExchange.from(request);
 
+        when(chain.filter(any())).thenReturn(Mono.empty());
+
+        StepVerifier.create(filter.filter(exchange, chain))
+                .verifyComplete();
+
+        verify(chain).filter(any());
+    }
+
+    @Test
+    @DisplayName("Protected: Thiếu Authorization header -> Trả về 401")
+    void protectedPath_MissingAuthorizationHeader_Returns401() {
+        MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/products")
+                .build();
+        MockServerWebExchange exchange = MockServerWebExchange.from(request);
+
+        StepVerifier.create(filter.filter(exchange, chain))
+                .verifyComplete();
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain, never()).filter(any());
+    }
+
+    @Test
+    @DisplayName("Redis Blacklist: Token nằm trong danh sách đen -> Trả về 401")
+    void tokenInBlacklist_Returns401() {
+        String token = "sample.jwt.token";
+        String jti = UUID.randomUUID().toString();
         Jwt jwt = Jwt.withTokenValue(token)
                 .header("alg", "RS256")
                 .subject("user-1")
                 .claim("jti", jti)
                 .claim("tenant_id", "tenant-1")
                 .claim("role", "OWNER")
-                .issuedAt(Instant.now())
-                .expiresAt(Instant.now().plusSeconds(3600))
                 .build();
 
         when(jwtDecoder.decode(token)).thenReturn(Mono.just(jwt));
@@ -79,52 +107,17 @@ class JwtAuthGlobalFilterTest {
                 .verifyComplete();
 
         assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain, never()).filter(any());
     }
 
     @Test
-    @DisplayName("User đổi mật khẩu: Token có iat <= revoked_at -> Trả về 401")
-    void testUserSessionRevoked_OlderToken_Returns401() {
-        String token = "valid-token";
-        String jti = "active-jti";
+    @DisplayName("User đổi mật khẩu: Token cũ có iat <= revoked_at -> Trả về 401")
+    void userPasswordChanged_TokenOld_Returns401() {
+        String token = "old.jwt.token";
+        String jti = UUID.randomUUID().toString();
         String userId = "user-123";
-        long now = Instant.now().getEpochSecond();
-        Instant issuedAt = Instant.ofEpochSecond(now - 120); // Token cấp trước khi đổi mật khẩu
-
-        Jwt jwt = Jwt.withTokenValue(token)
-                .header("alg", "RS256")
-                .subject(userId)
-                .claim("jti", jti)
-                .claim("tenant_id", "tenant-1")
-                .claim("role", "OWNER")
-                .issuedAt(issuedAt)
-                .expiresAt(Instant.now().plusSeconds(3600))
-                .build();
-
-        when(jwtDecoder.decode(token)).thenReturn(Mono.just(jwt));
-        when(redisTemplate.hasKey(JwtAuthGlobalFilter.BLACKLIST_PREFIX + jti)).thenReturn(Mono.just(false));
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.get(JwtAuthGlobalFilter.USER_REVOCATION_PREFIX + userId + ":revoked_at"))
-                .thenReturn(Mono.just(String.valueOf(now))); // Revoked lúc 'now'
-
-        MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/products")
-                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
-                .build();
-        MockServerWebExchange exchange = MockServerWebExchange.from(request);
-
-        StepVerifier.create(filter.filter(exchange, chain))
-                .verifyComplete();
-
-        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
-    }
-
-    @Test
-    @DisplayName("User đổi mật khẩu: Token mới có iat > revoked_at -> Cho phép truy cập")
-    void testUserSessionRevoked_NewerToken_AllowsAccess() {
-        String token = "valid-token";
-        String jti = "active-jti";
-        String userId = "user-123";
-        long revokedAt = Instant.now().getEpochSecond() - 30;
-        Instant issuedAt = Instant.now(); // Token cấp sau khi đổi mật khẩu
+        Instant issuedAt = Instant.now().minusSeconds(100);
+        long revokedAt = Instant.now().getEpochSecond(); // Mật khẩu đổi sau khi token sinh ra
 
         Jwt jwt = Jwt.withTokenValue(token)
                 .header("alg", "RS256")
@@ -141,9 +134,124 @@ class JwtAuthGlobalFilterTest {
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
         when(valueOperations.get(JwtAuthGlobalFilter.USER_REVOCATION_PREFIX + userId + ":revoked_at"))
                 .thenReturn(Mono.just(String.valueOf(revokedAt)));
+
+        MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/products")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .build();
+        MockServerWebExchange exchange = MockServerWebExchange.from(request);
+
+        StepVerifier.create(filter.filter(exchange, chain))
+                .verifyComplete();
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain, never()).filter(any());
+    }
+
+    @Test
+    @DisplayName("User đổi mật khẩu: Token mới có iat > revoked_at -> Cho phép truy cập")
+    void userPasswordChanged_TokenNew_AllowsAccess() {
+        String token = "new.jwt.token";
+        String jti = UUID.randomUUID().toString();
+        String userId = "user-123";
+        long revokedAt = Instant.now().minusSeconds(100).getEpochSecond();
+        Instant issuedAt = Instant.now(); // Token sinh ra sau khi đổi mật khẩu
+
+        Jwt jwt = Jwt.withTokenValue(token)
+                .header("alg", "RS256")
+                .subject(userId)
+                .claim("jti", jti)
+                .claim("tenant_id", "tenant-1")
+                .claim("role", "OWNER")
+                .issuedAt(issuedAt)
+                .expiresAt(Instant.now().plusSeconds(3600))
+                .build();
+
+        when(jwtDecoder.decode(token)).thenReturn(Mono.just(jwt));
+        when(redisTemplate.hasKey(JwtAuthGlobalFilter.BLACKLIST_PREFIX + jti)).thenReturn(Mono.just(false));
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.get(JwtAuthGlobalFilter.USER_REVOCATION_PREFIX + userId + ":revoked_at"))
+                .thenReturn(Mono.just(String.valueOf(revokedAt)));
+        when(valueOperations.get(JwtAuthGlobalFilter.TENANT_REVOCATION_PREFIX + "tenant-1:revoked_at"))
+                .thenReturn(Mono.empty());
         when(chain.filter(any())).thenReturn(Mono.empty());
 
         MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/products")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .build();
+        MockServerWebExchange exchange = MockServerWebExchange.from(request);
+
+        StepVerifier.create(filter.filter(exchange, chain))
+                .verifyComplete();
+
+        verify(chain).filter(any());
+    }
+
+    @Test
+    @DisplayName("Tenant bị khóa trên nền tảng: Token có iat <= tenant revoked_at -> Trả về 403 Forbidden")
+    void tenantSuspended_BlocksRequestWith403() {
+        String token = "tenant.locked.token";
+        String jti = UUID.randomUUID().toString();
+        String userId = "user-456";
+        String tenantId = "tenant-locked-99";
+        Instant issuedAt = Instant.now().minusSeconds(50);
+        long tenantRevokedAt = Instant.now().getEpochSecond();
+
+        Jwt jwt = Jwt.withTokenValue(token)
+                .header("alg", "RS256")
+                .subject(userId)
+                .claim("jti", jti)
+                .claim("tenant_id", tenantId)
+                .claim("role", "CASHIER")
+                .issuedAt(issuedAt)
+                .expiresAt(Instant.now().plusSeconds(3600))
+                .build();
+
+        when(jwtDecoder.decode(token)).thenReturn(Mono.just(jwt));
+        when(redisTemplate.hasKey(JwtAuthGlobalFilter.BLACKLIST_PREFIX + jti)).thenReturn(Mono.just(false));
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.get(JwtAuthGlobalFilter.USER_REVOCATION_PREFIX + userId + ":revoked_at"))
+                .thenReturn(Mono.empty());
+        when(valueOperations.get(JwtAuthGlobalFilter.TENANT_REVOCATION_PREFIX + tenantId + ":revoked_at"))
+                .thenReturn(Mono.just(String.valueOf(tenantRevokedAt)));
+
+        MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/products")
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                .build();
+        MockServerWebExchange exchange = MockServerWebExchange.from(request);
+
+        StepVerifier.create(filter.filter(exchange, chain))
+                .verifyComplete();
+
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        verify(chain, never()).filter(any());
+    }
+
+    @Test
+    @DisplayName("SUPER_ADMIN platform token: Cho phép truy cập không bắt buộc tenant_id")
+    void platformAdmin_WithoutTenantId_AllowsAccess() {
+        String token = "superadmin.jwt.token";
+        String jti = UUID.randomUUID().toString();
+        String adminId = "admin-001";
+        Instant issuedAt = Instant.now();
+
+        Jwt jwt = Jwt.withTokenValue(token)
+                .header("alg", "RS256")
+                .subject(adminId)
+                .claim("jti", jti)
+                .claim("role", "SUPER_ADMIN")
+                .claim("is_platform_admin", true)
+                .issuedAt(issuedAt)
+                .expiresAt(Instant.now().plusSeconds(3600))
+                .build();
+
+        when(jwtDecoder.decode(token)).thenReturn(Mono.just(jwt));
+        when(redisTemplate.hasKey(JwtAuthGlobalFilter.BLACKLIST_PREFIX + jti)).thenReturn(Mono.just(false));
+        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
+        when(valueOperations.get(JwtAuthGlobalFilter.USER_REVOCATION_PREFIX + adminId + ":revoked_at"))
+                .thenReturn(Mono.empty());
+        when(chain.filter(any())).thenReturn(Mono.empty());
+
+        MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/platform/tenants")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                 .build();
         MockServerWebExchange exchange = MockServerWebExchange.from(request);

@@ -1,13 +1,18 @@
 package com.bf.auth.controller;
 
 import com.bf.auth.dto.request.ChangePlanRequest;
+import com.bf.auth.dto.request.SupportAccessRequest;
 import com.bf.auth.dto.request.UpdateTenantStatusRequest;
+import com.bf.auth.dto.response.PageResponse;
+import com.bf.auth.dto.response.SupportAccessResponse;
 import com.bf.auth.dto.response.TenantDetailPlatformResponse;
 import com.bf.auth.dto.response.TenantMetricsResponse;
 import com.bf.auth.dto.response.TenantPlatformSummaryResponse;
+import com.bf.auth.dto.response.TenantSupportAccessLogResponse;
 import com.bf.auth.entity.enums.SubscriptionPlan;
 import com.bf.auth.entity.enums.TenantStatus;
 import com.bf.auth.exception.GlobalExceptionHandler;
+import com.bf.auth.service.PlatformSupportAccessService;
 import com.bf.auth.service.PlatformTenantService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,8 +42,11 @@ import java.util.UUID;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -52,6 +60,9 @@ class PlatformTenantControllerTest {
 
     @Mock
     private PlatformTenantService platformTenantService;
+
+    @Mock
+    private PlatformSupportAccessService platformSupportAccessService;
 
     @InjectMocks
     private PlatformTenantController platformTenantController;
@@ -208,5 +219,71 @@ class PlatformTenantControllerTest {
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false));
+    }
+
+    @Test
+    @DisplayName("POST /api/v1/platform/tenants/{tenantId}/support-access: Cấp quyền truy cập hỗ trợ thành công (201 Created)")
+    void grantSupportAccess_Success() throws Exception {
+        SupportAccessRequest request = new SupportAccessRequest(
+                "TICKET-9981", "Kiểm tra lỗi dữ liệu", 30, "TERMS_OF_SERVICE_SECTION_8_2", true
+        );
+        UUID sessionId = UUID.randomUUID();
+        SupportAccessResponse response = new SupportAccessResponse(
+                sessionId, tenantId, "store01", "TICKET-9981", "Kiểm tra lỗi dữ liệu",
+                "TERMS_OF_SERVICE_SECTION_8_2", Instant.now().plusSeconds(1800),
+                "mock-support-jwt-token", "Bearer", 1800L
+        );
+
+        when(platformSupportAccessService.grantSupportAccess(eq(tenantId), any(SupportAccessRequest.class), eq(adminId), anyString(), anyString()))
+                .thenReturn(response);
+
+        mockMvc.perform(post("/api/v1/platform/tenants/{tenantId}/support-access", tenantId)
+                        .principal(auth)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request))
+                        .header("User-Agent", "AdminPortal/2.0"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.sessionId").value(sessionId.toString()))
+                .andExpect(jsonPath("$.data.accessToken").value("mock-support-jwt-token"))
+                .andExpect(jsonPath("$.data.tokenType").value("Bearer"))
+                .andExpect(jsonPath("$.data.expiresInSeconds").value(1800));
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/platform/tenants/{tenantId}/support-sessions: Tra cứu lịch sử phiên hỗ trợ thành công")
+    void getSupportSessions_Success() throws Exception {
+        TenantSupportAccessLogResponse sessionLog = new TenantSupportAccessLogResponse(
+                UUID.randomUUID(), tenantId, adminId, "superadmin", "TICKET-9981",
+                "Kiểm tra lỗi", "TERMS_OF_SERVICE", Instant.now().plusSeconds(1800), null, Instant.now(), true
+        );
+        PageResponse<TenantSupportAccessLogResponse> pageResponse = new PageResponse<>(
+                List.of(sessionLog), 0, 20, 1, 1, true, true
+        );
+
+        when(platformSupportAccessService.getSupportSessions(eq(tenantId), any(Pageable.class))).thenReturn(pageResponse);
+
+        mockMvc.perform(get("/api/v1/platform/tenants/{tenantId}/support-sessions", tenantId)
+                        .principal(auth)
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.content[0].ticketNumber").value("TICKET-9981"))
+                .andExpect(jsonPath("$.data.content[0].isActive").value(true));
+    }
+
+    @Test
+    @DisplayName("DELETE /api/v1/platform/tenants/{tenantId}/support-sessions/{sessionId}: Thu hồi phiên hỗ trợ thành công")
+    void revokeSupportAccess_Success() throws Exception {
+        UUID sessionId = UUID.randomUUID();
+
+        mockMvc.perform(delete("/api/v1/platform/tenants/{tenantId}/support-sessions/{sessionId}", tenantId, sessionId)
+                        .principal(auth)
+                        .header("User-Agent", "AdminPortal/2.0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.message").value("Support access session revoked successfully"));
+
+        verify(platformSupportAccessService).revokeSupportAccess(eq(sessionId), eq(adminId), anyString(), anyString());
     }
 }
