@@ -22,3 +22,4 @@ public interface TenantSupportAccessLogRepository extends JpaRepository<TenantSu
 
     Page<TenantSupportAccessLog> findByAdminIdOrderByCreatedAtDesc(UUID adminId, Pageable pageable);
 }
+

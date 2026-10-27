@@ -69,8 +69,48 @@ public class JwtTokenServiceImpl implements JwtTokenService {
     }
 
     @Override
+    public String generatePlatformAdminToken(User admin, Long customExpirationSeconds) {
+        try {
+            Instant now = Instant.now();
+            long expSeconds = (customExpirationSeconds != null && customExpirationSeconds > 0)
+                    ? customExpirationSeconds
+                    : jwtProperties.getExpirationSeconds();
+            Instant expiresAt = now.plusSeconds(expSeconds);
+
+            JWTClaimsSet claimsSet = new JWTClaimsSet.Builder()
+                    .subject(admin.getId().toString())
+                    .issuer(jwtProperties.getIssuer())
+                    .issueTime(Date.from(now))
+                    .expirationTime(Date.from(expiresAt))
+                    .jwtID(UUID.randomUUID().toString())
+                    .claim("role", "SUPER_ADMIN")
+                    .claim("username", admin.getUsername())
+                    .claim("full_name", admin.getFullName())
+                    .claim("is_platform_admin", true)
+                    .build();
+
+            JWSHeader header = new JWSHeader.Builder(JWSAlgorithm.RS256)
+                    .keyID(jwtProperties.getKeyId())
+                    .type(JOSEObjectType.JWT)
+                    .build();
+
+            SignedJWT signedJWT = new SignedJWT(header, claimsSet);
+            JWSSigner signer = new RSASSASigner(rsaKeyProvider.getPrivateKey());
+            signedJWT.sign(signer);
+
+            String token = signedJWT.serialize();
+            log.info("Generated RS256 JWT for platform admin '{}' (ID: {}), expires in {}s",
+                    admin.getUsername(), admin.getId(), expSeconds);
+
+            return token;
+        } catch (Exception e) {
+            log.error("Failed to generate RSA-256 JWT for admin '{}': {}", admin.getUsername(), e.getMessage(), e);
+            throw new IllegalStateException("Could not generate JWT authentication token for admin", e);
+        }
+    }
+
+    @Override
     public long getExpirationSeconds() {
         return jwtProperties.getExpirationSeconds();
     }
 }
-

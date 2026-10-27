@@ -175,3 +175,4 @@ class PlatformEntityIntegrationTest {
         assertThat(saved.isActive()).isFalse();
     }
 }
+

@@ -24,8 +24,23 @@ public interface JwtTokenService {
     }
 
     /**
+     * Generates a signed RSA-256 JWT token for Platform Administrator (SUPER_ADMIN).
+     *
+     * @param admin                  the authenticated SUPER_ADMIN User entity
+     * @param customExpirationSeconds optional duration in seconds (or null for default)
+     * @return serialized signed JWT string
+     */
+    String generatePlatformAdminToken(User admin, Long customExpirationSeconds);
+
+    /**
+     * Generates a signed RSA-256 JWT token for Platform Administrator (SUPER_ADMIN) with default expiration.
+     */
+    default String generatePlatformAdminToken(User admin) {
+        return generatePlatformAdminToken(admin, null);
+    }
+
+    /**
      * Returns default token expiration in seconds.
      */
     long getExpirationSeconds();
 }
-

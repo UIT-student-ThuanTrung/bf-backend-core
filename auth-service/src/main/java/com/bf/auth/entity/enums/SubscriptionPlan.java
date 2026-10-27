@@ -6,3 +6,4 @@ public enum SubscriptionPlan {
     GROWTH,
     ENTERPRISE
 }
+

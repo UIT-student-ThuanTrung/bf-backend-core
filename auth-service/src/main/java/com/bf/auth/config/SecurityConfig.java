@@ -50,6 +50,7 @@ public class SecurityConfig {
                                 "/api/v1/auth/reset-password",
                                 "/api/v1/auth/reset-password/validate",
                                 "/api/v1/auth/logout",
+                                "/api/v1/platform/auth/**",
                                 "/api/v1/auth/.well-known/jwks.json",
                                 "/.well-known/jwks.json",
                                 "/v3/api-docs/**",

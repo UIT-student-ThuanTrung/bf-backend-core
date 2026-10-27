@@ -57,3 +57,4 @@ CREATE TABLE IF NOT EXISTS tenant_support_access_logs (
 
 CREATE INDEX IF NOT EXISTS idx_support_access_tenant ON tenant_support_access_logs(tenant_id, expires_at);
 CREATE INDEX IF NOT EXISTS idx_support_access_admin ON tenant_support_access_logs(admin_id);
+

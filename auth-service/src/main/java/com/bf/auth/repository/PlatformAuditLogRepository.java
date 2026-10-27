@@ -20,3 +20,4 @@ public interface PlatformAuditLogRepository extends JpaRepository<PlatformAuditL
 
     Page<PlatformAuditLog> findByAdminIdOrderByCreatedAtDesc(UUID adminId, Pageable pageable);
 }
+
