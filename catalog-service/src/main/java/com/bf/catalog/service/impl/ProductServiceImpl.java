@@ -19,8 +19,8 @@ import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -33,6 +33,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Service
+@RequiredArgsConstructor
 @Slf4j
 @Transactional(readOnly = true)
 public class ProductServiceImpl implements ProductService {
@@ -42,25 +43,6 @@ public class ProductServiceImpl implements ProductService {
     private final ProductMapper productMapper;
     private final ProductVariantRepository productVariantRepository;
     private final OptionItemRepository optionItemRepository;
-
-    @Autowired
-    public ProductServiceImpl(ProductRepository productRepository,
-                              CategoryRepository categoryRepository,
-                              ProductMapper productMapper,
-                              ProductVariantRepository productVariantRepository,
-                              OptionItemRepository optionItemRepository) {
-        this.productRepository = productRepository;
-        this.categoryRepository = categoryRepository;
-        this.productMapper = productMapper;
-        this.productVariantRepository = productVariantRepository;
-        this.optionItemRepository = optionItemRepository;
-    }
-
-    public ProductServiceImpl(ProductRepository productRepository,
-                              CategoryRepository categoryRepository,
-                              ProductMapper productMapper) {
-        this(productRepository, categoryRepository, productMapper, null, null);
-    }
 
     @Override
     @Transactional
