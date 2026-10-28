@@ -3,10 +3,8 @@ package com.bf.catalog.entity;
 import com.bf.catalog.entity.enums.ProductStatus;
 import com.bf.common.multitenancy.BaseTenantEntity;
 import jakarta.persistence.*;
-import lombok.Builder;
-import lombok.Data;
-import lombok.EqualsAndHashCode;
-import lombok.NoArgsConstructor;
+import lombok.*;
+import lombok.experimental.SuperBuilder;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
@@ -15,10 +13,17 @@ import java.time.Instant;
 import java.util.UUID;
 
 @Entity
-@Table(name = "products")
+@Table(
+        name = "products",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_product_tenant_code", columnNames = {"tenant_id", "product_code"})
+        }
+)
 @Data
 @EqualsAndHashCode(callSuper = true)
 @NoArgsConstructor
+@AllArgsConstructor
+@SuperBuilder
 public class Product extends BaseTenantEntity {
 
     @Id
@@ -44,9 +49,11 @@ public class Product extends BaseTenantEntity {
     @Column(name = "image_url", length = 255)
     private String imageUrl;
 
+    @Builder.Default
     @Column(name = "is_topping", nullable = false)
     private boolean isTopping = false;
 
+    @Builder.Default
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 30)
     private ProductStatus status = ProductStatus.ACTIVE;
@@ -65,23 +72,5 @@ public class Product extends BaseTenantEntity {
 
     public void setIsTopping(boolean isTopping) {
         this.isTopping = isTopping;
-    }
-
-    @Builder
-    public Product(UUID id, UUID tenantId, Category category, String productCode, String productName,
-                   BigDecimal price, String unit, String imageUrl, Boolean isTopping,
-                   ProductStatus status, Instant createdAt, Instant updatedAt) {
-        this.setTenantId(tenantId);
-        this.id = id;
-        this.category = category;
-        this.productCode = productCode;
-        this.productName = productName;
-        this.price = price;
-        this.unit = unit;
-        this.imageUrl = imageUrl;
-        this.isTopping = isTopping != null ? isTopping : false;
-        this.status = status != null ? status : ProductStatus.ACTIVE;
-        this.createdAt = createdAt;
-        this.updatedAt = updatedAt;
     }
 }

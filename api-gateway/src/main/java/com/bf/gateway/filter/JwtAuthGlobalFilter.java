@@ -3,8 +3,8 @@ package com.bf.gateway.filter;
 import com.bf.gateway.filter.dto.ErrorResponse;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
@@ -35,6 +35,7 @@ import java.util.List;
  */
 @Slf4j
 @Component
+@RequiredArgsConstructor
 public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
     public static final String HEADER_INTERNAL_SECRET = "X-Internal-Secret";
@@ -67,14 +68,6 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
     @Value("${gateway.internal-secret:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}")
     private String internalSecretKey;
-
-    @Autowired
-    public JwtAuthGlobalFilter(
-            ReactiveJwtDecoder jwtDecoder,
-            @Autowired(required = false) ReactiveStringRedisTemplate redisTemplate) {
-        this.jwtDecoder = jwtDecoder;
-        this.redisTemplate = redisTemplate;
-    }
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {

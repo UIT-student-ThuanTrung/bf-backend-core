@@ -59,7 +59,7 @@ class TokenRevocationServiceTest {
         jwtProperties.setKeyId("test-key-id");
         jwtProperties.setExpirationSeconds(3600);
 
-        JwtTokenServiceImpl jwtTokenService = new JwtTokenServiceImpl(jwtProperties, rsaKeyProvider);
+        JwtTokenServiceImpl jwtTokenService = new JwtTokenServiceImpl(jwtProperties, rsaKeyProvider, null, null);
 
         when(redisTemplate.opsForValue()).thenReturn(valueOperations);
 

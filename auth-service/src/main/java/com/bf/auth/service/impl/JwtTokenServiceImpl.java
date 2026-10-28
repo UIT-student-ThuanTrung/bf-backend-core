@@ -14,8 +14,8 @@ import com.nimbusds.jose.JWSSigner;
 import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -26,27 +26,13 @@ import java.util.UUID;
 
 @Slf4j
 @Service
+@RequiredArgsConstructor
 public class JwtTokenServiceImpl implements JwtTokenService {
 
     private final JwtProperties jwtProperties;
     private final RsaKeyProvider rsaKeyProvider;
     private final UserRoleRepository userRoleRepository;
     private final BranchRepository branchRepository;
-
-    public JwtTokenServiceImpl(JwtProperties jwtProperties, RsaKeyProvider rsaKeyProvider) {
-        this(jwtProperties, rsaKeyProvider, null, null);
-    }
-
-    @Autowired
-    public JwtTokenServiceImpl(JwtProperties jwtProperties,
-                               RsaKeyProvider rsaKeyProvider,
-                               @Autowired(required = false) UserRoleRepository userRoleRepository,
-                               @Autowired(required = false) BranchRepository branchRepository) {
-        this.jwtProperties = jwtProperties;
-        this.rsaKeyProvider = rsaKeyProvider;
-        this.userRoleRepository = userRoleRepository;
-        this.branchRepository = branchRepository;
-    }
 
     @Override
     public String generateStaffToken(User staff, UUID tenantId, Long customExpirationSeconds) {

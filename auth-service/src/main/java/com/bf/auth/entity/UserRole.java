@@ -9,10 +9,10 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
 import lombok.AllArgsConstructor;
-import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import lombok.experimental.SuperBuilder;
 
 import java.util.UUID;
 
@@ -27,6 +27,7 @@ import java.util.UUID;
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
+@SuperBuilder
 public class UserRole extends BaseTenantEntity {
 
     @Id
@@ -38,12 +39,4 @@ public class UserRole extends BaseTenantEntity {
 
     @Column(name = "role_id", nullable = false)
     private UUID roleId;
-
-    @Builder
-    public UserRole(UUID id, UUID tenantId, UUID userId, UUID roleId) {
-        this.id = id;
-        setTenantId(tenantId);
-        this.userId = userId;
-        this.roleId = roleId;
-    }
 }

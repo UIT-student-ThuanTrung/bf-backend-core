@@ -3,6 +3,7 @@ package com.bf.catalog.entity;
 import com.bf.common.multitenancy.BaseTenantEntity;
 import jakarta.persistence.*;
 import lombok.*;
+import lombok.experimental.SuperBuilder;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
@@ -21,6 +22,7 @@ import java.util.UUID;
 @EqualsAndHashCode(callSuper = true)
 @NoArgsConstructor
 @AllArgsConstructor
+@SuperBuilder
 public class ProductVariant extends BaseTenantEntity {
 
     @Id
@@ -40,9 +42,11 @@ public class ProductVariant extends BaseTenantEntity {
     @Column(name = "base_price", nullable = false, precision = 14, scale = 0)
     private BigDecimal basePrice;
 
+    @Builder.Default
     @Column(name = "sort_order", nullable = false)
     private int sortOrder = 0;
 
+    @Builder.Default
     @Column(name = "is_active", nullable = false)
     private boolean isActive = true;
 
@@ -53,20 +57,4 @@ public class ProductVariant extends BaseTenantEntity {
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
-
-    @Builder
-    public ProductVariant(UUID id, UUID tenantId, Product product, String sizeCode, String sizeName,
-                          BigDecimal basePrice, Integer sortOrder, Boolean isActive,
-                          Instant createdAt, Instant updatedAt) {
-        this.id = id;
-        setTenantId(tenantId);
-        this.product = product;
-        this.sizeCode = sizeCode;
-        this.sizeName = sizeName;
-        this.basePrice = basePrice;
-        this.sortOrder = sortOrder != null ? sortOrder : 0;
-        this.isActive = isActive != null ? isActive : true;
-        this.createdAt = createdAt;
-        this.updatedAt = updatedAt;
-    }
 }

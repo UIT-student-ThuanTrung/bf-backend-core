@@ -15,6 +15,7 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import lombok.experimental.SuperBuilder;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -30,6 +31,7 @@ import java.util.UUID;
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
+@SuperBuilder
 public class Branch extends BaseTenantEntity {
 
     @Id
@@ -48,12 +50,15 @@ public class Branch extends BaseTenantEntity {
     @Column(name = "phone", length = 15)
     private String phone;
 
+    @Builder.Default
     @Column(name = "timezone", nullable = false, length = 40)
     private String timezone = "Asia/Ho_Chi_Minh";
 
+    @Builder.Default
     @Column(name = "is_default", nullable = false)
     private boolean isDefault = false;
 
+    @Builder.Default
     @Column(name = "status", nullable = false, length = 20)
     private String status = "ACTIVE";
 
@@ -62,23 +67,6 @@ public class Branch extends BaseTenantEntity {
 
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
-
-    @Builder
-    public Branch(UUID id, UUID tenantId, String branchCode, String name, String address,
-                  String phone, String timezone, Boolean isDefault, String status,
-                  Instant createdAt, Instant updatedAt) {
-        this.id = id;
-        setTenantId(tenantId);
-        this.branchCode = branchCode;
-        this.name = name;
-        this.address = address;
-        this.phone = phone;
-        this.timezone = timezone != null ? timezone : "Asia/Ho_Chi_Minh";
-        this.isDefault = isDefault != null ? isDefault : false;
-        this.status = status != null ? status : "ACTIVE";
-        this.createdAt = createdAt;
-        this.updatedAt = updatedAt;
-    }
 
     @PrePersist
     protected void onCreate() {
