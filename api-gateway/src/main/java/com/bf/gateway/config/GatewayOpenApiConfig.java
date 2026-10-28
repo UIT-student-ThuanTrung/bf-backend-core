@@ -6,9 +6,41 @@ import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.info.License;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.MediaType;
+import org.springframework.web.reactive.function.server.RequestPredicates;
+import org.springframework.web.reactive.function.server.RouterFunction;
+import org.springframework.web.reactive.function.server.RouterFunctions;
+import org.springframework.web.reactive.function.server.ServerResponse;
+
+import java.net.URI;
 
 @Configuration
 public class GatewayOpenApiConfig {
+
+    private static final String SWAGGER_INITIALIZER_JS = """
+            window.onload = function() {
+              window.ui = SwaggerUIBundle({
+                urls: [
+                  { name: "Auth Service", url: "/v3/api-docs/auth-service" },
+                  { name: "Catalog Service", url: "/v3/api-docs/catalog-service" },
+                  { name: "Recipe Service", url: "/v3/api-docs/recipe-service" },
+                  { name: "Order Service", url: "/v3/api-docs/order-service" },
+                  { name: "API Gateway", url: "/v3/api-docs" }
+                ],
+                "urls.primaryName": "Auth Service",
+                dom_id: '#swagger-ui',
+                deepLinking: true,
+                presets: [
+                  SwaggerUIBundle.presets.apis,
+                  SwaggerUIStandalonePreset
+                ],
+                plugins: [
+                  SwaggerUIBundle.plugins.DownloadUrl
+                ],
+                layout: "StandaloneLayout"
+              });
+            };
+            """;
 
     @Bean
     public OpenAPI gatewayOpenAPI() {
@@ -25,5 +57,21 @@ public class GatewayOpenApiConfig {
                                 .name("Apache 2.0")
                                 .url("https://springdoc.org")));
     }
-}
 
+    @Bean
+    public RouterFunction<ServerResponse> swaggerUiRouter() {
+        MediaType jsMediaType = MediaType.parseMediaType("application/javascript");
+        return RouterFunctions.route(
+                RequestPredicates.GET("/swagger-ui.html")
+                        .or(RequestPredicates.GET("/swagger-ui"))
+                        .or(RequestPredicates.GET("/swagger-ui/index.html")),
+                req -> ServerResponse.temporaryRedirect(URI.create("/webjars/swagger-ui/index.html")).build()
+        ).andRoute(
+                RequestPredicates.GET("/webjars/swagger-ui/swagger-initializer.js")
+                        .or(RequestPredicates.GET("/swagger-ui/swagger-initializer.js")),
+                req -> ServerResponse.ok()
+                        .contentType(jsMediaType)
+                        .bodyValue(SWAGGER_INITIALIZER_JS)
+        );
+    }
+}
