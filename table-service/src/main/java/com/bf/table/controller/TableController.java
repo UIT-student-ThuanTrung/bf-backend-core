@@ -1,0 +1,73 @@
+package com.bf.table.controller;
+
+import com.bf.common.dto.ApiResponse;
+import com.bf.table.dto.request.CreateTableRequest;
+import com.bf.table.dto.request.TableStatusUpdateRequest;
+import com.bf.table.dto.response.DiningTableResponse;
+import com.bf.table.dto.response.TableOverviewResponse;
+import com.bf.table.service.TableService;
+import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+
+import java.util.UUID;
+
+@RestController
+@RequestMapping("/api/v1/tables")
+@RequiredArgsConstructor
+@Slf4j
+@Tag(name = "Dining Table Management", description = "Các API quản lý sơ đồ bàn ăn và trạng thái phục vụ (US-07)")
+public class TableController {
+
+    private final TableService tableService;
+
+    @Operation(summary = "Lấy toàn bộ sơ đồ bàn (Overview Snapshot)", description = "Cung cấp bức tranh toàn cảnh các khu vực, danh sách bàn, trạng thái, tổng tiền tạm tính và thời gian khách ngồi.")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'CASHIER', 'WAITER')")
+    @GetMapping(value = "/overview", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<TableOverviewResponse>> getOverview(
+            @Parameter(description = "Mã chi nhánh (Tùy chọn nếu có trong header X-Branch-Id)")
+            @RequestParam(value = "branchId", required = false) UUID branchId) {
+        TableOverviewResponse response = tableService.getOverview(branchId);
+        return ResponseEntity.ok(ApiResponse.success(response, "Lấy sơ đồ bàn thành công"));
+    }
+
+    @Operation(summary = "Xem chi tiết một bàn ăn", description = "Lấy thông tin chi tiết của một bàn ăn theo ID.")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'CASHIER', 'WAITER')")
+    @GetMapping(value = "/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<DiningTableResponse>> getTableById(
+            @PathVariable("id") UUID id,
+            @RequestParam(value = "branchId", required = false) UUID branchId) {
+        DiningTableResponse response = tableService.getTableById(id, branchId);
+        return ResponseEntity.ok(ApiResponse.success(response, "Lấy thông tin bàn thành công"));
+    }
+
+    @Operation(summary = "Tạo mới bàn ăn", description = "Chủ quán hoặc Quản lý thêm bàn mới vào một khu vực.")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
+    @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<DiningTableResponse>> createTable(
+            @Valid @RequestBody CreateTableRequest request,
+            @RequestParam(value = "branchId", required = false) UUID branchId) {
+        DiningTableResponse response = tableService.createTable(request, branchId);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(ApiResponse.created(response, "Tạo bàn ăn thành công"));
+    }
+
+    @Operation(summary = "Cập nhật trạng thái bàn thủ công", description = "Dành cho Thu ngân / Phục vụ / Quản lý chuyển trạng thái bàn (VD: Dọn bàn xong chuyển về AVAILABLE).")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'CASHIER', 'WAITER')")
+    @PatchMapping(value = "/{id}/status", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<DiningTableResponse>> updateTableStatus(
+            @PathVariable("id") UUID id,
+            @Valid @RequestBody TableStatusUpdateRequest request,
+            @RequestParam(value = "branchId", required = false) UUID branchId) {
+        DiningTableResponse response = tableService.updateTableStatus(id, request, branchId);
+        return ResponseEntity.ok(ApiResponse.success(response, "Cập nhật trạng thái bàn thành công"));
+    }
+}
