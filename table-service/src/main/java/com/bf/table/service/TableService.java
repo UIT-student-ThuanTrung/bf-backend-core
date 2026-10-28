@@ -13,4 +13,6 @@ public interface TableService {
     DiningTableResponse createTable(CreateTableRequest request, UUID branchId);
     DiningTableResponse updateTableStatus(UUID tableId, TableStatusUpdateRequest request, UUID branchId);
     DiningTableResponse syncTableFromOrder(UUID tableId, com.bf.table.dto.request.InternalTableSyncRequest request, UUID branchId);
+    com.bf.table.dto.response.TableLockResponse lockTable(UUID tableId, com.bf.table.dto.request.TableLockRequest request, UUID branchId);
+    void unlockTable(UUID tableId, String lockedBy, UUID branchId);
 }

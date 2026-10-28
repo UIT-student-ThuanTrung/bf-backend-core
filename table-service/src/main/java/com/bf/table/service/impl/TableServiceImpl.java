@@ -16,6 +16,7 @@ import com.bf.table.mapper.TableMapper;
 import com.bf.table.repository.AreaRepository;
 import com.bf.table.repository.DiningTableRepository;
 import com.bf.table.service.AreaService;
+import com.bf.table.service.TableLockService;
 import com.bf.table.service.TableRealtimePublisher;
 import com.bf.table.service.TableService;
 import lombok.RequiredArgsConstructor;
@@ -38,6 +39,7 @@ public class TableServiceImpl implements TableService {
     private final AreaService areaService;
     private final TableMapper tableMapper;
     private final TableRealtimePublisher tableRealtimePublisher;
+    private final TableLockService tableLockService;
 
     @Override
     @Transactional(readOnly = true)
@@ -70,7 +72,7 @@ public class TableServiceImpl implements TableService {
         UUID effectiveBranchId = resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn với ID: " + tableId));
-        return tableMapper.toTableResponse(table);
+        return toEnhancedTableResponse(table);
     }
 
     @Override
@@ -176,6 +178,52 @@ public class TableServiceImpl implements TableService {
         tableRealtimePublisher.broadcastTableChange(updatedTable.getTenantId(), updatedTable.getBranchId(), response);
 
         return response;
+    }
+
+    @Override
+    public com.bf.table.dto.response.TableLockResponse lockTable(UUID tableId, com.bf.table.dto.request.TableLockRequest request, UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + tableId));
+
+        return tableLockService.acquireLock(tableId, request.lockedBy(), table.getTenantId(), effectiveBranchId);
+    }
+
+    @Override
+    public void unlockTable(UUID tableId, String lockedBy, UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + tableId));
+
+        tableLockService.releaseLock(tableId, lockedBy, table.getTenantId(), effectiveBranchId);
+    }
+
+    private DiningTableResponse toEnhancedTableResponse(DiningTable table) {
+        DiningTableResponse base = tableMapper.toTableResponse(table);
+        java.util.Optional<String> lockHolder = tableLockService.getLockHolder(table.getId(), table.getTenantId());
+        if (lockHolder.isPresent()) {
+            return new DiningTableResponse(
+                    base.id(),
+                    base.branchId(),
+                    base.areaId(),
+                    base.areaName(),
+                    base.tableCode(),
+                    base.tableName(),
+                    base.capacity(),
+                    base.posX(),
+                    base.posY(),
+                    base.status(),
+                    base.currentOrderId(),
+                    base.currentOrderCode(),
+                    base.currentAmount(),
+                    base.occupiedAt(),
+                    base.occupiedMinutes(),
+                    true,
+                    lockHolder.get(),
+                    base.version()
+            );
+        }
+        return base;
     }
 
     private UUID resolveBranchId(UUID branchId) {

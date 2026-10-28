@@ -2,8 +2,10 @@ package com.bf.table.controller;
 
 import com.bf.common.dto.ApiResponse;
 import com.bf.table.dto.request.CreateTableRequest;
+import com.bf.table.dto.request.TableLockRequest;
 import com.bf.table.dto.request.TableStatusUpdateRequest;
 import com.bf.table.dto.response.DiningTableResponse;
+import com.bf.table.dto.response.TableLockResponse;
 import com.bf.table.dto.response.TableOverviewResponse;
 import com.bf.table.service.TableService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -69,5 +71,31 @@ public class TableController {
             @RequestParam(value = "branchId", required = false) UUID branchId) {
         DiningTableResponse response = tableService.updateTableStatus(id, request, branchId);
         return ResponseEntity.ok(ApiResponse.success(response, "Cập nhật trạng thái bàn thành công"));
+    }
+
+    @Operation(summary = "Giữ bàn tạm thời (Soft-Lock)", description = "Ngăn chặn 2 thu ngân cùng thao tác mở 1 bàn ăn. Có TTL 60s và heartbeat gia hạn.")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'CASHIER', 'WAITER')")
+    @PostMapping(value = "/{id}/lock", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<TableLockResponse>> lockTable(
+            @PathVariable("id") UUID id,
+            @Valid @RequestBody TableLockRequest request,
+            @RequestParam(value = "branchId", required = false) UUID branchId) {
+        TableLockResponse response = tableService.lockTable(id, request, branchId);
+        if (!response.locked()) {
+            return ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(ApiResponse.error(HttpStatus.CONFLICT.value(), response.message()));
+        }
+        return ResponseEntity.ok(ApiResponse.success(response, response.message()));
+    }
+
+    @Operation(summary = "Giải phóng giữ bàn (Unlock)", description = "Giải phóng bàn khi thu ngân thoát popup hoặc hủy thao tác chọn món.")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'CASHIER', 'WAITER')")
+    @DeleteMapping(value = "/{id}/lock", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<Void>> unlockTable(
+            @PathVariable("id") UUID id,
+            @RequestParam(value = "lockedBy", required = false) String lockedBy,
+            @RequestParam(value = "branchId", required = false) UUID branchId) {
+        tableService.unlockTable(id, lockedBy, branchId);
+        return ResponseEntity.ok(ApiResponse.success(null, "Giải phóng giữ bàn thành công"));
     }
 }

@@ -13,6 +13,7 @@ import com.bf.table.mapper.TableMapper;
 import com.bf.table.repository.AreaRepository;
 import com.bf.table.repository.DiningTableRepository;
 import com.bf.table.service.AreaService;
+import com.bf.table.service.TableLockService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -29,6 +30,7 @@ public class AreaServiceImpl implements AreaService {
     private final AreaRepository areaRepository;
     private final DiningTableRepository diningTableRepository;
     private final TableMapper tableMapper;
+    private final TableLockService tableLockService;
 
     @Override
     @Transactional(readOnly = true)
@@ -38,7 +40,33 @@ public class AreaServiceImpl implements AreaService {
 
         return areas.stream().map(area -> {
             List<DiningTable> tables = diningTableRepository.findByBranchIdAndAreaIdAndIsActiveTrue(effectiveBranchId, area.getId());
-            List<DiningTableResponse> tableResponses = tableMapper.toTableResponseList(tables);
+            List<DiningTableResponse> tableResponses = tables.stream().map(table -> {
+                DiningTableResponse base = tableMapper.toTableResponse(table);
+                java.util.Optional<String> lockHolder = tableLockService.getLockHolder(table.getId(), table.getTenantId());
+                if (lockHolder.isPresent()) {
+                    return new DiningTableResponse(
+                            base.id(),
+                            base.branchId(),
+                            base.areaId(),
+                            base.areaName(),
+                            base.tableCode(),
+                            base.tableName(),
+                            base.capacity(),
+                            base.posX(),
+                            base.posY(),
+                            base.status(),
+                            base.currentOrderId(),
+                            base.currentOrderCode(),
+                            base.currentAmount(),
+                            base.occupiedAt(),
+                            base.occupiedMinutes(),
+                            true,
+                            lockHolder.get(),
+                            base.version()
+                    );
+                }
+                return base;
+            }).toList();
 
             long totalCount = tables.size();
             long availableCount = tables.stream()
