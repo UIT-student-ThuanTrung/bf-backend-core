@@ -16,6 +16,7 @@ import com.bf.table.mapper.TableMapper;
 import com.bf.table.repository.AreaRepository;
 import com.bf.table.repository.DiningTableRepository;
 import com.bf.table.service.AreaService;
+import com.bf.table.service.TableRealtimePublisher;
 import com.bf.table.service.TableService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -36,6 +37,7 @@ public class TableServiceImpl implements TableService {
     private final AreaRepository areaRepository;
     private final AreaService areaService;
     private final TableMapper tableMapper;
+    private final TableRealtimePublisher tableRealtimePublisher;
 
     @Override
     @Transactional(readOnly = true)
@@ -125,7 +127,10 @@ public class TableServiceImpl implements TableService {
         DiningTable updatedTable = diningTableRepository.save(table);
         log.info("Updated table '{}' status to {} (branch: {})", updatedTable.getTableCode(), newStatus, effectiveBranchId);
 
-        return tableMapper.toTableResponse(updatedTable);
+        DiningTableResponse response = tableMapper.toTableResponse(updatedTable);
+        tableRealtimePublisher.broadcastTableChange(updatedTable.getTenantId(), updatedTable.getBranchId(), response);
+
+        return response;
     }
 
     private UUID resolveBranchId(UUID branchId) {
