@@ -71,6 +71,26 @@ spring:
               predicates:
                 - Path=/api/v1/recipes/**
 
+            # Route 9: Chuyển tiếp OpenAPI Docs của Table Service
+            - id: table-service-docs
+              uri: ${TABLE_SERVICE_URL:http://localhost:8085}
+              predicates:
+                - Path=/v3/api-docs/table-service
+              filters:
+                - RewritePath=/v3/api-docs/table-service, /v3/api-docs
+
+            # Route 10: Chuyển tiếp các request nghiệp vụ Table Service
+            - id: table-service-api
+              uri: ${TABLE_SERVICE_URL:http://localhost:8085}
+              predicates:
+                - Path=/api/v1/tables/**, /api/v1/areas/**
+
+            # Route 11: Chuyển tiếp kết nối WebSocket / SockJS của Table Service
+            - id: table-service-ws
+              uri: ${TABLE_SERVICE_WS_URL:ws://localhost:8085}
+              predicates:
+                - Path=/ws/pos/**
+
           globalcors:
             cors-configurations:
               '[/**]':
@@ -112,4 +132,5 @@ springdoc:
         url: /v3/api-docs/auth-service
       - name: Recipe Service
         url: /v3/api-docs/recipe-service
-
+      - name: Table Service
+        url: /v3/api-docs/table-service
