@@ -7,7 +7,7 @@ import org.slf4j.LoggerFactory;
 import java.util.UUID;
 
 /**
- * JPA EntityListener tự động gán tenantId từ TenantContextHolder vào BaseTenantEntity khi persist.
+ * JPA EntityListener tự động gán tenantId và branchId từ TenantContextHolder vào BaseTenantEntity / BaseBranchEntity khi persist.
  */
 public class TenantEntityListener {
 
@@ -20,6 +20,14 @@ public class TenantEntityListener {
             if (tenantId != null) {
                 entity.setTenantId(tenantId);
                 log.debug("Auto-populated tenantId '{}' on entity {}", tenantId, entity.getClass().getSimpleName());
+            }
+        }
+
+        if (entity instanceof BaseBranchEntity branchEntity && branchEntity.getBranchId() == null) {
+            UUID branchId = TenantContextHolder.getBranchId();
+            if (branchId != null) {
+                branchEntity.setBranchId(branchId);
+                log.debug("Auto-populated branchId '{}' on entity {}", branchId, entity.getClass().getSimpleName());
             }
         }
     }
