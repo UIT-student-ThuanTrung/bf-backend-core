@@ -12,4 +12,5 @@ public interface TableService {
     DiningTableResponse getTableById(UUID tableId, UUID branchId);
     DiningTableResponse createTable(CreateTableRequest request, UUID branchId);
     DiningTableResponse updateTableStatus(UUID tableId, TableStatusUpdateRequest request, UUID branchId);
+    DiningTableResponse syncTableFromOrder(UUID tableId, com.bf.table.dto.request.InternalTableSyncRequest request, UUID branchId);
 }

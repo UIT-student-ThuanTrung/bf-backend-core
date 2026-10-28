@@ -133,6 +133,51 @@ public class TableServiceImpl implements TableService {
         return response;
     }
 
+    @Override
+    @Transactional
+    public DiningTableResponse syncTableFromOrder(UUID tableId, com.bf.table.dto.request.InternalTableSyncRequest request, UUID branchId) {
+        DiningTable table = (branchId != null)
+                ? diningTableRepository.findByIdAndBranchId(tableId, branchId)
+                        .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + tableId))
+                : diningTableRepository.findById(tableId)
+                        .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + tableId));
+
+        TableStatus newStatus = request.status();
+        table.setStatus(newStatus);
+
+        if (newStatus == TableStatus.AVAILABLE) {
+            table.setCurrentOrderId(null);
+            table.setCurrentOrderCode(null);
+            table.setCurrentAmount(BigDecimal.ZERO);
+            table.setOccupiedAt(null);
+        } else {
+            if (request.orderId() != null) {
+                table.setCurrentOrderId(request.orderId());
+            }
+            if (request.orderCode() != null) {
+                table.setCurrentOrderCode(request.orderCode());
+            }
+            if (request.currentAmount() != null) {
+                table.setCurrentAmount(request.currentAmount());
+            }
+            if (request.occupiedAt() != null) {
+                table.setOccupiedAt(request.occupiedAt());
+            } else if (table.getOccupiedAt() == null && newStatus == TableStatus.OCCUPIED) {
+                table.setOccupiedAt(Instant.now());
+            }
+        }
+
+        DiningTable updatedTable = diningTableRepository.save(table);
+        log.info("[INTERNAL SYNC] Synced table '{}' ({}) to status {} with amount {} (orderId: {})",
+                updatedTable.getTableName(), updatedTable.getTableCode(), newStatus,
+                updatedTable.getCurrentAmount(), updatedTable.getCurrentOrderId());
+
+        DiningTableResponse response = tableMapper.toTableResponse(updatedTable);
+        tableRealtimePublisher.broadcastTableChange(updatedTable.getTenantId(), updatedTable.getBranchId(), response);
+
+        return response;
+    }
+
     private UUID resolveBranchId(UUID branchId) {
         if (branchId != null) {
             return branchId;
