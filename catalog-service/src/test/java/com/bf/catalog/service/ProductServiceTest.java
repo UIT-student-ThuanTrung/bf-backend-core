@@ -1,19 +1,20 @@
 package com.bf.catalog.service;
 
-import com.bf.catalog.dto.options.OptionsConfig;
-import com.bf.catalog.dto.options.SizeOption;
-import com.bf.catalog.dto.options.ToppingReference;
 import com.bf.catalog.dto.request.CreateProductRequest;
-import com.bf.catalog.dto.request.ProductStatusUpdateRequest;
 import com.bf.catalog.dto.request.UpdateProductRequest;
+import com.bf.catalog.dto.request.VariantRequest;
 import com.bf.catalog.dto.response.ProductResponse;
 import com.bf.catalog.entity.Category;
+import com.bf.catalog.entity.OptionItem;
 import com.bf.catalog.entity.Product;
+import com.bf.catalog.entity.ProductVariant;
 import com.bf.catalog.entity.enums.CategoryStatus;
 import com.bf.catalog.entity.enums.ProductStatus;
 import com.bf.catalog.mapper.ProductMapper;
 import com.bf.catalog.repository.CategoryRepository;
+import com.bf.catalog.repository.OptionItemRepository;
 import com.bf.catalog.repository.ProductRepository;
+import com.bf.catalog.repository.ProductVariantRepository;
 import com.bf.catalog.service.impl.ProductServiceImpl;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
@@ -40,8 +41,6 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -52,6 +51,12 @@ class ProductServiceTest {
 
     @Mock
     private CategoryRepository categoryRepository;
+
+    @Mock
+    private ProductVariantRepository productVariantRepository;
+
+    @Mock
+    private OptionItemRepository optionItemRepository;
 
     @Spy
     private ProductMapper productMapper = Mappers.getMapper(ProductMapper.class);
@@ -107,14 +112,6 @@ class ProductServiceTest {
                 .unit("Ly")
                 .isTopping(false)
                 .status(ProductStatus.ACTIVE)
-                .optionsConfig(new OptionsConfig(
-                        List.of(new SizeOption("L", "Size Lớn (L)", new BigDecimal("6000.0"), false)),
-                        null,
-                        null,
-                        List.of(new ToppingReference(toppingId, "TOP-TCDEN", "Trân châu đen", new BigDecimal("5000.0"))),
-                        null,
-                        true
-                ))
                 .createdAt(Instant.now())
                 .updatedAt(Instant.now())
                 .build();
@@ -126,32 +123,54 @@ class ProductServiceTest {
     }
 
     @Test
-    @DisplayName("Create product: success with options and valid topping")
-    void createProduct_success() {
-        OptionsConfig options = new OptionsConfig(
-                List.of(new SizeOption("L", "Size Lớn (L)", new BigDecimal("6000.0"), false)),
-                null,
-                null,
-                List.of(new ToppingReference(toppingId, "TOP-TCDEN", "Trân châu đen", new BigDecimal("5000.0"))),
-                null,
-                true
+    @DisplayName("Create product: success with custom variants")
+    void createProduct_withVariants_success() {
+        List<VariantRequest> variants = List.of(
+                new VariantRequest("M", "Size Vừa (M)", new BigDecimal("35000.0"), 0),
+                new VariantRequest("L", "Size Lớn (L)", new BigDecimal("41000.0"), 1)
         );
 
         CreateProductRequest request = new CreateProductRequest(
                 categoryId, "SP-TRASUATAC", "Trà sữa Tắc",
                 new BigDecimal("35000.0"), "Ly",
                 "https://cdn.example.com/images/tra-sua-tac.jpg",
-                options, false
+                variants, false
         );
 
         when(productRepository.existsByTenantIdAndProductCodeIgnoreCase(tenantId, "SP-TRASUATAC"))
                 .thenReturn(false);
         when(categoryRepository.findByIdAndTenantId(categoryId, tenantId))
                 .thenReturn(Optional.of(category));
-        when(productRepository.findByIdAndTenantId(toppingId, tenantId))
-                .thenReturn(Optional.of(toppingProduct));
         when(productRepository.save(any(Product.class)))
                 .thenReturn(product);
+
+        ProductVariant variantM = ProductVariant.builder()
+                .id(UUID.randomUUID())
+                .tenantId(tenantId)
+                .product(product)
+                .sizeCode("M")
+                .sizeName("Size Vừa (M)")
+                .basePrice(new BigDecimal("35000.0"))
+                .sortOrder(0)
+                .isActive(true)
+                .build();
+
+        ProductVariant variantL = ProductVariant.builder()
+                .id(UUID.randomUUID())
+                .tenantId(tenantId)
+                .product(product)
+                .sizeCode("L")
+                .sizeName("Size Lớn (L)")
+                .basePrice(new BigDecimal("41000.0"))
+                .sortOrder(1)
+                .isActive(true)
+                .build();
+
+        when(productVariantRepository.findByProductIdAndSizeCode(productId, "M")).thenReturn(Optional.empty());
+        when(productVariantRepository.findByProductIdAndSizeCode(productId, "L")).thenReturn(Optional.empty());
+        when(productVariantRepository.save(any(ProductVariant.class)))
+                .thenReturn(variantM)
+                .thenReturn(variantL);
 
         ProductResponse response = productService.createProduct(request);
 
@@ -160,7 +179,48 @@ class ProductServiceTest {
         assertThat(response.productName()).isEqualTo("Trà sữa Tắc");
         assertThat(response.categoryId()).isEqualTo(categoryId);
         assertThat(response.categoryName()).isEqualTo("Trà Sữa");
+        assertThat(response.variants()).hasSize(2);
         verify(productRepository).save(any(Product.class));
+        verify(productVariantRepository, times(2)).save(any(ProductVariant.class));
+    }
+
+    @Test
+    @DisplayName("Create product: success without variants creates DEFAULT variant")
+    void createProduct_withoutVariants_createsDefaultVariant() {
+        CreateProductRequest request = new CreateProductRequest(
+                categoryId, "SP-TRASUATAC", "Trà sữa Tắc",
+                new BigDecimal("35000.0"), "Ly",
+                "https://cdn.example.com/images/tra-sua-tac.jpg",
+                null, false
+        );
+
+        when(productRepository.existsByTenantIdAndProductCodeIgnoreCase(tenantId, "SP-TRASUATAC"))
+                .thenReturn(false);
+        when(categoryRepository.findByIdAndTenantId(categoryId, tenantId))
+                .thenReturn(Optional.of(category));
+        when(productRepository.save(any(Product.class)))
+                .thenReturn(product);
+
+        ProductVariant defaultVariant = ProductVariant.builder()
+                .id(UUID.randomUUID())
+                .tenantId(tenantId)
+                .product(product)
+                .sizeCode("DEFAULT")
+                .sizeName("Tiêu chuẩn")
+                .basePrice(new BigDecimal("35000.0"))
+                .sortOrder(0)
+                .isActive(true)
+                .build();
+
+        when(productVariantRepository.findByProductIdAndSizeCode(productId, "DEFAULT")).thenReturn(Optional.empty());
+        when(productVariantRepository.save(any(ProductVariant.class))).thenReturn(defaultVariant);
+
+        ProductResponse response = productService.createProduct(request);
+
+        assertThat(response).isNotNull();
+        assertThat(response.variants()).hasSize(1);
+        assertThat(response.variants().get(0).sizeCode()).isEqualTo("DEFAULT");
+        verify(productVariantRepository).save(any(ProductVariant.class));
     }
 
     @Test
@@ -200,76 +260,24 @@ class ProductServiceTest {
     }
 
     @Test
-    @DisplayName("Create product: throws BadRequestException when topping product does not exist")
-    void createProduct_toppingNotFound_throwsException() {
-        UUID nonExistentToppingId = UUID.randomUUID();
-        OptionsConfig options = new OptionsConfig(
-                null, null, null,
-                List.of(new ToppingReference(nonExistentToppingId, "TOP-MA", "Topping Ma", BigDecimal.ZERO)),
-                null, true
-        );
-
-        CreateProductRequest request = new CreateProductRequest(
-                categoryId, "SP-TRASUATAC", "Trà sữa Tắc",
-                new BigDecimal("35000.0"), "Ly", null, options, false
-        );
-
-        when(productRepository.existsByTenantIdAndProductCodeIgnoreCase(tenantId, "SP-TRASUATAC"))
-                .thenReturn(false);
-        when(categoryRepository.findByIdAndTenantId(categoryId, tenantId))
-                .thenReturn(Optional.of(category));
-        when(productRepository.findByIdAndTenantId(nonExistentToppingId, tenantId))
-                .thenReturn(Optional.empty());
-
-        assertThatThrownBy(() -> productService.createProduct(request))
-                .isInstanceOf(BadRequestException.class)
-                .hasMessageContaining("does not exist in this store");
-    }
-
-    @Test
-    @DisplayName("Create product: throws BadRequestException when topping product is not marked as isTopping=true")
-    void createProduct_toppingNotMarkedAsTopping_throwsException() {
-        Product notATopping = Product.builder()
-                .id(toppingId)
-                .tenantId(tenantId)
-                .productName("Phở Bò")
-                .isTopping(false) // Not a topping!
-                .build();
-
-        OptionsConfig options = new OptionsConfig(
-                null, null, null,
-                List.of(new ToppingReference(toppingId, "TOP-PHOBO", "Phở Bò", BigDecimal.ZERO)),
-                null, true
-        );
-
-        CreateProductRequest request = new CreateProductRequest(
-                categoryId, "SP-TRASUATAC", "Trà sữa Tắc",
-                new BigDecimal("35000.0"), "Ly", null, options, false
-        );
-
-        when(productRepository.existsByTenantIdAndProductCodeIgnoreCase(tenantId, "SP-TRASUATAC"))
-                .thenReturn(false);
-        when(categoryRepository.findByIdAndTenantId(categoryId, tenantId))
-                .thenReturn(Optional.of(category));
-        when(productRepository.findByIdAndTenantId(toppingId, tenantId))
-                .thenReturn(Optional.of(notATopping));
-
-        assertThatThrownBy(() -> productService.createProduct(request))
-                .isInstanceOf(BadRequestException.class)
-                .hasMessageContaining("is not registered as a topping");
-    }
-
-    @Test
     @DisplayName("Get product by ID: success")
     void getProductById_success() {
         when(productRepository.findByIdAndTenantId(productId, tenantId))
                 .thenReturn(Optional.of(product));
+        when(productVariantRepository.findByProductIdOrderBySortOrderAsc(productId))
+                .thenReturn(List.of(ProductVariant.builder()
+                        .id(UUID.randomUUID())
+                        .sizeCode("DEFAULT")
+                        .sizeName("Tiêu chuẩn")
+                        .basePrice(new BigDecimal("35000.0"))
+                        .build()));
 
         ProductResponse response = productService.getProductById(productId);
 
         assertThat(response).isNotNull();
         assertThat(response.id()).isEqualTo(productId);
         assertThat(response.productName()).isEqualTo("Trà sữa Tắc");
+        assertThat(response.variants()).hasSize(1);
     }
 
     @Test
@@ -278,11 +286,19 @@ class ProductServiceTest {
     void getProducts_success() {
         when(productRepository.findAll(any(Specification.class)))
                 .thenReturn(List.of(product));
+        when(productVariantRepository.findByProductIdInOrderBySortOrderAsc(List.of(productId)))
+                .thenReturn(List.of(ProductVariant.builder()
+                        .product(product)
+                        .sizeCode("DEFAULT")
+                        .sizeName("Tiêu chuẩn")
+                        .basePrice(new BigDecimal("35000.0"))
+                        .build()));
 
         List<ProductResponse> responses = productService.getProducts(categoryId, false, ProductStatus.ACTIVE);
 
         assertThat(responses).hasSize(1);
         assertThat(responses.get(0).productCode()).isEqualTo("SP-TRASUATAC");
+        assertThat(responses.get(0).variants()).hasSize(1);
     }
 
     @Test
@@ -321,16 +337,16 @@ class ProductServiceTest {
     }
 
     @Test
-    @DisplayName("Delete product: throws BadRequestException when topping is linked to other products via GIN index")
+    @DisplayName("Delete product: throws BadRequestException when topping is linked to option groups")
     void deleteProduct_toppingLinked_throwsException() {
         when(productRepository.findByIdAndTenantId(toppingId, tenantId))
                 .thenReturn(Optional.of(toppingProduct));
-        when(productRepository.findProductsByOptionCriteria(eq(tenantId), anyString()))
-                .thenReturn(List.of(product)); // Linked to "Trà sữa Tắc"
+        when(optionItemRepository.findByTenantIdAndItemCode(tenantId, "TOP-TCDEN"))
+                .thenReturn(List.of(OptionItem.builder().itemCode("TOP-TCDEN").build()));
 
         assertThatThrownBy(() -> productService.deleteProduct(toppingId))
                 .isInstanceOf(BadRequestException.class)
-                .hasMessageContaining("Cannot delete topping product because it is currently linked to 1 product(s)");
+                .hasMessageContaining("Cannot delete topping product because it is currently linked to 1 option group(s)");
 
         verify(productRepository, never()).delete(any(Product.class));
     }

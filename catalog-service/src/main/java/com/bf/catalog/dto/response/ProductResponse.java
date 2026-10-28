@@ -1,11 +1,11 @@
 package com.bf.catalog.dto.response;
 
-import com.bf.catalog.dto.options.OptionsConfig;
 import com.bf.catalog.entity.enums.ProductStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 @Schema(description = "Thông tin chi tiết món ăn / sản phẩm trong thực đơn")
@@ -37,8 +37,8 @@ public record ProductResponse(
     @Schema(description = "Đường dẫn ảnh món", example = "https://cdn.example.com/images/tra-sua-tac.jpg")
     String imageUrl,
 
-    @Schema(description = "Cấu hình tùy chọn món (Size, Đường, Đá, Topping, Ghi chú)")
-    OptionsConfig optionsConfig,
+    @Schema(description = "Danh sách các biến thể kích cỡ")
+    List<ProductVariantResponse> variants,
 
     @Schema(description = "Đánh dấu nếu đây là Topping bán kèm", example = "false")
     boolean isTopping,

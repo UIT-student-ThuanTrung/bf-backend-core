@@ -11,21 +11,29 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import lombok.experimental.SuperBuilder;
 
 import java.time.Instant;
 import java.util.UUID;
 
 @Entity
-@Table(name = "users")
+@Table(
+        name = "users",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_users_tenant_username", columnNames = {"tenant_id", "username"})
+        }
+)
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
+@SuperBuilder
 public class User extends BaseTenantEntity {
 
     @Id
@@ -52,9 +60,11 @@ public class User extends BaseTenantEntity {
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", length = 30)
+    @Builder.Default
     private UserStatus status = UserStatus.ACTIVE;
 
     @Column(name = "two_factor_enabled", nullable = false)
+    @Builder.Default
     private boolean twoFactorEnabled = false;
 
     @Column(name = "two_factor_secret", length = 64)
@@ -63,28 +73,6 @@ public class User extends BaseTenantEntity {
     @Column(name = "created_at", updatable = false)
     private Instant createdAt;
 
-    public User(UUID id, UUID tenantId, String username, String email, String phone,
-                String passwordHash, String fullName, String roleCode, UserStatus status, Instant createdAt) {
-        this(id, tenantId, username, email, phone, passwordHash, fullName, roleCode, status, createdAt, false, null);
-    }
-
-    @Builder
-    public User(UUID id, UUID tenantId, String username, String email, String phone,
-                String passwordHash, String fullName, String roleCode, UserStatus status,
-                Instant createdAt, boolean twoFactorEnabled, String twoFactorSecret) {
-        this.id = id;
-        setTenantId(tenantId);
-        this.username = username;
-        this.email = email;
-        this.phone = phone;
-        this.passwordHash = passwordHash;
-        this.fullName = fullName;
-        this.roleCode = roleCode;
-        this.status = status != null ? status : UserStatus.ACTIVE;
-        this.createdAt = createdAt;
-        this.twoFactorEnabled = twoFactorEnabled;
-        this.twoFactorSecret = twoFactorSecret;
-    }
 
     @PrePersist
     protected void onCreate() {

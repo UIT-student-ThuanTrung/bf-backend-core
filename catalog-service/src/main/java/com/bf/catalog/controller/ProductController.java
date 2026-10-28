@@ -56,7 +56,7 @@ public class ProductController {
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
-    @Operation(summary = "Lấy chi tiết món ăn theo ID", description = "Trả về thông tin chi tiết của món ăn bao gồm đầy đủ cấu hình tùy chọn optionsConfig.")
+    @Operation(summary = "Lấy chi tiết món ăn theo ID", description = "Trả về thông tin chi tiết của món ăn bao gồm danh sách biến thể variants.")
     @GetMapping(value = "/{id:[0-9a-fA-F\\-]{36}}", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<ProductResponse>> getProductById(
             @Parameter(description = "ID món ăn (UUID)", required = true)
@@ -66,7 +66,7 @@ public class ProductController {
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
-    @Operation(summary = "Cập nhật thông tin món ăn", description = "Cập nhật tên, mã, giá, đơn vị tính, hình ảnh và cấu hình optionsConfig.")
+    @Operation(summary = "Cập nhật thông tin món ăn", description = "Cập nhật tên, mã, giá, đơn vị tính, hình ảnh và danh sách biến thể variants.")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     @PutMapping(value = "/{id:[0-9a-fA-F\\-]{36}}", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<ProductResponse>> updateProduct(

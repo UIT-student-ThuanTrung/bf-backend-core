@@ -3,8 +3,8 @@ package com.bf.gateway.filter;
 import com.bf.gateway.filter.dto.ErrorResponse;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
@@ -31,20 +31,19 @@ import java.util.List;
  * Global Filter xác thực Bearer JWT tập trung tại API Gateway.
  * Nhiệm vụ:
  * 1. Bỏ qua xác thực cho các route công khai (Whitelist: Auth login, refresh, docs, etc.)
- * 2. Giải mã và thẩm định chữ ký JWT qua JWKS (asymmetric RSA)
+ * 2. Giải mã và thẩm định chữ ký JWT qua JWKS (asymmetric RS256)
  * 3. Kiểm tra Redis Blacklist xem token đơn lẻ (jti), phiên người dùng (userId) hay gian hàng (tenantId) đã bị thu hồi chưa
- * 4. Header Sanitization & Enrichment: loại bỏ các header giả mạo từ client và inject các header tin cậy:
- *    - X-Internal-Secret: Khóa bí mật dùng chung giữa Gateway và Microservices
- *    - X-Tenant-Id: ID của gian hàng
- *    - X-User-Id: ID của người dùng
- *    - X-User-Role: Quyền hạn của người dùng (OWNER, CASHIER, SUPER_ADMIN, etc.)
+ * 4. Header Sanitization: Xóa bỏ các header giả mạo 'X-Internal-Secret', 'X-Tenant-Id', 'X-Branch-Id', 'X-User-Id', 'X-User-Role' do Client tự gửi lên
+ * 5. Header Enrichment: Bóc tách 'tenant_id', 'branch_id', 'user_id', 'role' từ JWT claims đã xác thực và đính kèm 'X-Internal-Secret' vào downstream request.
  */
 @Slf4j
 @Component
+@RequiredArgsConstructor
 public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
     public static final String HEADER_INTERNAL_SECRET = "X-Internal-Secret";
     public static final String HEADER_TENANT_ID = "X-Tenant-Id";
+    public static final String HEADER_BRANCH_ID = "X-Branch-Id";
     public static final String HEADER_USER_ID = "X-User-Id";
     public static final String HEADER_USER_ROLE = "X-User-Role";
     public static final String BLACKLIST_PREFIX = "blacklist:token:";
@@ -80,14 +79,6 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     @Value("${gateway.internal-secret:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}")
     private String internalSecretKey;
 
-    @Autowired
-    public JwtAuthGlobalFilter(
-            ReactiveJwtDecoder jwtDecoder,
-            @Autowired(required = false) ReactiveStringRedisTemplate redisTemplate) {
-        this.jwtDecoder = jwtDecoder;
-        this.redisTemplate = redisTemplate;
-    }
-
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest request = exchange.getRequest();
@@ -110,6 +101,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                     .headers(h -> {
                         h.remove(HEADER_INTERNAL_SECRET);
                         h.remove(HEADER_TENANT_ID);
+                        h.remove(HEADER_BRANCH_ID);
                         h.remove(HEADER_USER_ID);
                         h.remove(HEADER_USER_ROLE);
                     })
@@ -173,6 +165,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                             }
 
                             String tenantId = jwt.getClaimAsString("tenant_id");
+                            String branchId = jwt.getClaimAsString("branch_id");
                             String role = jwt.getClaimAsString("role");
                             Boolean isPlatformAdmin = jwt.getClaimAsBoolean("is_platform_admin");
 
@@ -215,10 +208,12 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                                         .headers(h -> {
                                             h.remove(HEADER_INTERNAL_SECRET);
                                             h.remove(HEADER_TENANT_ID);
+                                            h.remove(HEADER_BRANCH_ID);
                                             h.remove(HEADER_USER_ID);
                                             h.remove(HEADER_USER_ROLE);
                                         })
                                         .header(HEADER_INTERNAL_SECRET, internalSecretKey)
+                                        .header(HEADER_BRANCH_ID, branchId != null ? branchId : "")
                                         .header(HEADER_USER_ID, userId != null ? userId : "")
                                         .header(HEADER_USER_ROLE, role != null ? role : "");
 
@@ -228,8 +223,8 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
                                 ServerHttpRequest mutatedRequest = reqBuilder.build();
 
-                                log.debug("[AUTH GATEWAY] Successfully authenticated user: '{}', role: '{}', tenant: '{}' for path: {}",
-                                        userId, role, tenantId, path);
+                                log.debug("[AUTH GATEWAY] Successfully authenticated user: '{}', role: '{}', tenant: '{}', branch: '{}' for path: {}",
+                                        userId, role, tenantId, branchId, path);
 
                                 return chain.filter(exchange.mutate().request(mutatedRequest).build());
                             });

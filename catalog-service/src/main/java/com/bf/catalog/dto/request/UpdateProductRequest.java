@@ -1,6 +1,5 @@
 package com.bf.catalog.dto.request;
 
-import com.bf.catalog.dto.options.OptionsConfig;
 import com.bf.catalog.entity.enums.ProductStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
@@ -11,6 +10,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 
 @Schema(description = "Yêu cầu cập nhật món ăn")
@@ -41,9 +41,9 @@ public record UpdateProductRequest(
     @Size(max = 255, message = "Image URL must not exceed 255 characters")
     String imageUrl,
 
-    @Schema(description = "Cấu hình tùy chọn món dạng JSONB")
+    @Schema(description = "Danh sách các kích cỡ / biến thể cập nhật (tùy chọn)")
     @Valid
-    OptionsConfig optionsConfig,
+    List<VariantRequest> variants,
 
     @Schema(description = "Đánh dấu nếu đây là Topping bán kèm")
     Boolean isTopping,

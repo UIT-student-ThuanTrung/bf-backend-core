@@ -58,7 +58,7 @@ class JwtTokenServiceTest {
 
         when(rsaKeyProvider.getPrivateKey()).thenReturn(privateKey);
 
-        jwtTokenService = new JwtTokenServiceImpl(jwtProperties, rsaKeyProvider);
+        jwtTokenService = new JwtTokenServiceImpl(jwtProperties, rsaKeyProvider, null, null);
 
         sampleUserId = UUID.randomUUID();
         sampleTenantId = UUID.randomUUID();
