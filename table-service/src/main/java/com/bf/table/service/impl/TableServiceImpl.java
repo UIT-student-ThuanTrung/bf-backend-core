@@ -5,9 +5,12 @@ import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.table.dto.request.CreateTableRequest;
+import com.bf.table.dto.request.InternalTableSyncRequest;
+import com.bf.table.dto.request.TableLockRequest;
 import com.bf.table.dto.request.TableStatusUpdateRequest;
 import com.bf.table.dto.response.AreaResponse;
 import com.bf.table.dto.response.DiningTableResponse;
+import com.bf.table.dto.response.TableLockResponse;
 import com.bf.table.dto.response.TableOverviewResponse;
 import com.bf.table.entity.Area;
 import com.bf.table.entity.DiningTable;
@@ -137,7 +140,7 @@ public class TableServiceImpl implements TableService {
 
     @Override
     @Transactional
-    public DiningTableResponse syncTableFromOrder(UUID tableId, com.bf.table.dto.request.InternalTableSyncRequest request, UUID branchId) {
+    public DiningTableResponse syncTableFromOrder(UUID tableId, InternalTableSyncRequest request, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn " + tableId + " trong chi nhánh: " + effectiveBranchId));
@@ -179,7 +182,7 @@ public class TableServiceImpl implements TableService {
     }
 
     @Override
-    public com.bf.table.dto.response.TableLockResponse lockTable(UUID tableId, com.bf.table.dto.request.TableLockRequest request, UUID branchId) {
+    public TableLockResponse lockTable(UUID tableId, TableLockRequest request, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + tableId));
