@@ -1,6 +1,7 @@
 package com.bf.table.client.impl;
 
 import com.bf.common.dto.ApiResponse;
+import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.table.client.TableIntegrationClient;
 import com.bf.table.dto.request.InternalTableSyncRequest;
 import com.bf.table.dto.response.DiningTableResponse;
@@ -30,22 +31,36 @@ public class TableRestClient implements TableIntegrationClient {
     }
 
     @Override
-    public Optional<DiningTableResponse> syncTableStatus(UUID tableId, InternalTableSyncRequest request) {
+    public Optional<DiningTableResponse> syncTableStatus(UUID tableId, UUID branchId, InternalTableSyncRequest request) {
         if (tableId == null || request == null) {
             return Optional.empty();
         }
 
+        UUID effectiveBranchId = branchId != null ? branchId : TenantContextHolder.getBranchId();
+
         try {
-            ApiResponse<DiningTableResponse> response = restClient.put()
+            var requestSpec = restClient.put()
                     .uri("/internal/v1/tables/{id}/sync-status", tableId)
-                    .body(request)
+                    .body(request);
+
+            if (effectiveBranchId != null) {
+                requestSpec.header("X-Branch-Id", effectiveBranchId.toString());
+            }
+
+            ApiResponse<DiningTableResponse> response = requestSpec
                     .retrieve()
                     .body(new ParameterizedTypeReference<ApiResponse<DiningTableResponse>>() {});
 
             return Optional.ofNullable(response != null ? response.data() : null);
         } catch (Exception ex) {
-            log.error("[TABLE REST CLIENT] Failed to sync table status for {}: {}", tableId, ex.getMessage());
+            log.error("[TABLE REST CLIENT] Failed to sync table status for {} (branch: {}): {}",
+                    tableId, effectiveBranchId, ex.getMessage());
             return Optional.empty();
         }
+    }
+
+    @Override
+    public Optional<DiningTableResponse> syncTableStatus(UUID tableId, InternalTableSyncRequest request) {
+        return syncTableStatus(tableId, null, request);
     }
 }

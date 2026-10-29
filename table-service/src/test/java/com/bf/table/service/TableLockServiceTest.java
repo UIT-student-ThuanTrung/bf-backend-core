@@ -108,4 +108,13 @@ class TableLockServiceTest {
 
         assertThat(holder).isPresent().contains("Thu Ngan 1");
     }
+
+    @Test
+    @DisplayName("Từ chối acquire lock khi thiếu branchId")
+    void shouldRejectAcquireLock_WhenMissingBranchId() {
+        TableLockResponse response = tableLockService.acquireLock(tableId, "Thu Ngan 1", tenantId, null);
+
+        assertThat(response.locked()).isFalse();
+        assertThat(response.message()).contains("Thiếu tham số định danh");
+    }
 }

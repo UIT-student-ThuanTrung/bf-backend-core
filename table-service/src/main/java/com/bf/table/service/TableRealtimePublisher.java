@@ -38,14 +38,14 @@ public class TableRealtimePublisher {
 
     public void broadcastTableLocked(UUID tenantId, UUID branchId, UUID tableId, String lockedBy) {
         String destination = String.format("/topic/tenants/%s/branches/%s/tables", tenantId, branchId);
-        TableLockEvent event = TableLockEvent.of(tableId, lockedBy);
+        TableLockEvent event = TableLockEvent.of(branchId, tableId, lockedBy);
         messagingTemplate.convertAndSend(destination, event);
         log.info("[STOMP PUBLISH] Broadcasted table lock on {} by {} to {}", tableId, lockedBy, destination);
     }
 
     public void broadcastTableUnlocked(UUID tenantId, UUID branchId, UUID tableId) {
         String destination = String.format("/topic/tenants/%s/branches/%s/tables", tenantId, branchId);
-        TableUnlockEvent event = TableUnlockEvent.of(tableId);
+        TableUnlockEvent event = TableUnlockEvent.of(branchId, tableId);
         messagingTemplate.convertAndSend(destination, event);
         log.info("[STOMP PUBLISH] Broadcasted table unlock on {} to {}", tableId, destination);
     }

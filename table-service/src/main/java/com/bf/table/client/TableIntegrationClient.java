@@ -8,5 +8,7 @@ import java.util.UUID;
 
 public interface TableIntegrationClient {
 
+    Optional<DiningTableResponse> syncTableStatus(UUID tableId, UUID branchId, InternalTableSyncRequest request);
+
     Optional<DiningTableResponse> syncTableStatus(UUID tableId, InternalTableSyncRequest request);
 }

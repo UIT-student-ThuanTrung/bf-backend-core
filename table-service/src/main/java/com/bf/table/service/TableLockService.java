@@ -23,15 +23,12 @@ public class TableLockService {
     private long ttlSeconds;
 
     private String buildLockKey(UUID tenantId, UUID branchId, UUID tableId) {
-        if (branchId != null) {
-            return "table:lock:" + tenantId + ":" + branchId + ":" + tableId;
-        }
-        return "table:lock:" + tenantId + ":" + tableId;
+        return "table:lock:" + tenantId + ":" + branchId + ":" + tableId;
     }
 
     public TableLockResponse acquireLock(UUID tableId, String lockedBy, UUID tenantId, UUID branchId) {
-        if (tenantId == null || tableId == null || lockedBy == null) {
-            return new TableLockResponse(tableId, false, null, 0L, "Thiếu tham số định danh giữ bàn");
+        if (tenantId == null || branchId == null || tableId == null || lockedBy == null) {
+            return new TableLockResponse(tableId, false, null, 0L, "Thiếu tham số định danh giữ bàn (tenantId, branchId, tableId, lockedBy)");
         }
 
         String key = buildLockKey(tenantId, branchId, tableId);
@@ -40,7 +37,7 @@ public class TableLockService {
                     .setIfAbsent(key, lockedBy, Duration.ofSeconds(ttlSeconds));
 
             if (Boolean.TRUE.equals(acquired)) {
-                log.info("[TABLE LOCK] Acquired lock on table {} by '{}' (TTL: {}s)", tableId, lockedBy, ttlSeconds);
+                log.info("[TABLE LOCK] Acquired lock on table {} by '{}' in branch {} (TTL: {}s)", tableId, lockedBy, branchId, ttlSeconds);
                 tableRealtimePublisher.broadcastTableLocked(tenantId, branchId, tableId, lockedBy);
                 return new TableLockResponse(tableId, true, lockedBy, ttlSeconds, "Giữ bàn thành công");
             }
@@ -49,7 +46,7 @@ public class TableLockService {
             String currentHolder = stringRedisTemplate.opsForValue().get(key);
             if (lockedBy.equals(currentHolder)) {
                 stringRedisTemplate.expire(key, Duration.ofSeconds(ttlSeconds));
-                log.debug("[TABLE LOCK] Renewed lock on table {} by '{}'", tableId, lockedBy);
+                log.debug("[TABLE LOCK] Renewed lock on table {} by '{}' in branch {}", tableId, lockedBy, branchId);
                 return new TableLockResponse(tableId, true, lockedBy, ttlSeconds, "Gia hạn giữ bàn thành công");
             }
 
@@ -66,7 +63,7 @@ public class TableLockService {
     }
 
     public void releaseLock(UUID tableId, String lockedBy, UUID tenantId, UUID branchId) {
-        if (tenantId == null || tableId == null) {
+        if (tenantId == null || branchId == null || tableId == null) {
             return;
         }
 
@@ -80,7 +77,7 @@ public class TableLockService {
             // Chỉ người đang giữ khóa (hoặc giải phóng không điều kiện) mới được mở khóa
             if (lockedBy == null || lockedBy.isBlank() || lockedBy.equals(currentHolder)) {
                 stringRedisTemplate.delete(key);
-                log.info("[TABLE LOCK] Released lock on table {} (previous holder: '{}')", tableId, currentHolder);
+                log.info("[TABLE LOCK] Released lock on table {} in branch {} (previous holder: '{}')", tableId, branchId, currentHolder);
                 tableRealtimePublisher.broadcastTableUnlocked(tenantId, branchId, tableId);
             } else {
                 log.warn("[TABLE LOCK] Ignore release lock on table {}: Request by '{}' but held by '{}'",
@@ -92,7 +89,7 @@ public class TableLockService {
     }
 
     public Optional<String> getLockHolder(UUID tableId, UUID tenantId, UUID branchId) {
-        if (tenantId == null || tableId == null) {
+        if (tenantId == null || branchId == null || tableId == null) {
             return Optional.empty();
         }
 
@@ -103,9 +100,5 @@ public class TableLockService {
             log.debug("[TABLE LOCK] Redis read exception: {}", ex.getMessage());
             return Optional.empty();
         }
-    }
-
-    public Optional<String> getLockHolder(UUID tableId, UUID tenantId) {
-        return getLockHolder(tableId, tenantId, null);
     }
 }

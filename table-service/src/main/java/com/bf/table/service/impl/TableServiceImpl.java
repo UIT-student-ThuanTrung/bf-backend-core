@@ -138,11 +138,9 @@ public class TableServiceImpl implements TableService {
     @Override
     @Transactional
     public DiningTableResponse syncTableFromOrder(UUID tableId, com.bf.table.dto.request.InternalTableSyncRequest request, UUID branchId) {
-        DiningTable table = (branchId != null)
-                ? diningTableRepository.findByIdAndBranchId(tableId, branchId)
-                        .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + tableId))
-                : diningTableRepository.findById(tableId)
-                        .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + tableId));
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn " + tableId + " trong chi nhánh: " + effectiveBranchId));
 
         TableStatus newStatus = request.status();
         table.setStatus(newStatus);
