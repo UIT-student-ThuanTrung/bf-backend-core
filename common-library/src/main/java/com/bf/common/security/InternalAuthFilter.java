@@ -70,7 +70,8 @@ public class InternalAuthFilter extends OncePerRequestFilter {
         String internalSecret = request.getHeader(INTERNAL_SECRET_HEADER);
         boolean tenantSetByToken = false;
 
-        if (userId != null && !userId.isBlank()) {
+        if ((userId != null && !userId.isBlank()) || (role != null && !role.isBlank())) {
+            String effectiveUserId = (userId != null && !userId.isBlank()) ? userId.trim() : "system-internal-user";
             // Xác thực chữ ký bí mật của Gateway (Shared Secret Handshake)
             if (expectedSecretKey != null && !expectedSecretKey.isBlank() && !expectedSecretKey.equals(internalSecret)) {
                 log.warn("[SECURITY ALERT] Rejecting request with spoofed internal headers (missing or invalid {}) from IP: {}",
@@ -84,7 +85,7 @@ public class InternalAuthFilter extends OncePerRequestFilter {
                 objectMapper.writeValue(response.getOutputStream(), apiResponse);
                 return;
             }
-            setAuthenticationContext(userId.trim(), role);
+            setAuthenticationContext(effectiveUserId, role);
         } else {
             String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
             if (authHeader != null && authHeader.startsWith("Bearer ") && jwtDirectAuthenticator != null) {
