@@ -104,7 +104,7 @@ class TableLockServiceTest {
     void shouldGetLockHolderSuccessfully() {
         when(valueOperations.get(anyString())).thenReturn("Thu Ngan 1");
 
-        Optional<String> holder = tableLockService.getLockHolder(tableId, tenantId);
+        Optional<String> holder = tableLockService.getLockHolder(tableId, tenantId, branchId);
 
         assertThat(holder).isPresent().contains("Thu Ngan 1");
     }

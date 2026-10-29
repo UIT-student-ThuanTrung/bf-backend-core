@@ -22,7 +22,10 @@ public class TableLockService {
     @Value("${table.lock.ttl-seconds:60}")
     private long ttlSeconds;
 
-    private String buildLockKey(UUID tenantId, UUID tableId) {
+    private String buildLockKey(UUID tenantId, UUID branchId, UUID tableId) {
+        if (branchId != null) {
+            return "table:lock:" + tenantId + ":" + branchId + ":" + tableId;
+        }
         return "table:lock:" + tenantId + ":" + tableId;
     }
 
@@ -31,7 +34,7 @@ public class TableLockService {
             return new TableLockResponse(tableId, false, null, 0L, "Thiếu tham số định danh giữ bàn");
         }
 
-        String key = buildLockKey(tenantId, tableId);
+        String key = buildLockKey(tenantId, branchId, tableId);
         try {
             Boolean acquired = stringRedisTemplate.opsForValue()
                     .setIfAbsent(key, lockedBy, Duration.ofSeconds(ttlSeconds));
@@ -67,7 +70,7 @@ public class TableLockService {
             return;
         }
 
-        String key = buildLockKey(tenantId, tableId);
+        String key = buildLockKey(tenantId, branchId, tableId);
         try {
             String currentHolder = stringRedisTemplate.opsForValue().get(key);
             if (currentHolder == null) {
@@ -88,17 +91,21 @@ public class TableLockService {
         }
     }
 
-    public Optional<String> getLockHolder(UUID tableId, UUID tenantId) {
+    public Optional<String> getLockHolder(UUID tableId, UUID tenantId, UUID branchId) {
         if (tenantId == null || tableId == null) {
             return Optional.empty();
         }
 
         try {
-            String key = buildLockKey(tenantId, tableId);
+            String key = buildLockKey(tenantId, branchId, tableId);
             return Optional.ofNullable(stringRedisTemplate.opsForValue().get(key));
         } catch (Exception ex) {
             log.debug("[TABLE LOCK] Redis read exception: {}", ex.getMessage());
             return Optional.empty();
         }
+    }
+
+    public Optional<String> getLockHolder(UUID tableId, UUID tenantId) {
+        return getLockHolder(tableId, tenantId, null);
     }
 }

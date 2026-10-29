@@ -42,7 +42,7 @@ public class AreaServiceImpl implements AreaService {
             List<DiningTable> tables = diningTableRepository.findByBranchIdAndAreaIdAndIsActiveTrue(effectiveBranchId, area.getId());
             List<DiningTableResponse> tableResponses = tables.stream().map(table -> {
                 DiningTableResponse base = tableMapper.toTableResponse(table);
-                java.util.Optional<String> lockHolder = tableLockService.getLockHolder(table.getId(), table.getTenantId());
+                java.util.Optional<String> lockHolder = tableLockService.getLockHolder(table.getId(), table.getTenantId(), table.getBranchId());
                 if (lockHolder.isPresent()) {
                     return new DiningTableResponse(
                             base.id(),

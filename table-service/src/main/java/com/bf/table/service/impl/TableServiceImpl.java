@@ -200,7 +200,7 @@ public class TableServiceImpl implements TableService {
 
     private DiningTableResponse toEnhancedTableResponse(DiningTable table) {
         DiningTableResponse base = tableMapper.toTableResponse(table);
-        java.util.Optional<String> lockHolder = tableLockService.getLockHolder(table.getId(), table.getTenantId());
+        java.util.Optional<String> lockHolder = tableLockService.getLockHolder(table.getId(), table.getTenantId(), table.getBranchId());
         if (lockHolder.isPresent()) {
             return new DiningTableResponse(
                     base.id(),
