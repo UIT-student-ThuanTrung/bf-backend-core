@@ -1,6 +1,6 @@
 # Chi Tiết Mã Nguồn: `SecurityConfig.java` (Auth Service)
 
-> **Đường dẫn tệp:** [`auth-service/src/main/java/com/bf/auth/config/SecurityConfig.java`](file:///d:/bf-backend-core/auth-service/src/main/java/com/bf/auth/config/SecurityConfig.java)  
+> **Đường dẫn tệp:** [`auth-service/src/main/java/com/bf/auth/config/SecurityConfig.java`](../../auth-service/src/main/java/com/bf/auth/config/SecurityConfig.java)  
 > **Module:** `auth-service`  
 > **Thành phần:** Security Configuration Class (Spring Security WebMvc)  
 > **Vai trò:** Cấu hình toàn diện chính sách bảo mật cho dịch vụ nhận dạng và phân quyền. Kích hoạt Method Security (`@PreAuthorize`), băm mật khẩu/mã PIN bằng BCrypt, gắn `InternalAuthFilter` vào chuỗi filter và chuẩn hóa mã phản hồi lỗi `401 Unauthorized` / `403 Forbidden` về định dạng `ApiResponse`.

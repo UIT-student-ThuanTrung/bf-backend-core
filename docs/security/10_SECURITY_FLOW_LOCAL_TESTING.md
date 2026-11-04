@@ -1,6 +1,6 @@
 # Luồng Chạy Bảo Mật Khi Kiểm Thử & Lập Trình Cục Bộ (Local & Standalone Testing Flow)
 
-> **Đường dẫn tệp:** [`docs/security/10_SECURITY_FLOW_LOCAL_TESTING.md`](file:///d:/bf-backend-core/docs/security/10_SECURITY_FLOW_LOCAL_TESTING.md)  
+> **Đường dẫn tệp:** [`docs/security/10_SECURITY_FLOW_LOCAL_TESTING.md`](../../docs/security/10_SECURITY_FLOW_LOCAL_TESTING.md)  
 > **Ngữ cảnh:** Lập trình viên chạy độc lập một microservice (ví dụ: chỉ chạy `auth-service:8083` hoặc `catalog-service:8081`), test API bằng Postman/Swagger trực tiếp vào service hoặc chạy các bài kiểm thử tự động (Unit / Integration Tests) mà **không cần bật API Gateway**.
 
 ---
@@ -84,7 +84,7 @@ sequenceDiagram
 ## 🔍 3. Chi Tiết Kỹ Thuật Từng Điểm Chạm (Touchpoints)
 
 ### Điểm chạm 1: `TenantContextFilter` bỏ qua an toàn
-* Trong file [`TenantContextFilter.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/multitenancy/TenantContextFilter.java#L33-L35):
+* Trong file [`TenantContextFilter.java`](../../common-library/src/main/java/com/bf/common/multitenancy/TenantContextFilter.java#L33-L35):
   ```java
   String headerValue = request.getHeader("X-Tenant-Id");
   if (headerValue != null && !headerValue.isBlank()) { ... }
@@ -92,7 +92,7 @@ sequenceDiagram
 * Vì gọi trực tiếp nên `headerValue` bằng `null`. Filter này không báo lỗi mà để request đi tiếp sang filter phía sau.
 
 ### Điểm chạm 2: `InternalAuthFilter` xử lý an toàn với `X-Internal-Secret`
-* Logic rẽ nhánh trong [`InternalAuthFilter.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/security/InternalAuthFilter.java):
+* Logic rẽ nhánh trong [`InternalAuthFilter.java`](../../common-library/src/main/java/com/bf/common/security/InternalAuthFilter.java):
   ```java
   String internalSecret = request.getHeader(INTERNAL_SECRET_HEADER);
   String userId = request.getHeader(USER_ID_HEADER);
@@ -116,7 +116,7 @@ sequenceDiagram
   ```
 
 ### Điểm chạm 3: Decoupling bằng `JwtDirectAuthenticator`
-* Nhờ thiết kế interface [`JwtDirectAuthenticator.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/security/JwtDirectAuthenticator.java), các downstream microservices (`catalog-service`, `order-service`) không cần kéo thêm thư viện mã hóa nặng nề Nimbus JOSE JWT mà vẫn dùng được `InternalAuthFilter`. Chỉ riêng `auth-service` (nơi nắm giữ cặp khóa RSA) mới triển khai `RsaJwtDirectAuthenticator`.
+* Nhờ thiết kế interface [`JwtDirectAuthenticator.java`](../../common-library/src/main/java/com/bf/common/security/JwtDirectAuthenticator.java), các downstream microservices (`catalog-service`, `order-service`) không cần kéo thêm thư viện mã hóa nặng nề Nimbus JOSE JWT mà vẫn dùng được `InternalAuthFilter`. Chỉ riêng `auth-service` (nơi nắm giữ cặp khóa RSA) mới triển khai `RsaJwtDirectAuthenticator`.
 
 ---
 

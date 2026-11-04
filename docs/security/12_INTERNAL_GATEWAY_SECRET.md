@@ -1,6 +1,6 @@
 # Tại Sao Cần Internal Secret? Mô Hình Tin Cậy Giữa Gateway & Microservices (Internal Secret Trust Model)
 
-> **Đường dẫn tệp:** [`docs/security/12_INTERNAL_GATEWAY_SECRET.md`](file:///d:/bf-backend-core/docs/security/12_INTERNAL_GATEWAY_SECRET.md)  
+> **Đường dẫn tệp:** [`docs/security/12_INTERNAL_GATEWAY_SECRET.md`](../../docs/security/12_INTERNAL_GATEWAY_SECRET.md)  
 > **Ngữ cảnh:** Phân tích nguyên nhân cốt tử vì sao hệ thống bắt buộc phải có cơ chế **Xác thực nội bộ (Internal Trust)** giữa API Gateway và các Microservice downstream, giải pháp triển khai bằng **Header bí mật dùng chung (`X-Internal-Secret`)**, và cách triệt tiêu hoàn toàn rủi ro giả mạo danh tính (Header Spoofing / Gateway Bypass).
 
 ---
@@ -105,7 +105,7 @@ Giải pháp **Internal Shared Secret** thiết lập một quy tắc ngầm: **
 ### Tam giác bảo vệ 3 bước:
 1. **Bước 1 (Sanitization ở Gateway):** Khách hàng bên ngoài **không thể tự gửi `X-Internal-Secret`**. Nếu có gửi lên, Gateway sẽ tước bỏ (remove) ngay ở lớp filter đầu tiên.
 2. **Bước 2 (Enrichment ở Gateway):** Chỉ sau khi Gateway giải mã token JWT thành công, Gateway mới tự tay đóng dấu header bí mật `X-Internal-Secret: ${INTERNAL_SECRET}` vào gói tin chuyển tiếp.
-3. **Bước 3 (Verification ở Microservice):** Bộ lọc [`InternalAuthFilter`](file:///d:/bf-backend-core/common-library/) tại microservice kiểm tra:
+3. **Bước 3 (Verification ở Microservice):** Bộ lọc [`InternalAuthFilter`](../../common-library/) tại microservice kiểm tra:
    * Nếu có `X-Internal-Secret` và **khớp chính xác**: Cho phép nạp `X-User-Id` và `X-User-Role` vào `SecurityContext`.
    * Nếu không có `X-Internal-Secret` mà lại có `X-User-Role`: **Cảnh báo tấn công giả mạo $\rightarrow$ Từ chối ngay lập tức (HTTP 401/403)!**
 
@@ -123,7 +123,7 @@ security:
     secret-key: "${INTERNAL_GATEWAY_SECRET:bf-core-super-secret-internal-key-2026}"
 ```
 
-### 2. Xử lý tại API Gateway ([`JwtAuthGlobalFilter.java`](file:///d:/bf-backend-core/api-gateway/src/main/java/com/bf/gateway/filter/JwtAuthGlobalFilter.java))
+### 2. Xử lý tại API Gateway ([`JwtAuthGlobalFilter.java`](../../api-gateway/src/main/java/com/bf/gateway/filter/JwtAuthGlobalFilter.java))
 ```java
 // 1. Tước bỏ header do client tự chế
 ServerHttpRequest sanitizedRequest = request.mutate()
@@ -144,7 +144,7 @@ ServerHttpRequest forwardRequest = sanitizedRequest.mutate()
         .build();
 ```
 
-### 3. Xử lý tại Microservice ([`InternalAuthFilter.java`](file:///d:/bf-backend-core/common-library/))
+### 3. Xử lý tại Microservice ([`InternalAuthFilter.java`](../../common-library/))
 ```java
 String internalSecret = request.getHeader(HEADER_INTERNAL_SECRET);
 String userId = request.getHeader(HEADER_USER_ID);

@@ -1,6 +1,6 @@
 # Chi Tiết Mã Nguồn: `JwtTokenServiceImpl.java` (Auth Service)
 
-> **Đường dẫn tệp:** [`auth-service/src/main/java/com/bf/auth/service/impl/JwtTokenServiceImpl.java`](file:///d:/bf-backend-core/auth-service/src/main/java/com/bf/auth/service/impl/JwtTokenServiceImpl.java)  
+> **Đường dẫn tệp:** [`auth-service/src/main/java/com/bf/auth/service/impl/JwtTokenServiceImpl.java`](../../auth-service/src/main/java/com/bf/auth/service/impl/JwtTokenServiceImpl.java)  
 > **Module:** `auth-service`  
 > **Thành phần:** Service Implementation (Nimbus JOSE / JWT)  
 > **Vai trò:** Cấp phát và ký số mã thông báo truy cập JSON Web Token (JWT) theo thuật toán mã hóa bất đối xứng RS256. Đóng gói đầy đủ các claims nhận diện nhân viên (`sub`), vai trò (`role`) và mã định danh cửa hàng (`tenant_id`).

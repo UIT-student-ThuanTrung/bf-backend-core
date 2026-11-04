@@ -1,9 +1,9 @@
 # Chi Tiết Mã Nguồn: `TenantFilterAspect.java`, `TenantEntityListener.java` & `BaseTenantEntity.java`
 
 > **Đường dẫn tệp:**
-> * [`common-library/src/main/java/com/bf/common/multitenancy/TenantFilterAspect.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/multitenancy/TenantFilterAspect.java)
-> * [`common-library/src/main/java/com/bf/common/multitenancy/TenantEntityListener.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/multitenancy/TenantEntityListener.java)
-> * [`common-library/src/main/java/com/bf/common/multitenancy/BaseTenantEntity.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/multitenancy/BaseTenantEntity.java)  
+> * [`common-library/src/main/java/com/bf/common/multitenancy/TenantFilterAspect.java`](../../common-library/src/main/java/com/bf/common/multitenancy/TenantFilterAspect.java)
+> * [`common-library/src/main/java/com/bf/common/multitenancy/TenantEntityListener.java`](../../common-library/src/main/java/com/bf/common/multitenancy/TenantEntityListener.java)
+> * [`common-library/src/main/java/com/bf/common/multitenancy/BaseTenantEntity.java`](../../common-library/src/main/java/com/bf/common/multitenancy/BaseTenantEntity.java)  
 > **Module:** `common-library`  
 > **Thành phần:** AOP Aspect, JPA Entity Listener & Hibernate Filter Definition  
 > **Vai trò:** Tự động hóa 100% cơ chế cách ly dữ liệu đa khách thuê ở tầng Database. Tự động chèn điều kiện `WHERE tenant_id = ?` vào tất cả các câu lệnh SQL truy vấn và tự động điền `tenantId` khi lưu dữ liệu mới, loại bỏ hoàn toàn nguy cơ rò rỉ dữ liệu do lỗi con người.

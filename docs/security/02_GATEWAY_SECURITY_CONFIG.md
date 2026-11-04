@@ -1,6 +1,6 @@
 # Chi Tiết Mã Nguồn: `SecurityConfig.java` (API Gateway)
 
-> **Đường dẫn tệp:** [`api-gateway/src/main/java/com/bf/gateway/config/SecurityConfig.java`](file:///d:/bf-backend-core/api-gateway/src/main/java/com/bf/gateway/config/SecurityConfig.java)  
+> **Đường dẫn tệp:** [`api-gateway/src/main/java/com/bf/gateway/config/SecurityConfig.java`](../../api-gateway/src/main/java/com/bf/gateway/config/SecurityConfig.java)  
 > **Module:** `api-gateway`  
 > **Thành phần:** Configuration Class (Spring Security WebFlux)  
 > **Vai trò:** Cấu hình hạ tầng Spring Security Reactive cho Gateway. Tắt các cơ chế xác thực mặc định dạng form/cookie và đăng ký Bean `ReactiveJwtDecoder` kết nối tới endpoint JWKS của `auth-service` để xác thực JWT bất đối xứng RS256.
@@ -59,7 +59,7 @@ public class SecurityConfig {
 3. `.csrf(ServerHttpSecurity.CsrfSpec::disable)`:
    * **Vô hiệu hóa CSRF (Cross-Site Request Forgery)**.
    * *Lý do:* Hệ thống backend này là **Stateless RESTful API**, xác thực bằng Bearer JWT gửi trong HTTP Header `Authorization`. Client không sử dụng Cookie để lưu session, do đó hoàn toàn miễn nhiễm với tấn công CSRF. Tắt CSRF giúp tối ưu hiệu năng và tránh lỗi chặn request `POST`/`PUT`/`DELETE`.
-4. `.formLogin(ServerHttpSecurity.FormLoginSpec::disable)`: Tắt trang đăng nhập HTML mặc định của Spring Security (vì hệ thống dùng giao diện Next.js riêng biệt).
+4. `.formLogin(ServerHttpSecurity.FormLoginSpec::disable)`: Tắt trang đăng nhập HTML mặc định của Spring Security (vì hệ thống dùng giao diện Web riêng biệt (Vite SPA)).
 5. `.httpBasic(ServerHttpSecurity.HttpBasicSpec::disable)`: Tắt phương thức xác thực cơ bản HTTP Basic (`Authorization: Basic base64(...)`) để ép buộc toàn bộ hệ thống phải dùng Token RS256.
 6. `.authorizeExchange(exchanges -> exchanges.anyExchange().permitAll())`:
    * **Cho phép mọi request đi qua lớp lọc mặc định của Spring Security**.

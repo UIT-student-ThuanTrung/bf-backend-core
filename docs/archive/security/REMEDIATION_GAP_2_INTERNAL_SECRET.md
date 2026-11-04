@@ -1,6 +1,6 @@
 # Báo Cáo Sửa Lỗi Lỗ Hổng 2: Triển Khai X-Internal-Secret Chống Giả Mạo Header Nội Bộ
 
-> **Đường dẫn tệp:** [`docs/security/REMEDIATION_GAP_2_INTERNAL_SECRET.md`](file:///d:/bf-backend-core/docs/security/REMEDIATION_GAP_2_INTERNAL_SECRET.md)  
+> **Đường dẫn tệp:** `docs/archive/security/REMEDIATION_GAP_2_INTERNAL_SECRET.md`  
 > **Mã Commit:** Commit 2 (Phần 2/4 Lộ trình khắc phục an ninh)  
 > **Phạm vi tác động:** `api-gateway`, `common-library`, `auth-service`, `catalog-service`
 
@@ -22,7 +22,7 @@
 
 ## 🛠️ 2. Các Thay Đổi Kỹ Thuật Đã Triển Khai
 
-### 1. Tại API Gateway ([`JwtAuthGlobalFilter.java`](file:///d:/bf-backend-core/api-gateway/src/main/java/com/bf/gateway/filter/JwtAuthGlobalFilter.java))
+### 1. Tại API Gateway ([`JwtAuthGlobalFilter.java`](../../../api-gateway/src/main/java/com/bf/gateway/filter/JwtAuthGlobalFilter.java))
 * **Header Sanitization (Tước bỏ Header):**
   * Xóa sạch header `X-Internal-Secret` nếu client bên ngoài cố tình gửi lên Gateway (áp dụng cho cả route công khai whitelist và route được bảo vệ).
 * **Header Enrichment (Đóng dấu Secret chính thống):**
@@ -37,13 +37,13 @@
 
 ---
 
-### 2. Tại Common Library ([`InternalAuthFilter.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/security/InternalAuthFilter.java))
+### 2. Tại Common Library ([`InternalAuthFilter.java`](../../../common-library/src/main/java/com/bf/common/security/InternalAuthFilter.java))
 * Đọc biến bí mật kỳ vọng từ môi trường: `security.internal.secret-key: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}`.
 * Khi nhận được request có mang `X-User-Id` (tín hiệu request từ Gateway):
   * **BẮT BUỘC** phải có header `X-Internal-Secret` khớp chính xác với `expectedSecretKey`.
   * Nếu thiếu hoặc sai chuỗi secret:
     * Ghi log cảnh báo an ninh: `[SECURITY ALERT] Rejecting request with spoofed internal headers...`
-    * Lập tức ngắt luồng filter và trả về `HTTP 401 Unauthorized` kèm JSON lỗi [`ApiResponse`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/dto/ApiResponse.java):
+    * Lập tức ngắt luồng filter và trả về `HTTP 401 Unauthorized` kèm JSON lỗi [`ApiResponse`](../../../common-library/src/main/java/com/bf/common/dto/ApiResponse.java):
       ```json
       {
         "success": false,
@@ -56,10 +56,10 @@
 ---
 
 ### 3. Tích hợp kiểm thử bảo mật tự động (Automated Integration Tests)
-* **[`StaffSecurityIntegrationTest.java`](file:///d:/bf-backend-core/auth-service/src/test/java/com/bf/auth/controller/StaffSecurityIntegrationTest.java):**
+* **[`StaffSecurityIntegrationTest.java`](../../../auth-service/src/test/java/com/bf/auth/controller/StaffSecurityIntegrationTest.java):**
   * `createStaff_SpoofedHeaders_WithoutSecret_Returns401()`: Kiểm tra nếu cố tình gửi `X-User-Role: OWNER` nhưng gửi sai `X-Internal-Secret` $\rightarrow$ Bị chặn ngay với `HTTP 401` ✅
   * `createStaff_OwnerRole_ViaInternalHeaders_Returns201()`: Gửi kèm `X-Internal-Secret` hợp lệ từ Gateway $\rightarrow$ Được phép tạo nhân viên thành công `HTTP 201` ✅
-* **[`CategorySecurityIntegrationTest.java`](file:///d:/bf-backend-core/catalog-service/src/test/java/com/bf/catalog/controller/CategorySecurityIntegrationTest.java):**
+* **[`CategorySecurityIntegrationTest.java`](../../../catalog-service/src/test/java/com/bf/catalog/controller/CategorySecurityIntegrationTest.java):**
   * `deleteCategory_SpoofedOwnerRole_WithoutSecret_Returns401()`: Thử nghiệm giả mạo quyền `OWNER` xóa danh mục không có Secret $\rightarrow$ Bị chặn ngay với `HTTP 401` ✅
   * `deleteCategory_OwnerRole_Returns200()`: Có Secret hợp lệ $\rightarrow$ Cho phép xóa danh mục `HTTP 200` ✅
 
