@@ -64,10 +64,10 @@ Mỗi tệp dưới đây phân tích chi tiết một thành phần bảo mật
 
 | Lỗ hổng | Báo cáo chi tiết | Trạng thái | Mô tả nội dung xử lý |
 | :---: | :--- | :---: | :--- |
-| **Lỗ hổng 1** | [`REMEDIATION_GAP_1_COMMON_SECURITY.md`](./REMEDIATION_GAP_1_COMMON_SECURITY.md) | ✅ Hoàn thành | Đưa `InternalAuthFilter` và `CommonSecurityConfig` vào `common-library`, kích hoạt RBAC cho `catalog-service`. |
-| **Lỗ hổng 2** | [`REMEDIATION_GAP_2_INTERNAL_SECRET.md`](./REMEDIATION_GAP_2_INTERNAL_SECRET.md) | ✅ Hoàn thành | Bắt buộc `X-Internal-Secret` giữa Gateway và Microservices, triệt tiêu 100% Header Spoofing / Gateway Bypass. |
-| **Lỗ hổng 6** | [`REMEDIATION_GAP_3_ROLE_EXPANSION.md`](./REMEDIATION_GAP_3_ROLE_EXPANSION.md) | ✅ Hoàn thành | Mở rộng hệ thống Role F&B POS với `ROLE_CASHIER`, `ROLE_WAITER`, `ROLE_KITCHEN`, `ROLE_MANAGER`. |
-| **Lỗ hổng 3** | [`REMEDIATION_GAP_4_TOKEN_REVOCATION.md`](./REMEDIATION_GAP_4_TOKEN_REVOCATION.md) | ✅ Hoàn thành | Triển khai API `/api/v1/auth/logout` và cơ chế thu hồi token tức thì qua Redis Blacklist (`jti`). |
+| **Lỗ hổng 1** | [`REMEDIATION_GAP_1_COMMON_SECURITY.md`](../archive/security/REMEDIATION_GAP_1_COMMON_SECURITY.md) | ✅ Hoàn thành | Đưa `InternalAuthFilter` và `CommonSecurityConfig` vào `common-library`, kích hoạt RBAC cho `catalog-service`. |
+| **Lỗ hổng 2** | [`REMEDIATION_GAP_2_INTERNAL_SECRET.md`](../archive/security/REMEDIATION_GAP_2_INTERNAL_SECRET.md) | ✅ Hoàn thành | Bắt buộc `X-Internal-Secret` giữa Gateway và Microservices, triệt tiêu 100% Header Spoofing / Gateway Bypass. |
+| **Lỗ hổng 6** | [`REMEDIATION_GAP_3_ROLE_EXPANSION.md`](../archive/security/REMEDIATION_GAP_3_ROLE_EXPANSION.md) | ✅ Hoàn thành | Mở rộng hệ thống Role F&B POS với `ROLE_CASHIER`, `ROLE_WAITER`, `ROLE_KITCHEN`, `ROLE_MANAGER`. |
+| **Lỗ hổng 3** | [`REMEDIATION_GAP_4_TOKEN_REVOCATION.md`](../archive/security/REMEDIATION_GAP_4_TOKEN_REVOCATION.md) | ✅ Hoàn thành | Triển khai API `/api/v1/auth/logout` và cơ chế thu hồi token tức thì qua Redis Blacklist (`jti`). |
 
 ---
 

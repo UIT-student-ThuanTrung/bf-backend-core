@@ -1,22 +1,24 @@
 package com.bf.catalog.service.impl;
 
-import com.bf.catalog.dto.options.OptionsConfig;
-import com.bf.catalog.dto.options.ToppingReference;
 import com.bf.catalog.dto.request.CreateProductRequest;
 import com.bf.catalog.dto.request.UpdateProductRequest;
+import com.bf.catalog.dto.request.VariantRequest;
 import com.bf.catalog.dto.response.ProductResponse;
 import com.bf.catalog.entity.Category;
+import com.bf.catalog.entity.OptionItem;
 import com.bf.catalog.entity.Product;
+import com.bf.catalog.entity.ProductVariant;
 import com.bf.catalog.entity.enums.ProductStatus;
 import com.bf.catalog.mapper.ProductMapper;
 import com.bf.catalog.repository.CategoryRepository;
+import com.bf.catalog.repository.OptionItemRepository;
 import com.bf.catalog.repository.ProductRepository;
+import com.bf.catalog.repository.ProductVariantRepository;
 import com.bf.catalog.service.ProductService;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
-import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.jpa.domain.Specification;
@@ -24,8 +26,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -36,6 +41,8 @@ public class ProductServiceImpl implements ProductService {
     private final ProductRepository productRepository;
     private final CategoryRepository categoryRepository;
     private final ProductMapper productMapper;
+    private final ProductVariantRepository productVariantRepository;
+    private final OptionItemRepository optionItemRepository;
 
     @Override
     @Transactional
@@ -52,8 +59,6 @@ public class ProductServiceImpl implements ProductService {
         Category category = categoryRepository.findByIdAndTenantId(request.categoryId(), tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Category not found with ID: " + request.categoryId()));
 
-        validateOptionsConfig(tenantId, request.optionsConfig());
-
         boolean isTopping = Boolean.TRUE.equals(request.isTopping());
 
         Product product = Product.builder()
@@ -64,16 +69,17 @@ public class ProductServiceImpl implements ProductService {
                 .price(request.price())
                 .unit(request.unit().trim())
                 .imageUrl(request.imageUrl() != null ? request.imageUrl().trim() : null)
-                .optionsConfig(request.optionsConfig())
                 .isTopping(isTopping)
                 .status(ProductStatus.ACTIVE)
                 .build();
 
         Product savedProduct = productRepository.save(product);
-        log.info("Successfully created product '{}' ({}) for tenant '{}'",
-                savedProduct.getProductName(), savedProduct.getId(), tenantId);
+        List<ProductVariant> savedVariants = syncVariants(savedProduct, request.variants());
 
-        return productMapper.toResponse(savedProduct);
+        log.info("Successfully created product '{}' ({}) with {} variant(s) for tenant '{}'",
+                savedProduct.getProductName(), savedProduct.getId(), savedVariants.size(), tenantId);
+
+        return productMapper.toResponse(savedProduct, productMapper.toVariantResponseList(savedVariants));
     }
 
     @Override
@@ -82,14 +88,21 @@ public class ProductServiceImpl implements ProductService {
         Product product = productRepository.findByIdAndTenantId(productId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Product not found with ID: " + productId));
 
-        return productMapper.toResponse(product);
+        List<ProductVariant> variants = productVariantRepository != null
+                ? productVariantRepository.findByProductIdOrderBySortOrderAsc(productId)
+                : Collections.emptyList();
+
+        return productMapper.toResponse(product, productMapper.toVariantResponseList(variants));
     }
 
     @Override
     public List<ProductResponse> getProducts(UUID categoryId, Boolean isTopping, ProductStatus status) {
         UUID tenantId = TenantContextHolder.requireTenantId();
+        log.debug("Fetching products with filter: categoryId={}, isTopping={}, status={} for tenant '{}'",
+                categoryId, isTopping, status, tenantId);
+
         Specification<Product> spec = (root, query, cb) -> {
-            List<Predicate> predicates = new ArrayList<>();
+            List<jakarta.persistence.criteria.Predicate> predicates = new ArrayList<>();
             predicates.add(cb.equal(root.get("tenantId"), tenantId));
 
             if (categoryId != null) {
@@ -102,11 +115,26 @@ public class ProductServiceImpl implements ProductService {
                 predicates.add(cb.equal(root.get("status"), status));
             }
 
-            return cb.and(predicates.toArray(new Predicate[0]));
+            return cb.and(predicates.toArray(new jakarta.persistence.criteria.Predicate[0]));
         };
 
         List<Product> products = productRepository.findAll(spec);
-        return productMapper.toResponseList(products);
+        if (products.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<UUID> productIds = products.stream().map(Product::getId).toList();
+        Map<UUID, List<ProductVariant>> variantsByProductId = productVariantRepository != null
+                ? productVariantRepository.findByProductIdInOrderBySortOrderAsc(productIds).stream()
+                        .collect(Collectors.groupingBy(v -> v.getProduct().getId()))
+                : Collections.emptyMap();
+
+        return products.stream()
+                .map(p -> productMapper.toResponse(
+                        p,
+                        productMapper.toVariantResponseList(variantsByProductId.getOrDefault(p.getId(), Collections.emptyList()))
+                ))
+                .toList();
     }
 
     @Override
@@ -118,15 +146,13 @@ public class ProductServiceImpl implements ProductService {
         Product product = productRepository.findByIdAndTenantId(productId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Product not found with ID: " + productId));
 
-        if (request.productCode() != null && !request.productCode().isBlank()) {
-            String normalizedCode = request.productCode().trim();
-            if (productRepository.existsByTenantIdAndProductCodeIgnoreCaseAndIdNot(tenantId, normalizedCode, productId)) {
-                throw new DuplicateResourceException("Product code '" + normalizedCode + "' is already in use by another product");
-            }
-            product.setProductCode(normalizedCode.toUpperCase());
+        String normalizedCode = request.productCode().trim().toUpperCase();
+        if (productRepository.existsByTenantIdAndProductCodeIgnoreCaseAndIdNot(tenantId, normalizedCode, productId)) {
+            throw new DuplicateResourceException("Product code '" + normalizedCode + "' already exists in this store");
         }
+        product.setProductCode(normalizedCode);
 
-        if (request.categoryId() != null && !request.categoryId().equals(product.getCategory().getId())) {
+        if (!product.getCategory().getId().equals(request.categoryId())) {
             Category category = categoryRepository.findByIdAndTenantId(request.categoryId(), tenantId)
                     .orElseThrow(() -> new ResourceNotFoundException("Category not found with ID: " + request.categoryId()));
             product.setCategory(category);
@@ -137,9 +163,6 @@ public class ProductServiceImpl implements ProductService {
         product.setUnit(request.unit().trim());
         product.setImageUrl(request.imageUrl() != null ? request.imageUrl().trim() : null);
 
-        validateOptionsConfig(tenantId, request.optionsConfig());
-        product.setOptionsConfig(request.optionsConfig());
-
         if (request.isTopping() != null) {
             product.setIsTopping(request.isTopping());
         }
@@ -149,10 +172,20 @@ public class ProductServiceImpl implements ProductService {
         }
 
         Product updatedProduct = productRepository.save(product);
+
+        List<ProductVariant> updatedVariants;
+        if (request.variants() != null) {
+            updatedVariants = syncVariants(updatedProduct, request.variants());
+        } else if (productVariantRepository != null) {
+            updatedVariants = productVariantRepository.findByProductIdOrderBySortOrderAsc(productId);
+        } else {
+            updatedVariants = Collections.emptyList();
+        }
+
         log.info("Successfully updated product '{}' ({}) for tenant '{}'",
                 updatedProduct.getProductName(), productId, tenantId);
 
-        return productMapper.toResponse(updatedProduct);
+        return productMapper.toResponse(updatedProduct, productMapper.toVariantResponseList(updatedVariants));
     }
 
     @Override
@@ -167,7 +200,11 @@ public class ProductServiceImpl implements ProductService {
         product.setStatus(status);
         Product updatedProduct = productRepository.save(product);
 
-        return productMapper.toResponse(updatedProduct);
+        List<ProductVariant> variants = productVariantRepository != null
+                ? productVariantRepository.findByProductIdOrderBySortOrderAsc(productId)
+                : Collections.emptyList();
+
+        return productMapper.toResponse(updatedProduct, productMapper.toVariantResponseList(variants));
     }
 
     @Override
@@ -179,13 +216,11 @@ public class ProductServiceImpl implements ProductService {
         Product product = productRepository.findByIdAndTenantId(productId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Product not found with ID: " + productId));
 
-        // If product is a topping, verify no products are referencing it in options_config via GIN index query
-        if (product.getIsTopping()) {
-            String criteria = "{\"toppings\": [{\"toppingProductId\": \"" + productId + "\"}]}";
-            List<Product> productsUsingTopping = productRepository.findProductsByOptionCriteria(tenantId, criteria);
-            if (!productsUsingTopping.isEmpty()) {
+        if (product.getIsTopping() && optionItemRepository != null) {
+            List<OptionItem> linkedItems = optionItemRepository.findByTenantIdAndItemCode(tenantId, product.getProductCode());
+            if (!linkedItems.isEmpty()) {
                 throw new BadRequestException("Cannot delete topping product because it is currently linked to "
-                        + productsUsingTopping.size() + " product(s). Remove it from their options first.");
+                        + linkedItems.size() + " option group(s). Remove it from option groups first.");
             }
         }
 
@@ -193,24 +228,40 @@ public class ProductServiceImpl implements ProductService {
         log.info("Successfully deleted product '{}' for tenant '{}'", productId, tenantId);
     }
 
-    private void validateOptionsConfig(UUID tenantId, OptionsConfig optionsConfig) {
-        if (optionsConfig == null || optionsConfig.toppings() == null || optionsConfig.toppings().isEmpty()) {
-            return;
+    private List<ProductVariant> syncVariants(Product product, List<VariantRequest> variantRequests) {
+        if (productVariantRepository == null) {
+            return Collections.emptyList();
         }
-
-        for (ToppingReference toppingRef : optionsConfig.toppings()) {
-            if (toppingRef.toppingProductId() == null) {
-                throw new BadRequestException("Topping product ID is required in optionsConfig.toppings");
+        List<ProductVariant> result = new ArrayList<>();
+        if (variantRequests != null && !variantRequests.isEmpty()) {
+            int order = 0;
+            for (VariantRequest req : variantRequests) {
+                String sizeCode = req.sizeCode().toUpperCase().trim();
+                ProductVariant variant = productVariantRepository.findByProductIdAndSizeCode(product.getId(), sizeCode)
+                        .orElseGet(() -> ProductVariant.builder()
+                                .tenantId(product.getTenantId())
+                                .product(product)
+                                .sizeCode(sizeCode)
+                                .build());
+                variant.setSizeName(req.sizeName().trim());
+                variant.setBasePrice(req.basePrice());
+                variant.setSortOrder(req.sortOrder() != null ? req.sortOrder() : order++);
+                variant.setActive(true);
+                result.add(productVariantRepository.save(variant));
             }
-
-            Product toppingProduct = productRepository.findByIdAndTenantId(toppingRef.toppingProductId(), tenantId)
-                    .orElseThrow(() -> new BadRequestException("Topping product with ID '"
-                            + toppingRef.toppingProductId() + "' does not exist in this store"));
-
-            if (!toppingProduct.getIsTopping()) {
-                throw new BadRequestException("Product '" + toppingProduct.getProductName()
-                        + "' is not registered as a topping and cannot be added to topping options");
-            }
+        } else {
+            ProductVariant defaultVariant = productVariantRepository.findByProductIdAndSizeCode(product.getId(), "DEFAULT")
+                    .orElseGet(() -> ProductVariant.builder()
+                            .tenantId(product.getTenantId())
+                            .product(product)
+                            .sizeCode("DEFAULT")
+                            .build());
+            defaultVariant.setSizeName("Tiêu chuẩn");
+            defaultVariant.setBasePrice(product.getPrice());
+            defaultVariant.setSortOrder(0);
+            defaultVariant.setActive(true);
+            result.add(productVariantRepository.save(defaultVariant));
         }
+        return result;
     }
 }

@@ -59,7 +59,7 @@ class TokenRevocationServiceTest {
         jwtProperties.setKeyId("test-key-id");
         jwtProperties.setExpirationSeconds(3600);
 
-        JwtTokenServiceImpl tokenService = new JwtTokenServiceImpl(jwtProperties, keyProvider);
+        JwtTokenServiceImpl tokenService = new JwtTokenServiceImpl(jwtProperties, keyProvider, null, null);
 
         UUID tenantId = UUID.randomUUID();
         User user = User.builder()
@@ -71,7 +71,7 @@ class TokenRevocationServiceTest {
                 .status(UserStatus.ACTIVE)
                 .build();
 
-        String token = tokenService.generateStaffToken(user, tenantId);
+        String token = tokenService.generateStaffToken(user, tenantId, null);
         SignedJWT parsedJwt = SignedJWT.parse(token);
         String jti = parsedJwt.getJWTClaimsSet().getJWTID();
 

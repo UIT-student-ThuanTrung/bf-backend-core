@@ -6,10 +6,11 @@ Mono-repo backend microservices cho Business Platform (`bf`), được xây dự
 
 ## 📌 Cấu trúc dự án (Modules)
 
-Hệ thống bao gồm 10 subprojects:
+Hệ thống bao gồm các modules microservices và thư viện lõi dùng chung:
+- `common-library`: Thư viện lõi dùng chung (Multi-tenancy context, BaseTenantEntity, BaseBranchEntity, Security Filters, Global Exceptions & ApiResponse)
 - `api-gateway`: API Gateway trung tâm định tuyến request
 - `auth-service`: Quản lý xác thực và phân quyền người dùng
-- `catalog-service`: Quản lý danh mục sản phẩm / dịch vụ
+- `catalog-service`: Quản lý thực đơn chuẩn hóa quan hệ (Category, Product, ProductVariant, OptionGroup, OptionItem)
 - `order-service`: Quản lý đơn hàng
 - `inventory-service`: Quản lý kho hàng và tồn kho
 - `kitchen-service`: Quản lý chế biến / bếp

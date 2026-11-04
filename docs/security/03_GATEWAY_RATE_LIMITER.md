@@ -1,8 +1,8 @@
 # Chi Tiết Mã Nguồn: `RedisTokenBucketRateLimiter.java` & `RateLimitingGlobalFilter.java`
 
 > **Đường dẫn tệp:**
-> * [`api-gateway/src/main/java/com/bf/gateway/ratelimit/RedisTokenBucketRateLimiter.java`](file:///d:/bf-backend-core/api-gateway/src/main/java/com/bf/gateway/ratelimit/RedisTokenBucketRateLimiter.java)
-> * [`api-gateway/src/main/java/com/bf/gateway/filter/RateLimitingGlobalFilter.java`](file:///d:/bf-backend-core/api-gateway/src/main/java/com/bf/gateway/filter/RateLimitingGlobalFilter.java)  
+> * [`api-gateway/src/main/java/com/bf/gateway/ratelimit/RedisTokenBucketRateLimiter.java`](../../api-gateway/src/main/java/com/bf/gateway/ratelimit/RedisTokenBucketRateLimiter.java)
+> * [`api-gateway/src/main/java/com/bf/gateway/filter/RateLimitingGlobalFilter.java`](../../api-gateway/src/main/java/com/bf/gateway/filter/RateLimitingGlobalFilter.java)  
 > **Module:** `api-gateway`  
 > **Thành phần:** Rate Limiter & Security Global Filter  
 > **Vai trò:** Bảo vệ hệ thống khỏi tấn công từ chối dịch vụ (DoS/DDoS), chống brute-force quét mã PIN/password bằng thuật toán **Token Bucket** chạy trên Redis, kèm cơ chế tự phục hồi (Self-Healing Fallback) sang bộ nhớ cục bộ (In-Memory) khi Redis gặp sự cố.

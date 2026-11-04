@@ -3,10 +3,8 @@ package com.bf.catalog.entity;
 import com.bf.catalog.entity.enums.CategoryStatus;
 import com.bf.common.multitenancy.BaseTenantEntity;
 import jakarta.persistence.*;
-import lombok.Builder;
-import lombok.Data;
-import lombok.EqualsAndHashCode;
-import lombok.NoArgsConstructor;
+import lombok.*;
+import lombok.experimental.SuperBuilder;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
 
@@ -14,10 +12,17 @@ import java.time.Instant;
 import java.util.UUID;
 
 @Entity
-@Table(name = "categories")
+@Table(
+        name = "categories",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_category_tenant_code", columnNames = {"tenant_id", "category_code"})
+        }
+)
 @Data
 @EqualsAndHashCode(callSuper = true)
 @NoArgsConstructor
+@AllArgsConstructor
+@SuperBuilder
 public class Category extends BaseTenantEntity {
 
     @Id
@@ -33,9 +38,11 @@ public class Category extends BaseTenantEntity {
     @Column(name = "description", length = 255)
     private String description;
 
+    @Builder.Default
     @Column(name = "display_order", nullable = false)
     private int displayOrder = 0;
 
+    @Builder.Default
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 30)
     private CategoryStatus status = CategoryStatus.ACTIVE;
@@ -47,17 +54,4 @@ public class Category extends BaseTenantEntity {
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
-
-    @Builder
-    public Category(UUID id, UUID tenantId, String categoryCode, String categoryName, String description, Integer displayOrder, CategoryStatus status, Instant createdAt, Instant updatedAt) {
-        this.setTenantId(tenantId);
-        this.id = id;
-        this.categoryCode = categoryCode;
-        this.categoryName = categoryName;
-        this.description = description;
-        this.displayOrder = displayOrder != null ? displayOrder : 0;
-        this.status = status != null ? status : CategoryStatus.ACTIVE;
-        this.createdAt = createdAt;
-        this.updatedAt = updatedAt;
-    }
 }

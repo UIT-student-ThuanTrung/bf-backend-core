@@ -1,6 +1,6 @@
 # Báo Cáo Sửa Lỗi Lỗ Hổng 6: Mở Rộng Hệ Thống Phân Quyền F&B POS Theo Role Chuẩn
 
-> **Đường dẫn tệp:** [`docs/security/REMEDIATION_GAP_3_ROLE_EXPANSION.md`](file:///d:/bf-backend-core/docs/security/REMEDIATION_GAP_3_ROLE_EXPANSION.md)  
+> **Đường dẫn tệp:** `docs/archive/security/REMEDIATION_GAP_3_ROLE_EXPANSION.md`  
 > **Mã Commit:** Commit 3 (Phần 3/4 Lộ trình khắc phục an ninh)  
 > **Phạm vi tác động:** `auth-service` (Enum `StaffRole`, Flyway migration `V5__seed_manager_and_waiter_roles.sql`)
 
@@ -18,7 +18,7 @@
 
 ## 🛠️ 2. Các Thay Đổi Kỹ Thuật Đã Triển Khai
 
-### 1. Cập nhật Enum nghiệp vụ ([`StaffRole.java`](file:///d:/bf-backend-core/auth-service/src/main/java/com/bf/auth/entity/enums/StaffRole.java))
+### 1. Cập nhật Enum nghiệp vụ ([`StaffRole.java`](../../../auth-service/src/main/java/com/bf/auth/entity/enums/StaffRole.java))
 Bổ sung đầy đủ 5 vị trí nhân viên vận hành nhà hàng/quán cafe:
 ```java
 public enum StaffRole {
@@ -30,7 +30,7 @@ public enum StaffRole {
 }
 ```
 
-### 2. Bổ sung Flyway Migration ([`V5__seed_manager_and_waiter_roles.sql`](file:///d:/bf-backend-core/auth-service/src/main/resources/db/migration/V5__seed_manager_and_waiter_roles.sql))
+### 2. Bổ sung Flyway Migration ([`V5__seed_manager_and_waiter_roles.sql`](../../../auth-service/src/main/resources/db/migration/V5__seed_manager_and_waiter_roles.sql))
 Tự động nạp các bản ghi vai trò mới vào bảng `roles` của PostgreSQL:
 ```sql
 INSERT INTO roles (role_code, role_name, description) VALUES

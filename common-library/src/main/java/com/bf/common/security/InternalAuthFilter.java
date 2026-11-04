@@ -29,6 +29,7 @@ import java.util.List;
  *    - X-Internal-Secret: Khóa bí mật dùng chung giữa Gateway và Microservices chống giả mạo
  *    - X-User-Id: ID của người dùng
  *    - X-User-Role: Vai trò của người dùng (vd: OWNER, MANAGER, STAFF, CASHIER)
+ *    - X-Branch-Id: Chi nhánh đang làm việc
  * 2. Standalone Bearer JWT (Dành cho kiểm thử cục bộ / Integration Tests):
  *    - Ủy quyền thẩm định cho JwtDirectAuthenticator (nếu service có đăng ký bean này, vd: auth-service)
  */
@@ -38,6 +39,7 @@ public class InternalAuthFilter extends OncePerRequestFilter {
     public static final String USER_ID_HEADER = "X-User-Id";
     public static final String USER_ROLE_HEADER = "X-User-Role";
     public static final String INTERNAL_SECRET_HEADER = "X-Internal-Secret";
+    public static final String BRANCH_ID_HEADER = "X-Branch-Id";
 
     private final JwtDirectAuthenticator jwtDirectAuthenticator;
     private final String expectedSecretKey;

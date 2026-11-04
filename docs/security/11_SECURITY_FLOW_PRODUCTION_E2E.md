@@ -1,7 +1,7 @@
 # Luồng Chạy Bảo Mật Khi Lên Production Thực Tế (End-to-End Production Flow)
 
-> **Đường dẫn tệp:** [`docs/security/11_SECURITY_FLOW_PRODUCTION_E2E.md`](file:///d:/bf-backend-core/docs/security/11_SECURITY_FLOW_PRODUCTION_E2E.md)  
-> **Ngữ cảnh:** Môi trường Triển khai Thực tế (Production / Staging / Kubernetes / Docker Swarm). Mọi request từ Internet (Web Admin Next.js, Mobile App POS) bắt buộc phải đi qua **API Gateway** (cổng 80/443 hoặc domain `api.yourdomain.com`). Các microservice nội bộ hoàn toàn được cô lập trong mạng riêng (Private Subnet) và chỉ tin tưởng request có mang theo **`X-Internal-Secret`** từ Gateway.
+> **Đường dẫn tệp:** [`docs/security/11_SECURITY_FLOW_PRODUCTION_E2E.md`](../../docs/security/11_SECURITY_FLOW_PRODUCTION_E2E.md)  
+> **Ngữ cảnh:** Môi trường Triển khai Thực tế (Production / Staging / Kubernetes / Docker Swarm). Mọi request từ Internet (Web Admin (Vite SPA), Mobile App POS) bắt buộc phải đi qua **API Gateway** (cổng 80/443 hoặc domain `api.yourdomain.com`). Các microservice nội bộ hoàn toàn được cô lập trong mạng riêng (Private Subnet) và chỉ tin tưởng request có mang theo **`X-Internal-Secret`** từ Gateway.
 
 ---
 
@@ -148,7 +148,7 @@ sequenceDiagram
 
 ## 🔍 4. Xử Lý Trong `InternalAuthFilter` Với `X-Internal-Secret` & `JwtDirectAuthenticator`
 
-Trong file [`InternalAuthFilter.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/security/InternalAuthFilter.java) (đặt tại `common-library` để chia sẻ cho mọi service):
+Trong file [`InternalAuthFilter.java`](../../common-library/src/main/java/com/bf/common/security/InternalAuthFilter.java) (đặt tại `common-library` để chia sẻ cho mọi service):
 
 ```java
 String userId = request.getHeader(USER_ID_HEADER);

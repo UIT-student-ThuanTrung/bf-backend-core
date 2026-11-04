@@ -15,6 +15,7 @@ import com.bf.auth.repository.RoleRepository;
 import com.bf.auth.repository.TenantRepository;
 import com.bf.auth.repository.UserRepository;
 import com.bf.auth.repository.UserRoleRepository;
+import com.bf.auth.service.JwtTokenService;
 import com.bf.auth.service.StaffService;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
@@ -40,7 +41,7 @@ public class StaffServiceImpl implements StaffService {
     private final UserRoleRepository userRoleRepository;
     private final PasswordEncoder passwordEncoder;
     private final StaffMapper staffMapper;
-    private final com.bf.auth.service.JwtTokenService jwtTokenService;
+    private final JwtTokenService jwtTokenService;
 
     @Override
     @Transactional
@@ -60,13 +61,14 @@ public class StaffServiceImpl implements StaffService {
         // 2. Check for duplicate username within the store (case-insensitive)
         String normalizedUsername = request.username().toLowerCase().trim();
         if (userRepository.existsByTenantIdAndUsernameIgnoreCase(tenantId, normalizedUsername)) {
-            throw new DuplicateResourceException("Username '" + request.username() + "' is already in use in this store");
+            throw new DuplicateResourceException(
+                    "Username '" + request.username() + "' is already in use in this store");
         }
 
         // 3. Hash 4-digit PIN using BCrypt
         String passwordHash = passwordEncoder.encode(request.pin());
 
-        // 4. Create and save User entity explicitly
+        // 4. Save User entity
         User staff = User.builder()
                 .tenantId(tenantId)
                 .username(normalizedUsername)
@@ -78,7 +80,7 @@ public class StaffServiceImpl implements StaffService {
 
         User savedStaff = userRepository.save(staff);
 
-        // 5. Assign role in user_roles table
+        // 5. Assign role in user_roles table with tenant_id (v5 architecture)
         Role role = roleRepository.findByRoleCode(request.role().name())
                 .orElseGet(() -> roleRepository.save(Role.builder()
                         .roleCode(request.role().name())
@@ -88,6 +90,7 @@ public class StaffServiceImpl implements StaffService {
 
         if (!userRoleRepository.existsByUserIdAndRoleId(savedStaff.getId(), role.getId())) {
             userRoleRepository.save(UserRole.builder()
+                    .tenantId(tenantId)
                     .userId(savedStaff.getId())
                     .roleId(role.getId())
                     .build());

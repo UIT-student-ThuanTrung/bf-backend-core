@@ -5,7 +5,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
- * Quản lý ngữ cảnh định danh Tenant hiện tại theo từng Thread (ThreadLocal).
+ * Quản lý ngữ cảnh định danh Tenant và Branch hiện tại theo từng Thread (ThreadLocal).
  * <p>
  * Cung cấp cơ chế Scoped Execution với try-finally đảm bảo an toàn,
  * không rò rỉ context giữa các request.
@@ -16,6 +16,7 @@ import java.util.function.Supplier;
 public final class TenantContextHolder {
 
     private static final ThreadLocal<UUID> CURRENT_TENANT = new ThreadLocal<>();
+    private static final ThreadLocal<UUID> CURRENT_BRANCH = new ThreadLocal<>();
     private static final ThreadLocal<Boolean> SYSTEM_SCOPE =
             ThreadLocal.withInitial(() -> false);
 
@@ -57,6 +58,42 @@ public final class TenantContextHolder {
         return tenantId;
     }
 
+    // ─── Branch ID ────────────────────────────────────────────────────────────
+
+    /**
+     * Gán branchId cho thread hiện tại.
+     */
+    public static void setBranchId(UUID branchId) {
+        CURRENT_BRANCH.set(branchId);
+    }
+
+    /**
+     * Trả về branchId của thread hiện tại, hoặc {@code null} nếu chưa được thiết lập.
+     */
+    public static UUID getBranchId() {
+        return CURRENT_BRANCH.get();
+    }
+
+    /**
+     * Trả về {@code true} nếu thread hiện tại đang có branchId.
+     */
+    public static boolean hasBranchId() {
+        return CURRENT_BRANCH.get() != null;
+    }
+
+    /**
+     * Trả về branchId hoặc ném {@link IllegalStateException} nếu context chưa được thiết lập.
+     * Dùng trong các operation bắt buộc phải có branch context.
+     */
+    public static UUID requireBranchId() {
+        UUID branchId = CURRENT_BRANCH.get();
+        if (branchId == null) {
+            throw new IllegalStateException(
+                    "Branch context is missing for branch-scoped operation");
+        }
+        return branchId;
+    }
+
     // ─── System Scope ─────────────────────────────────────────────────────────
 
     /**
@@ -81,6 +118,7 @@ public final class TenantContextHolder {
      */
     public static void clear() {
         CURRENT_TENANT.remove();
+        CURRENT_BRANCH.remove();
         SYSTEM_SCOPE.remove();
     }
 
@@ -140,5 +178,22 @@ public final class TenantContextHolder {
             return null;
         });
     }
-}
 
+    /**
+     * Thực thi {@code action} với branchId được chỉ định, sau đó khôi phục branch ban đầu.
+     */
+    public static <T> T executeForBranch(UUID branchId, Supplier<T> action) {
+        Objects.requireNonNull(action, "Action must not be null");
+        UUID prevBranch = getBranchId();
+        try {
+            setBranchId(branchId);
+            return action.get();
+        } finally {
+            if (prevBranch != null) {
+                setBranchId(prevBranch);
+            } else {
+                CURRENT_BRANCH.remove();
+            }
+        }
+    }
+}

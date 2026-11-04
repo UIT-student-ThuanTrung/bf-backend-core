@@ -1,6 +1,6 @@
 # Báo Cáo Sửa Lỗi Lỗ Hổng 3: Cơ Chế Thu Hồi Token Tức Thì (Token Revocation & Logout via Redis Blacklist)
 
-> **Đường dẫn tệp:** [`docs/security/REMEDIATION_GAP_4_TOKEN_REVOCATION.md`](file:///d:/bf-backend-core/docs/security/REMEDIATION_GAP_4_TOKEN_REVOCATION.md)  
+> **Đường dẫn tệp:** `docs/archive/security/REMEDIATION_GAP_4_TOKEN_REVOCATION.md`  
 > **Mã Commit:** Commit 4 (Phần 4/4 Lộ trình khắc phục an ninh)  
 > **Phạm vi tác động:** `auth-service`, `api-gateway`, Redis Cluster/Standalone
 
@@ -65,7 +65,7 @@ sequenceDiagram
     end
 ```
 
-### 2.1. Quản lý danh sách đen với TTL động ([`TokenRevocationServiceImpl.java`](file:///d:/bf-backend-core/auth-service/src/main/java/com/bf/auth/service/impl/TokenRevocationServiceImpl.java))
+### 2.1. Quản lý danh sách đen với TTL động ([`TokenRevocationServiceImpl.java`](../../../auth-service/src/main/java/com/bf/auth/service/impl/TokenRevocationServiceImpl.java))
 * **Bóc tách `jti` & tính toán TTL:**
   ```java
   SignedJWT signedJWT = SignedJWT.parse(token);
@@ -78,7 +78,7 @@ sequenceDiagram
   Key trong Redis được đặt tiền tố `blacklist:token:<jti>`. Khi hết hạn (`ttlSeconds`), Redis **tự động xóa (Eviction)** bản ghi. Hệ thống không bao giờ bị phình to dung lượng RAM Redis theo thời gian.
 * **Cơ chế Fallback an toàn:** Nếu Redis gặp sự cố bảo trì hoặc trong môi trường Unit Test, `TokenRevocationServiceImpl` tự động chuyển sang lưu trữ trên `ConcurrentHashMap` nội bộ, bảo đảm tính sẵn sàng cao.
 
-### 2.2. Điểm cuối Đăng xuất ([`LogoutController.java`](file:///d:/bf-backend-core/auth-service/src/main/java/com/bf/auth/controller/LogoutController.java))
+### 2.2. Điểm cuối Đăng xuất ([`LogoutController.java`](../../../auth-service/src/main/java/com/bf/auth/controller/LogoutController.java))
 * Cung cấp API `POST /api/v1/auth/logout`:
   ```java
   @PostMapping("/logout")
@@ -92,7 +92,7 @@ sequenceDiagram
   }
   ```
 
-### 2.3. Chốt chặn danh sách đen tại API Gateway ([`JwtAuthGlobalFilter.java`](file:///d:/bf-backend-core/api-gateway/src/main/java/com/bf/gateway/filter/JwtAuthGlobalFilter.java))
+### 2.3. Chốt chặn danh sách đen tại API Gateway ([`JwtAuthGlobalFilter.java`](../../../api-gateway/src/main/java/com/bf/gateway/filter/JwtAuthGlobalFilter.java))
 * Gateway kiểm tra blacklist song song với việc xác thực chữ ký số RS256:
   ```java
   return jwtDecoder.decode(token)
