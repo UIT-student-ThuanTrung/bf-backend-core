@@ -12,7 +12,12 @@ public record RawMaterialDto(
         String materialName,
         String unit,
         BigDecimal stockQuantity,
-        BigDecimal minStockAlert
+        BigDecimal minStockAlert,
+        boolean isActive
 ) {
+    public RawMaterialDto(UUID id, String materialCode, String materialName, String unit,
+                          BigDecimal stockQuantity, BigDecimal minStockAlert) {
+        this(id, materialCode, materialName, unit, stockQuantity, minStockAlert, true);
+    }
 }
 

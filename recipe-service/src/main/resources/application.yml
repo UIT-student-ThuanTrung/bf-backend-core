@@ -43,7 +43,7 @@ services:
   catalog:
     url: ${CATALOG_SERVICE_URL:http://localhost:8081}
   inventory:
-    url: ${INVENTORY_SERVICE_URL:http://localhost:8085}
+    url: ${INVENTORY_SERVICE_URL:http://localhost:8086}
   client:
     connect-timeout-ms: ${CLIENT_CONNECT_TIMEOUT_MS:2000}
     read-timeout-ms: ${CLIENT_READ_TIMEOUT_MS:3000}

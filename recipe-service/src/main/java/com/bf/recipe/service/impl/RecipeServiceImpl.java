@@ -73,6 +73,9 @@ public class RecipeServiceImpl implements RecipeService {
 
         for (RecipeItemCommand item : items) {
             RawMaterialDto rawMaterial = inventoryClient.getRawMaterialByIdOrThrow(item.rawMaterialId());
+            if (!rawMaterial.isActive()) {
+                throw new com.bf.common.exception.BadRequestException("Nguyên liệu đã ẩn không được chọn cho công thức mới.");
+            }
 
             UnitConversionResult conversionResult = unitConversionEngine.calculateConversionFactor(
                     rawMaterial.unit(),
