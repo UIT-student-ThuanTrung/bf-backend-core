@@ -3,7 +3,9 @@ param(
     [Parameter(Mandatory = $true)][string]$PostgresHome,
     [string]$JavaHome = $env:JAVA_HOME,
     [string]$GradleUserHome = $env:GRADLE_USER_HOME,
-    [switch]$KeepData
+    [switch]$KeepData,
+    [switch]$ExportContracts,
+    [switch]$AllBackendChecks
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,7 +67,18 @@ class CreateInventoryTestDatabase {
     Push-Location $repository
     try {
         # Rerun all Inventory tests so prior skipped results are never reused.
-        & .\gradlew.bat :inventory-service:test :inventory-service:build --rerun-tasks --offline --console=plain
+        $checkTasks = @(':inventory-service:test', ':inventory-service:build', ':cashflow-service:test', ':cashflow-service:build', ':auth-service:test', ':auth-service:build', ':api-gateway:test', ':api-gateway:build')
+        if ($AllBackendChecks) { $checkTasks = @('test', 'build') }
+        $contractArguments = @()
+        if ($ExportContracts) {
+            $contractRoot = Join-Path (Split-Path $repository -Parent) 'bf-product-docs/contracts/openapi'
+            $contractArguments = @(
+                ('-PinventoryOpenApiOutput=' + (Join-Path $contractRoot 'gateway.json')),
+                ('-PauthOpenApiOutput=' + (Join-Path $contractRoot 'auth.json')),
+                ('-PcashflowOpenApiOutput=' + (Join-Path $contractRoot 'cashflow.json'))
+            )
+        }
+        & .\gradlew.bat @checkTasks @contractArguments --rerun-tasks --offline --console=plain --continue --max-workers=2 --no-parallel
         $result = $LASTEXITCODE
     } finally { Pop-Location }
 } finally {

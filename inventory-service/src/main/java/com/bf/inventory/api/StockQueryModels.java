@@ -11,5 +11,6 @@ public final class StockQueryModels {
             BigDecimal stockValue, boolean belowMin, boolean isActive) {}
     public record Movement(String movementId, UUID branchId, UUID ingredientId,
             BigDecimal qtyChange, BigDecimal balanceAfter, String reason, String refType,
-            UUID refId, BigDecimal costAtMoment, Instant createdAt, UUID createdBy) {}
+            UUID refId, BigDecimal costAtMoment, Instant createdAt, UUID createdBy,
+            BigDecimal effectiveCostAtMoment,BigDecimal valuationAdjustment) {}
 }

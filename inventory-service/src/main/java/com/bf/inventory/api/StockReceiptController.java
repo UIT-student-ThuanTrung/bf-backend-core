@@ -1,0 +1,34 @@
+package com.bf.inventory.api;
+
+import com.bf.common.dto.ApiResponse;
+import com.bf.inventory.api.InventoryModels.Page;
+import com.bf.inventory.api.PurchaseModels.*;
+import com.bf.inventory.security.InventoryIdentity;
+import com.bf.inventory.service.PurchaseService;
+import com.bf.inventory.service.PurchaseConfirmation;
+import jakarta.validation.Valid;
+import java.net.URI;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/v1")
+public class StockReceiptController {
+    private final PurchaseService service;private final PurchaseConfirmation confirmation;
+    public StockReceiptController(PurchaseService service,PurchaseConfirmation confirmation){this.service=service;this.confirmation=confirmation;}
+    @PostMapping("/suppliers") public ApiResponse<Supplier> supplier(@AuthenticationPrincipal InventoryIdentity who,@Valid @RequestBody SupplierInput request){return ApiResponse.success(service.supplier(who,request));}
+    @GetMapping("/suppliers") public ApiResponse<Page<Supplier>> suppliers(@AuthenticationPrincipal InventoryIdentity who,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size){return ApiResponse.success(service.suppliers(who,page,size));}
+    @GetMapping("/suppliers/{id}/debt") public ApiResponse<PurchaseService.SupplierDebt> debt(@AuthenticationPrincipal InventoryIdentity who,@PathVariable UUID id){return ApiResponse.success(service.debt(who,id));}
+    @GetMapping("/inventory/receipt-settings") public ApiResponse<Settings> settings(@AuthenticationPrincipal InventoryIdentity who){return ApiResponse.success(service.settings(who));}
+    @PutMapping("/inventory/receipt-settings") public ApiResponse<Settings> settings(@AuthenticationPrincipal InventoryIdentity who,@Valid @RequestBody Settings request){return ApiResponse.success(service.settings(who,request));}
+    @PostMapping("/stock-receipts") public ResponseEntity<ApiResponse<Receipt>> create(@AuthenticationPrincipal InventoryIdentity who,@RequestHeader("Idempotency-Key") UUID key,@Valid @RequestBody DraftInput input){var receipt=service.create(who,key,input);return ResponseEntity.created(URI.create("/api/v1/stock-receipts/"+receipt.receiptId())).eTag(PurchaseService.etag(receipt)).body(ApiResponse.created(receipt,"Draft created"));}
+    @GetMapping("/stock-receipts") public ApiResponse<Page<ReceiptSummary>> list(@AuthenticationPrincipal InventoryIdentity who,@RequestParam(required=false) String status,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="20") int size){return ApiResponse.success(service.list(who,status,page,size));}
+    @GetMapping("/stock-receipts/{id}") public ResponseEntity<ApiResponse<Receipt>> get(@AuthenticationPrincipal InventoryIdentity who,@PathVariable UUID id){var receipt=service.get(who,id);return ResponseEntity.ok().eTag(PurchaseService.etag(receipt)).body(ApiResponse.success(receipt));}
+    @PutMapping("/stock-receipts/{id}") public ResponseEntity<ApiResponse<Receipt>> put(@AuthenticationPrincipal InventoryIdentity who,@PathVariable UUID id,@RequestHeader(value="If-Match",required=false) String etag,@Valid @RequestBody DraftInput input){var receipt=service.replace(who,id,etag,input);return ResponseEntity.ok().eTag(PurchaseService.etag(receipt)).body(ApiResponse.success(receipt));}
+    @PostMapping("/stock-receipts/{id}/copy") public ApiResponse<Receipt> copy(@AuthenticationPrincipal InventoryIdentity who,@PathVariable UUID id,@RequestHeader("Idempotency-Key") UUID key){return ApiResponse.success(service.copy(who,id,key));}
+    @GetMapping("/stock-receipts/{id}/quote") public ApiResponse<Quote> quote(@AuthenticationPrincipal InventoryIdentity who,@PathVariable UUID id){return ApiResponse.success(service.quote(who,id));}
+    @PostMapping("/stock-receipts/{id}/confirm") public ApiResponse<Receipt> confirm(@AuthenticationPrincipal InventoryIdentity who,@PathVariable UUID id,@RequestHeader(value="If-Match",required=false) String etag,@Valid @RequestBody Confirm input){return ApiResponse.success(confirmation.confirm(who,id,etag,input));}
+}

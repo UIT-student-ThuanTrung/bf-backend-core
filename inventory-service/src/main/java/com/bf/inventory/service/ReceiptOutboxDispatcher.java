@@ -1,0 +1,26 @@
+package com.bf.inventory.service;
+
+import com.bf.inventory.api.InventoryException;
+import com.bf.inventory.security.InventoryIdentity;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+
+/** At-least-once HTTP transport. Never runs while a stock transaction is holding locks. */
+@Service
+public class ReceiptOutboxDispatcher {
+    private final ReceiptOutbox outbox;private final RestClient client;private final String secret;
+    public ReceiptOutboxDispatcher(ReceiptOutbox outbox,@Value("${services.cashflow.url:http://localhost:8087}") String url,@Value("${inventory.cashflow-secret:}") String secret){this.outbox=outbox;this.secret=secret;var factory=new SimpleClientHttpRequestFactory();factory.setConnectTimeout(2000);factory.setReadTimeout(3000);client=RestClient.builder().baseUrl(url).requestFactory(factory).build();}
+    public int dispatch(InventoryIdentity who){
+        if(secret.isBlank())throw new InventoryException(503,"Cashflow transport credential is not configured");int delivered=0;
+        for(var event:outbox.pending(who)){
+            boolean success;
+            try{var response=client.post().uri("/internal/receipt-expenses").header("X-Inventory-Secret",secret).body(event).retrieve().body(new org.springframework.core.ParameterizedTypeReference<com.bf.common.dto.ApiResponse<Void>>(){});success=response!=null&&response.success();}
+            catch(RestClientException e){success=false;}
+            outbox.result(who,event.eventId(),success);if(success)delivered++;
+        }
+        return delivered;
+    }
+}

@@ -4,3 +4,4 @@ CREATE DATABASE catalog_db;
 CREATE DATABASE order_db;
 CREATE DATABASE recipe_db;
 CREATE DATABASE inventory_db;
+CREATE DATABASE cashflow_db;

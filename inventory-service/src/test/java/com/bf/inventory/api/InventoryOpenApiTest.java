@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.*;
 class InventoryOpenApiTest {
     @MockitoBean InventoryRepository repository;
     @MockitoBean com.bf.inventory.repository.StockQueryRepository stockQueries;
+    @MockitoBean com.bf.inventory.repository.PurchaseRepository purchases;
     @Value("${local.server.port}") int port;
     @Test void exportsImplementedEndpointsFromRunningApplication() throws Exception {
         try(var client=HttpClient.newHttpClient()) {
@@ -31,6 +32,8 @@ class InventoryOpenApiTest {
             assertThat(doc.at("/paths/~1api~1v1~1ingredients~1{id}~1opening-stock/post").isMissingNode()).isFalse();
             assertThat(doc.at("/paths/~1api~1v1~1stock-balances/get").isMissingNode()).isFalse();
             assertThat(doc.at("/paths/~1api~1v1~1stock-movements~1export/get").isMissingNode()).isFalse();
+            assertThat(doc.at("/components/schemas/Receipt/properties/unitCost").isMissingNode()).isFalse();
+            assertThat(doc.at("/components/schemas/PurchaseReceipt/properties/lines").isMissingNode()).isFalse();
             String output=System.getProperty("inventory.openapi.output");
             if(output!=null) Files.writeString(Path.of(output),response.body());
             assertThat(client.send(HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/api/v1/ingredients")).GET().build(),HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(401);
