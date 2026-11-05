@@ -87,4 +87,36 @@ class InventoryPostgresTest {
         assertThatThrownBy(()->tx.execute(s->service.opening(owner,i.ingredientId(),new Opening(key,BigDecimal.TEN,BigDecimal.ONE)))).hasMessageContaining("different content");
         assertThatThrownBy(()->tx.execute(s->service.opening(owner,i.ingredientId(),new Opening(UUID.randomUUID(),BigDecimal.ONE,BigDecimal.ONE)))).hasMessageContaining("precede");
     }
+    @Test void stockQueriesAreBranchScopedAndDoNotCreateBalanceRows() {
+        var i=create();var query=new StockQueryService(new InventoryRepository(jdbc),new com.bf.inventory.repository.StockQueryRepository(jdbc),10000);
+        var empty=tx.execute(s->query.balance(owner,i.ingredientId()));
+        assertThat(empty.quantity()).isEqualByComparingTo("0");
+        tx.execute(s->{new InventoryRepository(jdbc).scope(owner);assertThat(jdbc.queryForObject("select count(*) from stock_balances where ingredient_id=?",Long.class,i.ingredientId())).isZero();return null;});
+        var receipt=tx.execute(s->service.opening(owner,i.ingredientId(),new Opening(UUID.randomUUID(),new BigDecimal("3"),new BigDecimal("12.50"))));
+        var balance=tx.execute(s->query.balance(owner,i.ingredientId()));assertThat(balance.quantity()).isEqualByComparingTo("3");assertThat(balance.stockValue()).isEqualByComparingTo("38");
+        var card=tx.execute(s->query.movements(owner,i.ingredientId(),"RECEIPT",null,null,0,20));
+        assertThat(card.totalElements()).isEqualTo(1);assertThat(card.content().getFirst().refId()).isEqualTo(receipt.receiptId());assertThat(card.content().getFirst().balanceAfter()).isEqualByComparingTo("3");
+        var otherBranch=new InventoryIdentity(owner.tenantId(),UUID.randomUUID(),owner.userId(),"OWNER");
+        assertThat(tx.execute(s->query.balance(otherBranch,i.ingredientId())).quantity()).isEqualByComparingTo("0");
+        assertThat(tx.execute(s->query.movements(otherBranch,i.ingredientId(),null,null,null,0,20)).totalElements()).isZero();
+        var otherTenant=new InventoryIdentity(UUID.randomUUID(),owner.branchId(),owner.userId(),"OWNER");
+        assertThatThrownBy(()->tx.execute(s->query.balance(otherTenant,i.ingredientId()))).hasMessageContaining("not found");
+    }
+    @Test void stockCardUsesHalfOpenTimeRangeAndPreservesBigint() {
+        var i=create();var query=new StockQueryService(new InventoryRepository(jdbc),new com.bf.inventory.repository.StockQueryRepository(jdbc),10000);
+        adminJdbc.execute("ALTER SEQUENCE "+schema+".stock_movements_movement_id_seq RESTART WITH 9007199254740993");
+        tx.execute(s->service.opening(owner,i.ingredientId(),new Opening(UUID.randomUUID(),BigDecimal.ONE,BigDecimal.ONE)));
+        var row=tx.execute(s->query.movements(owner,i.ingredientId(),null,null,null,0,20)).content().getFirst();
+        assertThat(row.movementId()).isEqualTo("9007199254740993");
+        assertThat(tx.execute(s->query.movements(owner,i.ingredientId(),null,row.createdAt(),row.createdAt().plusSeconds(1),0,20)).totalElements()).isEqualTo(1);
+        assertThat(tx.execute(s->query.movements(owner,i.ingredientId(),null,row.createdAt().minusSeconds(1),row.createdAt(),0,20)).totalElements()).isZero();
+    }
+    @Test void stockListingSearchThresholdAndExportHaveNoSideEffects() {
+        var i=create();var query=new StockQueryService(new InventoryRepository(jdbc),new com.bf.inventory.repository.StockQueryRepository(jdbc),10000);
+        tx.execute(s->{service.patch(owner,i.ingredientId(),InventoryService.etag(service.get(owner,i.ingredientId())),new PatchIngredient(null,new BigDecimal("5"),null,false));return null;});
+        var page=tx.execute(s->query.balances(owner,i.ingredientCode(),true,true,0,20));
+        assertThat(page.totalElements()).isEqualTo(1);assertThat(page.content().getFirst().belowMin()).isTrue();
+        var data=tx.execute(s->query.exportBalances(owner,i.ingredientCode(),true,true));assertThat(data.length).isGreaterThan(100);
+        tx.execute(s->{new InventoryRepository(jdbc).scope(owner);assertThat(jdbc.queryForObject("select count(*) from stock_movements where ingredient_id=?",Long.class,i.ingredientId())).isZero();return null;});
+    }
 }
