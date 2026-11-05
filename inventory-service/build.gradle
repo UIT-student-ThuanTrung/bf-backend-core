@@ -1,4 +1,19 @@
 dependencies {
-    // Module-specific dependencies for inventory-service
+    implementation project(':common-library')
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-jdbc'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+    implementation 'org.springframework.boot:spring-boot-starter-flyway'
+    implementation 'org.flywaydb:flyway-database-postgresql'
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.1.1'
+    runtimeOnly 'org.postgresql:postgresql'
+    testImplementation 'org.springframework.security:spring-security-test'
+}
+
+tasks.named('test') {
+    if (project.hasProperty('inventoryOpenApiOutput')) {
+        systemProperty 'inventory.openapi.output', project.property('inventoryOpenApiOutput')
+    }
 }
 

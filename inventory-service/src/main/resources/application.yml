@@ -1,0 +1,18 @@
+server:
+  port: ${PORT:8086}
+spring:
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  application:
+    name: inventory-service
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:inventory_db}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+  flyway:
+    user: ${MIGRATION_DB_USER:${DB_USER}}
+    password: ${MIGRATION_DB_PASSWORD:${DB_PASSWORD}}
+inventory:
+  internal-secret: ${INTERNAL_GATEWAY_SECRET}
+  recipe-secret: ${RECIPE_INVENTORY_SECRET}

@@ -9,6 +9,9 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class GatewayRoutesConfig {
 
+    @Value("${INVENTORY_SERVICE_URL:http://localhost:8086}")
+    private String inventoryServiceUrl;
+
     @Value("${CATALOG_SERVICE_URL:http://localhost:8081}")
     private String catalogServiceUrl;
 
@@ -24,6 +27,13 @@ public class GatewayRoutesConfig {
     @Bean
     public RouteLocator customRouteLocator(RouteLocatorBuilder builder) {
         return builder.routes()
+                .route("inventory-service-docs", r -> r
+                        .path("/v3/api-docs/inventory-service")
+                        .filters(f -> f.rewritePath("/v3/api-docs/inventory-service", "/v3/api-docs"))
+                        .uri(inventoryServiceUrl))
+                .route("inventory-service-api", r -> r
+                        .path("/api/v1/ingredients", "/api/v1/ingredients/**")
+                        .uri(inventoryServiceUrl))
                 // Route 1: Chuyển tiếp OpenAPI Docs của Catalog Service
                 .route("catalog-service-docs", r -> r
                         .path("/v3/api-docs/catalog-service")
