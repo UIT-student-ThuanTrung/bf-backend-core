@@ -1,7 +1,7 @@
 # 🧪 Dịch Vụ Định Lượng & Công Thức Món (recipe-service)
 
-> [!WARNING]
-> **Cảnh báo xung đột cổng:** Sơ đồ kiến trúc mô tả `inventory-service` hoạt động tại cổng `8085`. Cần lưu ý cổng `8085` trên máy chủ cục bộ hiện đang được ánh xạ cho container `bf-adminer` trong `infra/docker-compose.yml`. Cần cấu hình đổi cổng khi chạy đồng thời cả hai dịch vụ.
+> [!NOTE]
+> **Cổng chạy cục bộ:** `inventory-service` mặc định dùng cổng `8086`; Recipe và API Gateway mặc định gọi `http://localhost:8086`. Adminer dùng cổng máy chủ `8085`, ánh xạ tới cổng `8080` trong container (`8085:8080`), nên hai dịch vụ không xung đột ở cấu hình mặc định. Nếu đổi `PORT` của Inventory, cần đặt `INVENTORY_SERVICE_URL` tương ứng cho Recipe và Gateway; không dùng cổng máy chủ đã được dịch vụ khác chiếm dụng. Các cổng mặc định này áp dụng khi chạy ứng dụng trực tiếp trên máy; nếu chạy trong container, URL phải dùng hostname và cổng có thể truy cập từ container gọi.
 
 
 ## 1. Giới Thiệu & Trách Nhiệm Nghiệp Vụ
@@ -15,7 +15,7 @@
                                            │ /api/v1/recipes/**
                                            ▼
 ┌───────────────────────┐     ┌─────────────────────────┐     ┌─────────────────────────┐
-│ catalog-service :8081 │◄────┤   recipe-service :8084  ├────►│ inventory-service :8085 │
+│ catalog-service :8081 │◄────┤   recipe-service :8084  ├────►│ inventory-service :8086 │
 │ (Xác thực món ăn)     │REST │   (Two-Phase Execution) │REST │ (Tra cứu UoM kho hàng)  │
 └───────────────────────┘     └────────────┬────────────┘     └─────────────────────────┘
                                            │
@@ -362,7 +362,7 @@ services:
   catalog:
     url: ${CATALOG_SERVICE_URL:http://localhost:8081}
   inventory:
-    url: ${INVENTORY_SERVICE_URL:http://localhost:8085}
+    url: ${INVENTORY_SERVICE_URL:http://localhost:8086}
   client:
     connect-timeout-ms: ${CLIENT_CONNECT_TIMEOUT_MS:2000}
     read-timeout-ms: ${CLIENT_READ_TIMEOUT_MS:3000}
