@@ -20,3 +20,9 @@ dependencies {
     testImplementation 'org.springframework.security:spring-security-test'
 }
 
+
+tasks.named('test') {
+    if (project.hasProperty('recipeOpenApiOutput')) {
+        systemProperty 'recipe.openapi.output', project.property('recipeOpenApiOutput')
+    }
+}

@@ -20,3 +20,9 @@ dependencies {
     testImplementation 'org.springframework.security:spring-security-test'
     testRuntimeOnly 'com.h2database:h2'
 }
+
+tasks.named('test') {
+    if (project.hasProperty('authOpenApiOutput')) {
+        systemProperty 'auth.openapi.output', project.property('authOpenApiOutput')
+    }
+}

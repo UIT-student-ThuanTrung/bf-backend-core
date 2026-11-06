@@ -40,7 +40,7 @@ public class StockQueryService {
     }
     private void range(String reason,Instant from,Instant to) {
         if(from!=null&&to!=null&&!from.isBefore(to))throw new InventoryException(400,"from must be earlier than to");
-        if(reason!=null&&!Set.of("SALE","RECEIPT","WASTE","STOCKTAKE_ADJUST","TRANSFER_OUT","TRANSFER_IN","REFUND_RESTOCK","PRODUCTION").contains(reason))
+        if(reason!=null&&!Set.of("SALE","RECEIPT","RECEIPT_VOID","WASTE","STOCKTAKE_ADJUST","TRANSFER_OUT","TRANSFER_IN","REFUND_RESTOCK","PRODUCTION").contains(reason))
             throw new InventoryException(400,"Unknown stock movement reason");
     }
     public Page<Balance> balances(InventoryIdentity who,String q,Boolean active,Boolean below,int page,int size) {
@@ -66,8 +66,8 @@ public class StockQueryService {
         scope(who);range(reason,from,to);inventory.get(who.tenantId(),id,false);
         var data=queries.movements(who.tenantId(),who.branchId(),id,reason,from,to,0,exportLimit);
         checkLimit(data.totalElements());
-        return StockWorkbook.write(List.of("movementId","branchId","ingredientId","qtyChange","balanceAfter","reason","refType","refId","costAtMoment (VND/baseUnit)","createdAt (UTC)","createdBy"),
-            data.content().stream().map(m->List.<Object>of(m.movementId(),m.branchId(),m.ingredientId(),m.qtyChange(),m.balanceAfter(),m.reason(),m.refType(),m.refId(),m.costAtMoment(),m.createdAt(),m.createdBy())).toList());
+        return StockWorkbook.write(List.of("movementId","branchId","ingredientId","qtyChange","balanceAfter","reason","refType","refId","costAtMoment (VND/baseUnit)","createdAt (UTC)","createdBy","effectiveCostAtMoment (VND/baseUnit)","valuationAdjustment (VND)"),
+            data.content().stream().map(m->List.<Object>of(m.movementId(),m.branchId(),m.ingredientId(),m.qtyChange(),m.balanceAfter(),m.reason(),m.refType(),m.refId(),m.costAtMoment(),m.createdAt(),m.createdBy(),m.effectiveCostAtMoment(),m.valuationAdjustment())).toList());
     }
     private void checkLimit(long rows) {
         if(rows>exportLimit)throw new InventoryException(400,"Export exceeds "+exportLimit+" rows; narrow the filters");

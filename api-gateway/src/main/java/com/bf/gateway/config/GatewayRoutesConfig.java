@@ -32,7 +32,7 @@ public class GatewayRoutesConfig {
                         .filters(f -> f.rewritePath("/v3/api-docs/inventory-service", "/v3/api-docs"))
                         .uri(inventoryServiceUrl))
                 .route("inventory-service-api", r -> r
-                        .path("/api/v1/ingredients", "/api/v1/ingredients/**", "/api/v1/stock-balances", "/api/v1/stock-balances/**", "/api/v1/stock-movements", "/api/v1/stock-movements/**")
+                        .path("/api/v1/ingredients", "/api/v1/ingredients/**", "/api/v1/stock-balances", "/api/v1/stock-balances/**", "/api/v1/stock-movements", "/api/v1/stock-movements/**", "/api/v1/stock-receipts", "/api/v1/stock-receipts/**", "/api/v1/suppliers", "/api/v1/suppliers/**", "/api/v1/inventory/**")
                         .uri(inventoryServiceUrl))
                 // Route 1: Chuyển tiếp OpenAPI Docs của Catalog Service
                 .route("catalog-service-docs", r -> r

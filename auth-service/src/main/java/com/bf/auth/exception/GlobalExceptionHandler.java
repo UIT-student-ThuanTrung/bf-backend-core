@@ -17,6 +17,11 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice
 public class GlobalExceptionHandler extends BaseGlobalExceptionHandler {
 
+    @ExceptionHandler(ReceiptApprovalUnavailableException.class)
+    public ResponseEntity<ApiResponse<Void>> receiptApprovalUnavailable(ReceiptApprovalUnavailableException ex) {
+        return ResponseEntity.status(503).body(ApiResponse.error(503,ex.getMessage()));
+    }
+
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<ApiResponse<Void>> handleAccessDenied(AccessDeniedException ex) {
         ApiResponse<Void> response = ApiResponse.error(

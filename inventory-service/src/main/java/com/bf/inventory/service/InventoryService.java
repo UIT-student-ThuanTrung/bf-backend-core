@@ -78,6 +78,9 @@ public class InventoryService {
         BigDecimal total=repo.jdbc().queryForObject("select cost_quantity from ingredients where tenant_id=? and ingredient_id=?",BigDecimal.class,who.tenantId(),id);
         BigDecimal cost=weightedCost(total,ingredient.avgCost(),request.quantity(),request.unitCost());
         UUID receiptId=UUID.randomUUID();
+        ReceiptValuation.baseline(repo.jdbc(),who.tenantId(),id,total,ingredient.avgCost());
+        ReceiptValuation.record(repo.jdbc(),who.tenantId(),id,receiptId,null,request.quantity(),request.quantity().multiply(request.unitCost()));
+        cost=repo.jdbc().queryForObject("select round(sum(amount)/sum(quantity),2) from inventory_valuation_events where tenant_id=? and ingredient_id=? and active",BigDecimal.class,who.tenantId(),id);
         repo.jdbc().update("insert into stock_receipts(receipt_id,tenant_id,branch_id,ingredient_id,source,quantity,unit_cost,confirm_key,confirmed_by) values (?,?,?,?,'OPENING',?,?,?,?)",receiptId,who.tenantId(),who.branchId(),id,request.quantity(),request.unitCost(),request.confirmKey(),who.userId());
         repo.jdbc().update("insert into stock_balances(tenant_id,branch_id,ingredient_id,quantity) values (?,?,?,?)",who.tenantId(),who.branchId(),id,request.quantity());
         repo.jdbc().update("insert into stock_movements(tenant_id,branch_id,ingredient_id,qty_change,balance_after,reason,ref_id,cost_at_moment,created_by) values (?,?,?,?,?,'RECEIPT',?,?,?)",who.tenantId(),who.branchId(),id,request.quantity(),request.quantity(),receiptId,cost,who.userId());

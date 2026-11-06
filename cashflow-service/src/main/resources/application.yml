@@ -1,0 +1,17 @@
+server:
+  port: ${PORT:8087}
+spring:
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  application:
+    name: cashflow-service
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:cashflow_db}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+  flyway:
+    user: ${MIGRATION_DB_USER:${DB_USER}}
+    password: ${MIGRATION_DB_PASSWORD:${DB_PASSWORD}}
+cashflow:
+  inventory-secret: ${CASHFLOW_INVENTORY_SECRET}

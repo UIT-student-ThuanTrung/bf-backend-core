@@ -1,0 +1,59 @@
+import copy
+import unittest
+
+from merge_openapi import merge, validate
+
+
+def document(path, schema_type='string'):
+    return {'openapi': '3.1.0', 'paths': {path: {'get': {
+        'operationId': 'lookup', 'responses': {'200': {'description': 'OK',
+        'content': {'application/json': {'schema': {'$ref': '#/components/schemas/Item'}}}}}}}},
+        'components': {'schemas': {'Item': {'type': schema_type}},
+                       'securitySchemes': {'bearer': {'type': 'http', 'scheme': 'bearer'}}},
+        'security': [{'bearer': []}]}
+
+
+class MergeOpenApiTest(unittest.TestCase):
+    def test_colliding_schemas_ids_and_security_preserve_service_meaning(self):
+        inventory = document('/api/v1/ingredients')
+        catalog = document('/api/v1/products', 'integer')
+        before = copy.deepcopy(catalog)
+        result, _ = merge({'inventory': inventory, 'catalog': catalog})
+        self.assertEqual(catalog, before)
+        self.assertEqual(result['components']['schemas']['Item']['type'], 'string')
+        self.assertEqual(result['components']['schemas']['Catalog_Item']['type'], 'integer')
+        operation = result['paths']['/api/v1/products']['get']
+        self.assertEqual(operation['operationId'], 'Catalog_lookup')
+        self.assertEqual(operation['security'], [{'Catalog_bearer': []}])
+        self.assertEqual(operation['responses']['200']['content']['application/json']['schema']['$ref'],
+                         '#/components/schemas/Catalog_Item')
+
+    def test_excludes_unrouted_auth_alias(self):
+        result, excluded = merge({'auth': document('/.well-known/jwks.json')})
+        self.assertEqual(result['paths'], {})
+        self.assertEqual(excluded['auth'], ['/.well-known/jwks.json'])
+
+    def test_rejects_duplicate_paths(self):
+        with self.assertRaisesRegex(ValueError, 'Duplicate path'):
+            self.duplicate_path()
+
+    def duplicate_path(self):
+        # Deliberately repeat a service route through a custom mapping.
+        from merge_openapi import ROUTES
+        original = ROUTES['catalog']
+        try:
+            ROUTES['catalog'] = ROUTES['inventory']
+            merge({'inventory': document('/api/v1/ingredients'),
+                   'catalog': document('/api/v1/ingredients')})
+        finally:
+            ROUTES['catalog'] = original
+
+    def test_rejects_dangling_reference(self):
+        doc = document('/api/v1/ingredients')
+        del doc['components']['schemas']['Item']
+        with self.assertRaises(KeyError):
+            validate(doc)
+
+
+if __name__ == '__main__':
+    unittest.main()
