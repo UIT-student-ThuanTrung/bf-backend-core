@@ -48,3 +48,9 @@ publishing {
 tasks.named('test') {
     dependsOn 'contractTest'
 }
+
+tasks.named('test') {
+    if (project.hasProperty('catalogOpenApiOutput')) {
+        systemProperty 'catalog.openapi.output', project.property('catalogOpenApiOutput')
+    }
+}
