@@ -26,11 +26,12 @@ public class VersionedRecipeService {
     private final PlatformTransactionManager transactionManager;
     private final Validator validator;
     private final RecipeOptionService options;
+    private final ProductionRecipeGraph productionGraph;
 
     public RecipeResponse publish(RecipeOwnerType type, UUID ownerId, PublishRequest request) {
         UUID tenant = TenantContextHolder.requireTenantId();
         if (request == null || !validator.validate(request).isEmpty()) throw new BadRequestException("Công thức không hợp lệ");
-        var owner = catalog.get(type, ownerId);
+        var owner = type == RecipeOwnerType.INGREDIENT ? productionOwner(ownerId, request) : catalog.get(type, ownerId);
         if (!owner.active()) throw new BadRequestException("Size/Topping đã ẩn");
         Set<UUID> seen = new HashSet<>();
         UUID recipeId = UUID.randomUUID();
@@ -48,6 +49,7 @@ public class VersionedRecipeService {
             line.setRecipeLineId(UUID.randomUUID());
             line.setRecipeId(recipeId);
             line.setIngredientId(item.ingredientId());
+            line.setIngredientKind(material.kind()==null?"RAW":material.kind());
             line.setQuantity(item.quantity().setScale(3, RoundingMode.UNNECESSARY));
             line.setUnit(conversion.recipeUnit());
             line.setWastePct(item.wastePct().setScale(2, RoundingMode.UNNECESSARY));
@@ -63,8 +65,13 @@ public class VersionedRecipeService {
         recipe.setOwnerId(ownerId);
         recipe.setEffectiveFrom(request.effectiveFrom() == null ? Instant.now() : request.effectiveFrom());
         recipe.setStatus("ACTIVE");
+        if(type==RecipeOwnerType.INGREDIENT) {
+            recipe.setOutputQuantity(request.outputQuantity()); recipe.setOutputUnit(request.outputUnit());
+        } else if(request.outputQuantity()!=null || request.outputUnit()!=null)
+            throw new BadRequestException("Output yield is only valid for production recipes");
         try {
             return new TransactionTemplate(transactionManager).execute(tx -> {
+                if(type==RecipeOwnerType.INGREDIENT) productionGraph.lockAndValidate(tenant,ownerId,prepared,recipe.getEffectiveFrom());
                 int previous = recipes.findFirstByTenantIdAndOwnerTypeAndOwnerIdOrderByVersionDesc(tenant, type, ownerId)
                         .map(Recipe::getVersion).orElse(0);
                 recipe.setVersion(Math.addExact(previous, 1));
@@ -165,6 +172,20 @@ public class VersionedRecipeService {
         return new RecipeResponse(recipe.getRecipeId(), recipe.getOwnerType(), recipe.getOwnerId(), recipe.getVersion(),
                 recipe.getEffectiveFrom(), recipe.getStatus(), items.stream().map(line -> new LineResponse(line.getIngredientId(),
                 line.getQuantity(), line.getUnit(), line.getWastePct(), line.getStockUnit(), line.getConversionFactor())).toList(),
-                options.load(recipe.getTenantId(), recipe.getRecipeId()).policies());
+                options.load(recipe.getTenantId(), recipe.getRecipeId()).policies(), recipe.getOutputQuantity(), recipe.getOutputUnit());
+    }
+    private RecipeOwnerClient.Owner productionOwner(UUID id, PublishRequest request) {
+        var ingredient=inventory.getRawMaterialByIdOrThrow(id);
+        if(!"SEMI_FINISHED".equals(ingredient.kind()) || request.outputQuantity()==null || request.outputUnit()==null
+                || !ingredient.unit().equals(request.outputUnit())) throw new BadRequestException("Production requires semi-finished owner and positive yield in its base unit");
+        return new RecipeOwnerClient.Owner(RecipeOwnerType.INGREDIENT,id,null,ingredient.isActive(),List.of());
+    }
+    public RecipeResponse production(UUID recipeId) {
+        UUID tenant=TenantContextHolder.requireTenantId();
+        var recipe=recipes.findByTenantIdAndRecipeId(tenant,recipeId).filter(r->r.getOwnerType()==RecipeOwnerType.INGREDIENT)
+                .orElseThrow(()->new ResourceNotFoundException("Production recipe not found"));
+        var items=lines.findByTenantIdAndRecipeIdOrderByIngredientId(tenant,recipeId);
+        productionGraph.validate(tenant,recipe.getOwnerId(),items,Instant.now());
+        return response(recipe,items);
     }
 }

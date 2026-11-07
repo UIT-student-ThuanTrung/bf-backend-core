@@ -18,4 +18,6 @@ public class Recipe extends BaseTenantEntity {
     @Column(nullable = false) private int version;
     @Column(name = "effective_from", nullable = false) private Instant effectiveFrom;
     @Column(nullable = false, length = 10) private String status;
+    @Column(name = "output_quantity", precision = 12, scale = 3) private java.math.BigDecimal outputQuantity;
+    @Column(name = "output_unit", length = 30) private String outputUnit;
 }

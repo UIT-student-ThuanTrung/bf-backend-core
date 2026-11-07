@@ -20,13 +20,19 @@ public final class InventoryModels {
             UUID defaultSupplierId,
             @NotNull @DecimalMin("0") @Digits(integer=9, fraction=3) BigDecimal minStock,
             @NotNull @Size(max=50) List<@NotNull @Valid Unit> units,
-            boolean allowDuplicateName) {}
+            boolean allowDuplicateName,
+            @Pattern(regexp="RAW|SEMI_FINISHED") String kind, @Min(1) @Max(5256000) Integer shelfLifeMinutes) {
+        public CreateIngredient(String code,String name,String unit,String group,UUID supplier,BigDecimal min,List<Unit> units,boolean duplicate) {
+            this(code,name,unit,group,supplier,min,units,duplicate,"RAW",null);
+        }
+    }
     // Setter binding distinguishes omitted PATCH fields from explicitly supplied nulls.
     public static class PatchIngredient {
         @Size(min=1,max=120) private String name;
         @DecimalMin("0") @Digits(integer=9,fraction=3) private BigDecimal minStock;
         private Boolean isActive;
         private boolean allowDuplicateName;
+        @Min(1) @Max(5256000) private Integer shelfLifeMinutes;
         @com.fasterxml.jackson.annotation.JsonCreator
         public PatchIngredient() {}
         public PatchIngredient(String name,BigDecimal minStock,Boolean isActive,boolean allowDuplicateName) {
@@ -44,10 +50,18 @@ public final class InventoryModels {
         public BigDecimal minStock() { return minStock; }
         public Boolean isActive() { return isActive; }
         public boolean allowDuplicateName() { return allowDuplicateName; }
+        public Integer getShelfLifeMinutes(){return shelfLifeMinutes;}
+        @JsonSetter(nulls=Nulls.FAIL) public void setShelfLifeMinutes(Integer value){this.shelfLifeMinutes=value;}
+        public Integer shelfLifeMinutes(){return shelfLifeMinutes;}
     }
     public record Ingredient(UUID ingredientId, UUID tenantId, String ingredientCode,
             String name, String kind, String baseUnit, String groupName, UUID defaultSupplierId,
-            BigDecimal avgCost, BigDecimal minStock, boolean isActive, long version, List<Unit> units) {}
+            BigDecimal avgCost, BigDecimal minStock, boolean isActive, long version, List<Unit> units, Integer shelfLifeMinutes) {
+        public Ingredient(UUID id,UUID tenant,String code,String name,String kind,String unit,String group,UUID supplier,
+                BigDecimal avg,BigDecimal min,boolean active,long version,List<Unit> units) {
+            this(id,tenant,code,name,kind,unit,group,supplier,avg,min,active,version,units,null);
+        }
+    }
     public record Page<T>(List<T> content, int page, int size, long totalElements, long totalPages) {}
     public record Opening(@NotNull UUID confirmKey,
             @NotNull @DecimalMin(value="0",inclusive=false) @Digits(integer=9,fraction=3) BigDecimal quantity,

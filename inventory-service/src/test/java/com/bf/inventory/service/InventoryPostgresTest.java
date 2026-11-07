@@ -3,6 +3,8 @@ package com.bf.inventory.service;
 import com.bf.inventory.api.InventoryModels.*;
 import com.bf.inventory.repository.InventoryRepository;
 import com.bf.inventory.security.InventoryIdentity;
+import com.bf.inventory.production.ProductionService;
+import com.bf.inventory.production.ProductionModels;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.math.BigDecimal;
@@ -57,6 +59,153 @@ class InventoryPostgresTest {
     }
     Ingredient create() {
         return tx.execute(s->service.create(owner,new CreateIngredient("TEA_"+UUID.randomUUID().toString().replace("-",""),"Tea "+UUID.randomUUID(),"g",null,null,BigDecimal.ZERO,List.of(new Unit("kg",new BigDecimal("1000"))),false)));
+    }
+    ProductionService production(){return new ProductionService(new InventoryRepository(jdbc));}
+    Ingredient semi(){return tx.execute(s->service.create(owner,new CreateIngredient("SEMI_"+UUID.randomUUID().toString().replace("-",""),"Prepared "+UUID.randomUUID(),"ml",null,null,BigDecimal.ZERO,List.of(),false,"SEMI_FINISHED",120)));}
+    ProductionModels.Batch draft(Ingredient raw,Ingredient output){
+        UUID recipe=UUID.randomUUID();var snapshot=new ProductionModels.RecipeSnapshot(recipe,output.ingredientId(),1,new BigDecimal("1000"),"ml",List.of(new ProductionModels.Component(raw.ingredientId(),new BigDecimal("100"),raw.baseUnit())));
+        return tx.execute(s->production().create(owner,new ProductionModels.DraftInput(UUID.randomUUID(),recipe,new BigDecimal("1000")),snapshot));
+    }
+    ProductionModels.ConfirmInput productionInput(Ingredient input,String output,java.time.Instant at,int expiryMinutes,String loss){
+        return new ProductionModels.ConfirmInput(UUID.randomUUID(),new BigDecimal(output),at,at.plusSeconds(expiryMinutes*60L),List.of(new ProductionModels.ActualInput(input.ingredientId(),new BigDecimal("100"),input.baseUnit())),new BigDecimal(loss),"Actual batch completion");
+    }
+    ProductionModels.Document post(ProductionModels.Batch b,ProductionModels.ConfirmInput input){return tx.execute(s->production().confirm(owner,b.batchId(),ProductionService.etag(b),input));}
+    ProductionModels.Document sale(Ingredient output,String quantity,java.time.Instant at){
+        var who=new InventoryIdentity(owner.tenantId(),owner.branchId(),owner.userId(),"ORDER");
+        var request=new ProductionModels.Consumption(UUID.randomUUID(),UUID.randomUUID(),BigDecimal.ONE,at,List.of(),ProductionModels.Trigger.DONE);
+        return tx.execute(s->production().consume(who,request,new ProductionModels.ConsumptionSnapshot("{\"recipeSnapshot\":true}",List.of(new ProductionModels.Component(output.ingredientId(),new BigDecimal(quantity),output.baseUnit())))));
+    }
+    BigDecimal balance(Ingredient i){return tx.execute(s->{new InventoryRepository(jdbc).scope(owner);return jdbc.queryForObject("select coalesce((select quantity from stock_balances where tenant_id=? and branch_id=? and ingredient_id=?),0)",BigDecimal.class,owner.tenantId(),owner.branchId(),i.ingredientId());});}
+    void opening(Ingredient raw){tx.execute(s->service.opening(owner,raw.ingredientId(),new Opening(UUID.randomUUID(),new BigDecimal("1000"),new BigDecimal("2"))));}
+
+    @Test void productionThenSaleConsumesSemiFinishedOnlyAndPreservesCostAndSnapshot(){
+        var raw=create();var out=semi();opening(raw);var batch=draft(raw,out);
+        var posted=post(batch,productionInput(raw,"1000",java.time.Instant.now().minusSeconds(60),60,"0"));
+        assertThat(posted.lines()).hasSize(2);assertThat(balance(raw)).isEqualByComparingTo("900");assertThat(balance(out)).isEqualByComparingTo("1000");
+        assertThat(tx.execute(s->service.get(owner,out.ingredientId())).avgCost()).isEqualByComparingTo("0.20");
+        var consumed=sale(out,"150",java.time.Instant.now());assertThat(consumed.warnings()).isEmpty();
+        assertThat(balance(out)).isEqualByComparingTo("850");assertThat(balance(raw)).isEqualByComparingTo("900");
+        assertThat(tx.execute(s->production().lots(owner,out.ingredientId())).getFirst().remainingQuantity()).isEqualByComparingTo("850");
+        assertThat(tx.execute(s->production().batch(owner,batch.batchId())).recipe().recipeId()).isEqualTo(batch.recipe().recipeId());
+    }
+    @Test void fefoSplitsAcrossLotsAndNeverAllocatesExpiredStock(){
+        var raw=create();var out=semi();opening(raw);var at=java.time.Instant.now().minusSeconds(60);
+        var early=draft(raw,out);post(early,productionInput(raw,"1000",at,10,"0"));
+        var late=draft(raw,out);post(late,productionInput(raw,"1000",at,20,"0"));
+        sale(out,"1500",java.time.Instant.now());
+        var lots=tx.execute(s->production().lots(owner,out.ingredientId()));assertThat(lots.get(0).remainingQuantity()).isEqualByComparingTo("0");assertThat(lots.get(1).remainingQuantity()).isEqualByComparingTo("500");
+        var expiredOut=semi();post(draft(raw,expiredOut),productionInput(raw,"1000",java.time.Instant.now().minusSeconds(7200),60,"0"));
+        var consumed=sale(expiredOut,"100",java.time.Instant.now());assertThat(consumed.warnings()).anyMatch(v->v.startsWith("PENDING_LOT"));
+        assertThat(tx.execute(s->production().lots(owner,expiredOut.ingredientId())).getFirst().remainingQuantity()).isEqualByComparingTo("1000");
+    }
+    @Test void negativeStockAndLateBatchReconcileWithoutASecondSaleMovement(){
+        var raw=create();var out=semi();opening(raw);var saleAt=java.time.Instant.now().minusSeconds(30);
+        var consumed=sale(out,"100",saleAt);assertThat(balance(out)).isEqualByComparingTo("-100");assertThat(consumed.warnings()).anyMatch(v->v.startsWith("NEGATIVE_STOCK"));
+        assertThat(consumed.lines().getFirst().unitCost()).isNull();
+        post(draft(raw,out),productionInput(raw,"1000",saleAt.minusSeconds(60),60,"0"));
+        assertThat(balance(out)).isEqualByComparingTo("900");
+        assertThat(tx.<List<ProductionModels.Deficit>>execute(s->production().deficits(owner))).isEmpty();
+        var before=tx.execute(s->{new InventoryRepository(jdbc).scope(owner);return jdbc.queryForObject("select count(*) from stock_movements where tenant_id=? and ingredient_id=?",Long.class,owner.tenantId(),out.ingredientId());});
+        assertThat(tx.<Integer>execute(s->production().resolveCosts(owner))).isEqualTo(1);
+        var resolved=tx.execute(s->production().document(owner,consumed.documentId()));assertThat(resolved.lines().getFirst().unitCost()).isEqualByComparingTo("0.20");
+        var after=tx.execute(s->{new InventoryRepository(jdbc).scope(owner);return jdbc.queryForObject("select count(*) from stock_movements where tenant_id=? and ingredient_id=?",Long.class,owner.tenantId(),out.ingredientId());});assertThat(before).isEqualTo(after);
+    }
+    @Test void newProductionAfterConsumptionCannotFabricateHistoricalLotTrace(){
+        var raw=create();var out=semi();opening(raw);var at=java.time.Instant.now().minusSeconds(60);sale(out,"100",at);
+        post(draft(raw,out),productionInput(raw,"1000",java.time.Instant.now().minusSeconds(1),60,"0"));
+        assertThat(tx.<List<ProductionModels.Deficit>>execute(s->production().deficits(owner))).hasSize(1);
+        assertThat(tx.execute(s->production().lots(owner,out.ingredientId())).getFirst().remainingQuantity()).isEqualByComparingTo("1000");
+    }
+    @Test void pendingCostsResolveAfterActualAcquisitionAndRemainBlankInStockExport(){
+        var raw=create();var out=semi();var posted=post(draft(raw,out),productionInput(raw,"1000",java.time.Instant.now().minusSeconds(60),60,"0"));
+        assertThat(posted.lines()).allMatch(l->l.unitCost()==null);
+        var query=new StockQueryService(new InventoryRepository(jdbc),new com.bf.inventory.repository.StockQueryRepository(jdbc),10000);
+        assertThat(tx.execute(s->query.balance(owner,out.ingredientId())).stockValue()).isNull();
+        assertThat(tx.<byte[]>execute(s->query.exportBalances(owner,out.ingredientCode(),true,null))).isNotEmpty();
+        var purchases=purchases();var receipt=tx.execute(s->purchases.create(owner,UUID.randomUUID(),input(raw.ingredientId(),"1000","2","PAID",null)));confirm(purchases,receipt,true);
+        assertThat(tx.<Integer>execute(s->production().resolveCosts(owner))).isEqualTo(2);
+        var resolved=tx.execute(s->production().document(owner,posted.documentId()));assertThat(resolved.lines()).allMatch(l->l.unitCost()!=null);
+        assertThat(tx.execute(s->service.get(owner,out.ingredientId())).avgCost()).isEqualByComparingTo("0.20");
+        assertThat(tx.<Integer>execute(s->production().resolveCosts(owner))).isZero();
+    }
+    @Test void yieldLossAndFailedBatchAreNotDoubleWrittenAsWaste(){
+        var raw=create();var out=semi();opening(raw);
+        post(draft(raw,out),productionInput(raw,"900",java.time.Instant.now().minusSeconds(60),60,"20"));
+        assertThat(tx.execute(s->service.get(owner,out.ingredientId())).avgCost()).isEqualByComparingTo("0.20");
+        var failed=post(draft(raw,out),productionInput(raw,"0",java.time.Instant.now().minusSeconds(60),60,"0"));
+        assertThat(failed.lines()).hasSize(1);assertThat(failed.abnormalLoss()).isEqualByComparingTo("200");
+        assertThat(balance(raw)).isEqualByComparingTo("800");assertThat(balance(out)).isEqualByComparingTo("900");
+    }
+    @Test void productionConfirmIsIdempotentUnderConcurrentRetry()throws Exception{
+        var raw=create();var out=semi();opening(raw);var batch=draft(raw,out);var request=productionInput(raw,"1000",java.time.Instant.now().minusSeconds(60),60,"0");
+        try(var pool=Executors.newFixedThreadPool(2)){
+            Callable<ProductionModels.Document> call=()->post(batch,request);var a=pool.submit(call);var b=pool.submit(call);assertThat(a.get().documentId()).isEqualTo(b.get().documentId());
+        }
+        assertThat(balance(raw)).isEqualByComparingTo("900");assertThat(balance(out)).isEqualByComparingTo("1000");
+        var changed=new ProductionModels.ConfirmInput(request.confirmKey(),new BigDecimal("900"),request.producedAt(),request.expiresAt(),request.inputs(),BigDecimal.ZERO,"Changed");
+        assertThatThrownBy(()->post(batch,changed)).hasMessageContaining("different content");
+    }
+    @Test void productionTransactionRollsBackAllStockAndLotWrites(){
+        var raw=create();var out=semi();opening(raw);var b=draft(raw,out);var request=productionInput(raw,"1000",java.time.Instant.now().minusSeconds(60),60,"0");
+        assertThatThrownBy(()->tx.execute(s->{production().confirm(owner,b.batchId(),ProductionService.etag(b),request);throw new IllegalStateException("Simulated post failure");})).isInstanceOf(IllegalStateException.class);
+        assertThat(balance(raw)).isEqualByComparingTo("1000");assertThat(balance(out)).isZero();assertThat(tx.<List<ProductionModels.Lot>>execute(s->production().lots(owner,out.ingredientId()))).isEmpty();
+        assertThat(tx.execute(s->production().batch(owner,b.batchId())).status()).isEqualTo("DRAFT");
+    }
+    @Test void unusedBatchCanBeReversedButConsumedBatchCannot(){
+        var raw=create();var out=semi();opening(raw);var b=draft(raw,out);post(b,productionInput(raw,"1000",java.time.Instant.now().minusSeconds(60),60,"0"));
+        tx.execute(s->production().reverse(owner,b.batchId(),new ProductionModels.Reversal(UUID.randomUUID(),"Wrong document, no physical preparation")));
+        assertThat(balance(raw)).isEqualByComparingTo("1000");assertThat(balance(out)).isZero();
+        var next=draft(raw,out);post(next,productionInput(raw,"1000",java.time.Instant.now().minusSeconds(60),60,"0"));sale(out,"100",java.time.Instant.now());
+        assertThatThrownBy(()->tx.execute(s->production().reverse(owner,next.batchId(),new ProductionModels.Reversal(UUID.randomUUID(),"Cannot restore consumed product")))).hasMessageContaining("Subsequent");
+    }
+    @Test void expiredLotWasteHasOneStockEffectAndDoesNotReturnRawInputs(){
+        var raw=create();var out=semi();opening(raw);post(draft(raw,out),productionInput(raw,"1000",java.time.Instant.now().minusSeconds(7200),60,"0"));
+        var lot=tx.execute(s->production().lots(owner,out.ingredientId())).getFirst();var request=new ProductionModels.Waste(UUID.randomUUID(),new BigDecimal("1000"),"EXPIRED");
+        var first=tx.execute(s->production().waste(owner,lot.lotId(),request));var retry=tx.execute(s->production().waste(owner,lot.lotId(),request));
+        assertThat(first.documentId()).isEqualTo(retry.documentId());assertThat(balance(out)).isZero();assertThat(balance(raw)).isEqualByComparingTo("900");
+    }
+    @Test void productionIsBranchAndTenantScopedAndPostedHistoryIsImmutable(){
+        var raw=create();var out=semi();opening(raw);var b=draft(raw,out);post(b,productionInput(raw,"1000",java.time.Instant.now().minusSeconds(60),60,"0"));
+        var other=new InventoryIdentity(owner.tenantId(),UUID.randomUUID(),owner.userId(),"OWNER");assertThatThrownBy(()->tx.execute(s->production().batch(other,b.batchId()))).hasMessageContaining("not found");
+        var foreign=new InventoryIdentity(UUID.randomUUID(),owner.branchId(),owner.userId(),"OWNER");assertThatThrownBy(()->tx.execute(s->production().batch(foreign,b.batchId()))).hasMessageContaining("not found");
+        assertThatThrownBy(()->tx.execute(s->{new InventoryRepository(jdbc).scope(owner);jdbc.update("update production_batches set status='DRAFT' where batch_id=?",b.batchId());return null;})).isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+    @Test void semiFinishedOpeningIsForbiddenAndDraftCancelNeverChangesStock(){
+        var raw=create();var out=semi();assertThatThrownBy(()->tx.execute(s->service.opening(owner,out.ingredientId(),new Opening(UUID.randomUUID(),BigDecimal.ONE,BigDecimal.ONE)))).hasMessageContaining("production batches");
+        var b=draft(raw,out);tx.execute(s->{production().cancel(owner,b.batchId(),ProductionService.etag(b));return null;});
+        assertThat(balance(raw)).isZero();assertThat(balance(out)).isZero();
+        assertThatThrownBy(()->post(b,productionInput(raw,"1000",java.time.Instant.now().minusSeconds(60),60,"0"))).hasMessageContaining("Batch changed");
+    }
+    @Test void multilevelProductionConsumesStockedIntermediateInsteadOfExplodingItsRawRecipe(){
+        var raw=create();var intermediate=semi();var out=semi();opening(raw);
+        var at=java.time.Instant.now().minusSeconds(60);post(draft(raw,intermediate),productionInput(raw,"1000",at,60,"0"));
+        post(draft(intermediate,out),productionInput(intermediate,"200",at.plusSeconds(1),60,"0"));
+        assertThat(balance(raw)).isEqualByComparingTo("900");assertThat(balance(intermediate)).isEqualByComparingTo("900");assertThat(balance(out)).isEqualByComparingTo("200");
+        assertThat(tx.execute(s->service.get(owner,out.ingredientId())).avgCost()).isEqualByComparingTo("0.10");
+    }
+    @Test void normalYieldLossIsAbsorbedIntoActualGoodOutputCost(){
+        var raw=create();var out=semi();opening(raw);post(draft(raw,out),productionInput(raw,"900",java.time.Instant.now().minusSeconds(60),60,"0"));
+        assertThat(balance(raw)).isEqualByComparingTo("900");assertThat(balance(out)).isEqualByComparingTo("900");
+        assertThat(tx.execute(s->service.get(owner,out.ingredientId())).avgCost()).isEqualByComparingTo("0.22");
+    }
+    @Test void consumptionSourcePartIsExactlyOnceAndCannotChangeTriggerOrQuantity(){
+        var raw=create();var out=semi();opening(raw);post(draft(raw,out),productionInput(raw,"1000",java.time.Instant.now().minusSeconds(60),60,"0"));
+        var who=new InventoryIdentity(owner.tenantId(),owner.branchId(),owner.userId(),"ORDER");
+        var request=new ProductionModels.Consumption(UUID.randomUUID(),UUID.randomUUID(),BigDecimal.ONE,java.time.Instant.now(),List.of(),ProductionModels.Trigger.DONE);
+        var snapshot=new ProductionModels.ConsumptionSnapshot("{\"version\":1}",List.of(new ProductionModels.Component(out.ingredientId(),new BigDecimal("100"),"ml")));
+        var first=tx.execute(s->production().consume(who,request,snapshot));var replay=tx.execute(s->production().consume(who,request,snapshot));
+        assertThat(first.documentId()).isEqualTo(replay.documentId());assertThat(balance(out)).isEqualByComparingTo("900");
+        var changed=new ProductionModels.Consumption(request.sourcePartId(),request.variantId(),BigDecimal.TEN,request.occurredAt(),List.of(),ProductionModels.Trigger.SENT_WITHOUT_KDS);
+        assertThatThrownBy(()->tx.execute(s->production().consume(who,changed,snapshot))).hasMessageContaining("different content");
+    }
+    @Test void shelfLifePolicyCanChangeWithoutExtendingExistingLotExpiry(){
+        var raw=create();var out=semi();opening(raw);post(draft(raw,out),productionInput(raw,"1000",java.time.Instant.now().minusSeconds(60),60,"0"));
+        var oldLot=tx.execute(s->production().lots(owner,out.ingredientId())).getFirst();
+        var patch=new PatchIngredient();patch.setShelfLifeMinutes(240);
+        tx.execute(s->service.patch(owner,out.ingredientId(),InventoryService.etag(service.get(owner,out.ingredientId())),patch));
+        assertThat(tx.execute(s->service.get(owner,out.ingredientId())).shelfLifeMinutes()).isEqualTo(240);
+        assertThat(tx.execute(s->production().lots(owner,out.ingredientId())).getFirst().expiresAt()).isEqualTo(oldLot.expiresAt());
+        assertThatThrownBy(()->tx.execute(s->{new InventoryRepository(jdbc).scope(owner);jdbc.update("update production_lots set expires_at=expires_at+interval '1 hour' where lot_id=?",oldLot.lotId());return null;})).isInstanceOf(org.springframework.dao.DataAccessException.class);
     }
     @Test void tenantAndBranchRlsFailClosedAndConnectionDoesNotLeak() {
         var i=create();

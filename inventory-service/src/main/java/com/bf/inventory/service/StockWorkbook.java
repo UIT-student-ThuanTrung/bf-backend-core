@@ -45,7 +45,7 @@ public final class StockWorkbook {
             } else {
                 xml.writeAttribute("t","inlineStr");xml.writeStartElement("is");xml.writeStartElement("t");
                 xml.writeAttribute("xml","http://www.w3.org/XML/1998/namespace","space","preserve");
-                String text=value instanceof BigDecimal d?d.toPlainString():String.valueOf(value);
+                String text=value==null?"":value instanceof BigDecimal d?d.toPlainString():String.valueOf(value);
                 StringBuilder safe=new StringBuilder();text.codePoints().forEach(c->{if(c==9||c==10||c==13||(c>=32&&c<=0xD7FF)||(c>=0xE000&&c<=0xFFFD)||(c>=0x10000&&c<=0x10FFFF))safe.appendCodePoint(c);else safe.append('\uFFFD');});
                 xml.writeCharacters(safe.toString());xml.writeEndElement();xml.writeEndElement();
             }

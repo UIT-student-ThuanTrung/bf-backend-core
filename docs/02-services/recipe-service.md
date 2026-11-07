@@ -1,5 +1,11 @@
 # 🧪 Dịch Vụ Định Lượng & Công Thức Món (recipe-service)
 
+> **Bổ sung US-42 ngày 07/11/2026:** owner `INGREDIENT` và yield sản xuất đã có
+> trong V4; graph chặn vòng lặp/độ sâu quá 3, gồm các mốc hiệu lực tương lai.
+> Inventory V7 quản lý mẻ thực tế/lô/FEFO và tiêu hao BTP qua ingress Order riêng.
+> Không trừ lại RAW khi xuất BTP. Xem [as-built sản xuất](../../../bf-product-docs/analysis/as-built/semi-finished-production.md).
+> UI và producer Order/Kitchen/outbox chưa có; chưa phải luồng POS/KDS E2E hoàn chỉnh.
+
 > **Bổ sung 07/11/2026 — UC-07 A2:** API công thức Size đã hỗ trợ `optionPolicies`
 > để ấn định lượng nguyên liệu nền theo tùy chọn, NO_CHANGE tường minh và snapshot
 > cùng phiên bản (Flyway V3). Catalog cung cấp metadata nhóm để kiểm tra lựa chọn;
@@ -14,8 +20,9 @@
 > để biết API publish/current/history và dự toán Size + Topping được chọn.
 > Phần bên dưới mô tả **API/bảng legacy theo Product** còn được giữ cho consumer cũ.
 > V2 không tự gán công thức cũ cho Size; chỉ chuyển khi có ánh xạ cụ thể.
-> Bán thành phẩm P2, UI và writer tiêu hao chưa được triển khai. Mapping lượng
-> cuối đã bổ sung ngày 07/11 như ghi chú trên. API dự toán chỉ đọc, không trừ/giữ tồn kho.
+> Bán thành phẩm P2 và Inventory ingress đã bổ sung ngày 07/11 như ghi chú trên;
+> UI và producer Order/Kitchen/outbox chưa triển khai. Mapping lượng cuối đã có.
+> API dự toán chỉ đọc, không trừ/giữ tồn kho.
 
 > [!NOTE]
 > **Cổng chạy cục bộ:** `inventory-service` mặc định dùng cổng `8086`; Recipe và API Gateway mặc định gọi `http://localhost:8086`. Adminer dùng cổng máy chủ `8085`, ánh xạ tới cổng `8080` trong container (`8085:8080`), nên hai dịch vụ không xung đột ở cấu hình mặc định. Nếu đổi `PORT` của Inventory, cần đặt `INVENTORY_SERVICE_URL` tương ứng cho Recipe và Gateway; không dùng cổng máy chủ đã được dịch vụ khác chiếm dụng. Các cổng mặc định này áp dụng khi chạy ứng dụng trực tiếp trên máy; nếu chạy trong container, URL phải dùng hostname và cổng có thể truy cập từ container gọi.

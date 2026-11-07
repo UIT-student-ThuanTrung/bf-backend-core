@@ -26,7 +26,7 @@ public class InventoryRepository {
         r.getObject("ingredient_id",UUID.class),r.getObject("tenant_id",UUID.class),r.getString("ingredient_code"),
         r.getString("name"),r.getString("kind"),r.getString("base_unit"),r.getString("group_name"),
         r.getObject("default_supplier_id",UUID.class),r.getBigDecimal("avg_cost"),r.getBigDecimal("min_stock"),
-        r.getBoolean("is_active"),r.getLong("version"),List.of());
+        r.getBoolean("is_active"),r.getLong("version"),List.of(),r.getObject("shelf_life_minutes",Integer.class));
     public Ingredient get(UUID tenant,UUID id,boolean lock) {
         var rows=jdbc.query("select * from ingredients where tenant_id=? and ingredient_id=?"+(lock?" for update":""),mapper,tenant,id);
         if(rows.isEmpty()) throw new InventoryException(404,"Ingredient not found");
@@ -36,7 +36,7 @@ public class InventoryRepository {
         return withUnits(i,units);
     }
     private Ingredient withUnits(Ingredient i,List<Unit> units) {
-        return new Ingredient(i.ingredientId(),i.tenantId(),i.ingredientCode(),i.name(),i.kind(),i.baseUnit(),i.groupName(),i.defaultSupplierId(),i.avgCost(),i.minStock(),i.isActive(),i.version(),units);
+        return new Ingredient(i.ingredientId(),i.tenantId(),i.ingredientCode(),i.name(),i.kind(),i.baseUnit(),i.groupName(),i.defaultSupplierId(),i.avgCost(),i.minStock(),i.isActive(),i.version(),units,i.shelfLifeMinutes());
     }
     public Page<Ingredient> list(UUID tenant,String q,Boolean active,int page,int size) {
         String state=active==null?null:active.toString();

@@ -5,6 +5,8 @@ import java.time.Instant;
 import java.util.*;
 
 public interface VersionedRecipeRepository extends JpaRepository<Recipe, UUID> {
+    Optional<Recipe> findByTenantIdAndRecipeId(UUID tenantId, UUID recipeId);
+    List<Recipe> findByTenantIdAndOwnerTypeAndStatus(UUID tenantId, RecipeOwnerType type, String status);
     Optional<Recipe> findFirstByTenantIdAndOwnerTypeAndOwnerIdOrderByVersionDesc(UUID tenantId, RecipeOwnerType type, UUID ownerId);
     Optional<Recipe> findFirstByTenantIdAndOwnerTypeAndOwnerIdAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescVersionDesc(
             UUID tenantId, RecipeOwnerType type, UUID ownerId, String status, Instant at);

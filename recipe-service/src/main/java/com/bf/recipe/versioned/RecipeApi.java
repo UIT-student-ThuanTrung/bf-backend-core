@@ -23,13 +23,18 @@ public final class RecipeApi {
     public record OptionGroupPolicy(@NotNull UUID optionGroupId, @NotNull OptionImpact impact,
             @NotNull List<@NotNull @Valid OptionRule> options) {}
     public record PublishRequest(Instant effectiveFrom, @NotEmpty List<@NotNull @Valid LineRequest> lines,
-            List<@NotNull @Valid OptionGroupPolicy> optionPolicies) {
+            List<@NotNull @Valid OptionGroupPolicy> optionPolicies,
+            @Positive @Digits(integer = 9, fraction = 3) BigDecimal outputQuantity, @Size(max = 30) String outputUnit) {
+        public PublishRequest(Instant effectiveFrom, List<LineRequest> lines, List<OptionGroupPolicy> policies) {
+            this(effectiveFrom, lines, policies, null, null);
+        }
         public PublishRequest(Instant effectiveFrom, List<LineRequest> lines) { this(effectiveFrom, lines, List.of()); }
     }
     public record LineResponse(UUID ingredientId, BigDecimal quantity, String unit, BigDecimal wastePct,
             String stockUnit, BigDecimal conversionFactor) {}
     public record RecipeResponse(UUID recipeId, RecipeOwnerType ownerType, UUID ownerId, int version,
-            Instant effectiveFrom, String status, List<LineResponse> lines, List<OptionGroupPolicy> optionPolicies) {}
+            Instant effectiveFrom, String status, List<LineResponse> lines, List<OptionGroupPolicy> optionPolicies,
+            BigDecimal outputQuantity, String outputUnit) {}
     public record RecipeReference(UUID recipeId, RecipeOwnerType ownerType, UUID ownerId, int version) {}
     public record Deduction(UUID ingredientId, BigDecimal totalStockDeduction, String stockUnit) {}
     public record Warning(RecipeOwnerType ownerType, UUID ownerId, String message) {}
