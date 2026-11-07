@@ -25,6 +25,8 @@ class RecipeOpenApiTest {
             assertThat(doc.at("/paths/~1api~1v1~1recipes~1products~1{productId}").isMissingNode()).isFalse();
             assertThat(doc.at("/paths/~1api~1v1~1recipes~1products~1{productId}~1deductions").isMissingNode()).isFalse();
             assertThat(doc.path("components").path("schemas").isEmpty()).isFalse();
+            assertThat(doc.at("/paths/~1api~1v1~1recipes~1owners~1{ownerType}~1{ownerId}~1versions/post").isMissingNode()).isFalse();
+            assertThat(doc.at("/paths/~1api~1v1~1recipes~1variants~1{variantId}~1deductions/get").isMissingNode()).isFalse();
             String output=System.getProperty("recipe.openapi.output");
             if(output!=null) Files.writeString(Path.of(output),response.body());
         }

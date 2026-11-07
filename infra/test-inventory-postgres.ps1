@@ -10,7 +10,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path $PSScriptRoot -Parent
-$qaRoot = [IO.Path]::GetFullPath((Join-Path (Split-Path $repository -Parent) '.inventory-qa'))
+$qaRoot = [IO.Path]::GetFullPath((Join-Path (Split-Path $repository -Parent) '.local/qa/inventory'))
 $runRoot = Join-Path $qaRoot ('inventory-db-' + [guid]::NewGuid().ToString('N'))
 $dataRoot = Join-Path $runRoot 'data'
 $passwordFile = Join-Path $runRoot 'password.txt'

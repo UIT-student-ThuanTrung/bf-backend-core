@@ -1,5 +1,22 @@
 # 🧪 Dịch Vụ Định Lượng & Công Thức Món (recipe-service)
 
+> **Bổ sung 07/11/2026 — UC-07 A2:** API công thức Size đã hỗ trợ `optionPolicies`
+> để ấn định lượng nguyên liệu nền theo tùy chọn, NO_CHANGE tường minh và snapshot
+> cùng phiên bản (Flyway V3). Catalog cung cấp metadata nhóm để kiểm tra lựa chọn;
+> thiếu mapping có cảnh báo, không ngầm giữ lượng chuẩn. Topping tính riêng.
+> Xem [as-built hiện hành](../../../bf-product-docs/analysis/as-built/recipe-owner-versions.md)
+> và [addendum 3.1](../../../bf-product-docs/analysis/approved/RECIPE-OPTIONS-ADDENDUM-v3.1.md).
+
+> **Cập nhật UC-07 ngày 06/11/2026:** service đã bổ sung công thức theo Size
+> (`PRODUCT_VARIANT`) và Topping (`OPTION_ITEM`) trong bảng `recipes`/`recipe_lines`,
+> có phiên bản, hiệu lực và hao hụt. Xem tài liệu hiện hành
+> [recipe-owner-versions](../../../bf-product-docs/analysis/as-built/recipe-owner-versions.md)
+> để biết API publish/current/history và dự toán Size + Topping được chọn.
+> Phần bên dưới mô tả **API/bảng legacy theo Product** còn được giữ cho consumer cũ.
+> V2 không tự gán công thức cũ cho Size; chỉ chuyển khi có ánh xạ cụ thể.
+> Bán thành phẩm P2, UI và writer tiêu hao chưa được triển khai. Mapping lượng
+> cuối đã bổ sung ngày 07/11 như ghi chú trên. API dự toán chỉ đọc, không trừ/giữ tồn kho.
+
 > [!NOTE]
 > **Cổng chạy cục bộ:** `inventory-service` mặc định dùng cổng `8086`; Recipe và API Gateway mặc định gọi `http://localhost:8086`. Adminer dùng cổng máy chủ `8085`, ánh xạ tới cổng `8080` trong container (`8085:8080`), nên hai dịch vụ không xung đột ở cấu hình mặc định. Nếu đổi `PORT` của Inventory, cần đặt `INVENTORY_SERVICE_URL` tương ứng cho Recipe và Gateway; không dùng cổng máy chủ đã được dịch vụ khác chiếm dụng. Các cổng mặc định này áp dụng khi chạy ứng dụng trực tiếp trên máy; nếu chạy trong container, URL phải dùng hostname và cổng có thể truy cập từ container gọi.
 

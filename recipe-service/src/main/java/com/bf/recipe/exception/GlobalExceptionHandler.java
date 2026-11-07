@@ -18,6 +18,11 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @Slf4j
 public class GlobalExceptionHandler extends BaseGlobalExceptionHandler {
 
+    @ExceptionHandler(jakarta.validation.ConstraintViolationException.class)
+    public ResponseEntity<ApiResponse<Void>> handleConstraintViolation(jakarta.validation.ConstraintViolationException ex) {
+        return ResponseEntity.badRequest().body(ApiResponse.error(400, "Tham số không hợp lệ"));
+    }
+
     @ExceptionHandler(InvalidRecipeException.class)
     public ResponseEntity<ApiResponse<Void>> handleInvalidRecipe(InvalidRecipeException ex) {
         ApiResponse<Void> response = ApiResponse.error(
