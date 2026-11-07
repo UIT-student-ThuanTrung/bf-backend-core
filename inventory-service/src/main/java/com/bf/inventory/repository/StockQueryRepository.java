@@ -36,7 +36,7 @@ public class StockQueryRepository {
         var content=jdbc.query("""
             select i.ingredient_id,cast(? as uuid) as branch_id,i.ingredient_code,i.name,i.base_unit,
               coalesce(b.quantity,0) as quantity,i.avg_cost,i.min_stock,
-              round(coalesce(b.quantity,0)*i.avg_cost,0) as stock_value,
+              case when exists(select 1 from production_pending_costs pc where pc.tenant_id=i.tenant_id and pc.ingredient_id=i.ingredient_id and not pc.resolved) then null else round(coalesce(b.quantity,0)*i.avg_cost,0) end as stock_value,
               coalesce(b.quantity,0)<i.min_stock as below_min,i.is_active
             """+BALANCES+" order by i.name,i.ingredient_id limit ? offset ?",BALANCE,args.toArray());
         return new Page<>(content,page,size,count,(count+size-1)/size);
@@ -45,7 +45,7 @@ public class StockQueryRepository {
         var result=jdbc.query("""
             select i.ingredient_id,cast(? as uuid) as branch_id,i.ingredient_code,i.name,i.base_unit,
               coalesce(b.quantity,0) as quantity,i.avg_cost,i.min_stock,
-              round(coalesce(b.quantity,0)*i.avg_cost,0) as stock_value,
+              case when exists(select 1 from production_pending_costs pc where pc.tenant_id=i.tenant_id and pc.ingredient_id=i.ingredient_id and not pc.resolved) then null else round(coalesce(b.quantity,0)*i.avg_cost,0) end as stock_value,
               coalesce(b.quantity,0)<i.min_stock as below_min,i.is_active
             from ingredients i left join stock_balances b
               on b.tenant_id=i.tenant_id and b.ingredient_id=i.ingredient_id and b.branch_id=?
@@ -63,7 +63,7 @@ public class StockQueryRepository {
         if(to!=null) { where+=" and created_at<?";args.add(Timestamp.from(to)); }
         long count=jdbc.queryForObject("select count(*) from stock_movements"+where,Long.class,args.toArray());
         args.add(size);args.add((long)page*size);
-        var content=jdbc.query("select m.*,coalesce((select a.effective_cost from inventory_valuation_adjustments a where a.tenant_id=m.tenant_id and a.movement_id=m.movement_id order by a.created_at desc,a.adjustment_id desc limit 1),m.cost_at_moment) as effective_cost,coalesce((select sum(a.value_delta) from inventory_valuation_adjustments a where a.tenant_id=m.tenant_id and a.movement_id=m.movement_id),0) as valuation_adjustment from stock_movements m"+where+" order by created_at desc,movement_id desc limit ? offset ?",
+        var content=jdbc.query("select m.*,coalesce((select c.unit_cost from production_cost_resolutions c where c.tenant_id=m.tenant_id and c.branch_id=m.branch_id and c.line_id=m.process_line_id),(select a.effective_cost from inventory_valuation_adjustments a where a.tenant_id=m.tenant_id and a.movement_id=m.movement_id order by a.created_at desc,a.adjustment_id desc limit 1),m.cost_at_moment) as effective_cost,coalesce((select sum(a.value_delta) from inventory_valuation_adjustments a where a.tenant_id=m.tenant_id and a.movement_id=m.movement_id),0) as valuation_adjustment from stock_movements m"+where+" order by created_at desc,movement_id desc limit ? offset ?",
             (r,n)->new Movement(r.getString("movement_id"),r.getObject("branch_id",UUID.class),r.getObject("ingredient_id",UUID.class),
                 r.getBigDecimal("qty_change"),r.getBigDecimal("balance_after"),r.getString("reason"),r.getString("ref_type"),
                 r.getObject("ref_id",UUID.class),r.getBigDecimal("cost_at_moment"),r.getTimestamp("created_at").toInstant(),r.getObject("created_by",UUID.class),r.getBigDecimal("effective_cost"),r.getBigDecimal("valuation_adjustment")),args.toArray());

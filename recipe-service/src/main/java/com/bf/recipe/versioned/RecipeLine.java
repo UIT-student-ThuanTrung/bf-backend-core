@@ -10,6 +10,7 @@ import java.util.UUID;
         columnNames = {"tenant_id", "recipe_id", "ingredient_id"}))
 @Getter @Setter @NoArgsConstructor
 public class RecipeLine extends BaseTenantEntity {
+    @Column(name = "ingredient_kind", nullable = false, length = 15) private String ingredientKind = "RAW";
     @Id @Column(name = "recipe_line_id") private UUID recipeLineId;
     @Column(name = "recipe_id", nullable = false) private UUID recipeId;
     @Column(name = "ingredient_id", nullable = false) private UUID ingredientId;

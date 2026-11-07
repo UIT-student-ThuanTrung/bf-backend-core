@@ -71,6 +71,7 @@ public class PurchaseService {
         if(input.paymentMode().equals("DEBT")&&input.supplierId()==null)throw new InventoryException(400,"Debt requires a supplier");
         for(var line:input.lines()) {
             var ingredient=inventory.get(who.tenantId(),line.ingredientId(),false);
+            if("SEMI_FINISHED".equals(ingredient.kind()))throw new InventoryException(409,"Receive semi-finished goods through production lots, not untracked purchase receipts");
             if(!ingredient.isActive())throw new InventoryException(409,"Inactive ingredient cannot be selected");
             if(line.unitPrice().signum()==0&&(line.zeroPriceReason()==null||line.zeroPriceReason().isBlank()))throw new InventoryException(400,"Zero-price line requires a reason");
         }

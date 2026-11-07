@@ -21,7 +21,7 @@ public class VersionedRecipeController {
     @PostMapping("/owners/{ownerType}/{ownerId}/versions")
     @PreAuthorize("hasAnyRole('OWNER','MANAGER')")
     @Operation(summary = "Phát hành phiên bản công thức cho Size hoặc Topping (UC-07)",
-            description = "Không ghi đè phiên bản cũ. Công thức Size xác nhận DISPLAY_ONLY hoặc ADJUSTS_BASE cho mỗi nhóm có tùy chọn thường; ADJUSTS_BASE phải cấu hình NO_CHANGE hoặc SET_QUANTITIES cho mỗi lựa chọn. effectiveFrom mặc định thời điểm lưu. INGREDIENT thuộc P2, chưa hỗ trợ.")
+            description = "Không ghi đè phiên bản cũ. Size cấu hình optionPolicies; INGREDIENT là bán thành phẩm và cần outputQuantity/outputUnit trong đơn vị kho. Công thức sản xuất chặn vòng lặp, độ sâu tối đa 3. effectiveFrom mặc định thời điểm lưu.")
     public ApiResponse<RecipeResponse> publish(@PathVariable RecipeOwnerType ownerType, @PathVariable UUID ownerId,
             @Valid @RequestBody PublishRequest request) {
         return ApiResponse.success(service.publish(ownerType, ownerId, request));

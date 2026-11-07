@@ -27,7 +27,7 @@ import static org.springframework.security.test.web.servlet.setup.SecurityMockMv
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-@SpringBootTest
+@SpringBootTest(properties = "INVENTORY_RECIPE_SECRET=test-production-reader-only")
 class VersionedRecipeIntegrationTest {
     @DynamicPropertySource static void database(DynamicPropertyRegistry properties) {
         String url = System.getenv("INVENTORY_TEST_JDBC_URL");
@@ -350,5 +350,49 @@ class VersionedRecipeIntegrationTest {
                 UUID.randomUUID(),true,List.of(option),List.of(changed)));
         when(catalog.get(OPTION_ITEM,option)).thenReturn(new RecipeOwnerClient.Owner(OPTION_ITEM,option,null,true,List.of()));
         read(preview(option),tenant,"CASHIER").andExpect(status().isBadRequest());
+    }
+    void semi(UUID id){when(inventory.getRawMaterialByIdOrThrow(id)).thenReturn(new RawMaterialDto(id,"PREP","Prepared","g",null,null,true,"SEMI_FINISHED"));}
+    PublishRequest productionRequest(UUID component, Instant at){return new PublishRequest(at,List.of(new LineRequest(component,new BigDecimal("100"),"g",BigDecimal.ZERO,null)),List.of(),new BigDecimal("1000"),"g");}
+    @Test @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="INVENTORY_TEST_JDBC_URL",matches=".+")
+    void productionRecipeRequiresYieldAndRejectsDirectAndIndirectCycles()throws Exception{
+        UUID a=UUID.randomUUID(),b=UUID.randomUUID();semi(a);semi(b);
+        publishRequest(INGREDIENT,a,productionRequest(material,past),"OWNER").andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.outputQuantity").value(1000));
+        publishRequest(INGREDIENT,a,productionRequest(a,past),"OWNER").andExpect(status().isBadRequest());
+        publishRequest(INGREDIENT,a,productionRequest(b,past),"OWNER").andExpect(status().isOk());
+        publishRequest(INGREDIENT,b,productionRequest(a,past),"OWNER").andExpect(status().isBadRequest());
+        publish(INGREDIENT,a,past,List.of(line("30","0")),"OWNER").andExpect(status().isBadRequest());
+        publishRequest(INGREDIENT,material,productionRequest(a,past),"OWNER").andExpect(status().isBadRequest());
+    }
+    @Test @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="INVENTORY_TEST_JDBC_URL",matches=".+")
+    void productionDepthAndFutureCyclesAreValidatedBeforePublish()throws Exception{
+        UUID a=UUID.randomUUID(),b=UUID.randomUUID(),c=UUID.randomUUID(),d=UUID.randomUUID();for(UUID id:List.of(a,b,c,d))semi(id);
+        publishRequest(INGREDIENT,d,productionRequest(material,past),"OWNER").andExpect(status().isOk());
+        publishRequest(INGREDIENT,c,productionRequest(d,past),"OWNER").andExpect(status().isOk());
+        publishRequest(INGREDIENT,b,productionRequest(c,past),"OWNER").andExpect(status().isOk());
+        publishRequest(INGREDIENT,a,productionRequest(b,past),"OWNER").andExpect(status().isBadRequest());
+        UUID x=UUID.randomUUID(),y=UUID.randomUUID();semi(x);semi(y);
+        publishRequest(INGREDIENT,y,productionRequest(x,Instant.parse("2099-01-01T00:00:00Z")),"OWNER").andExpect(status().isOk());
+        publishRequest(INGREDIENT,x,productionRequest(y,past),"OWNER").andExpect(status().isBadRequest());
+    }
+    @Test @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="INVENTORY_TEST_JDBC_URL",matches=".+")
+    void internalProductionReadUsesDedicatedCredentialAndTenant()throws Exception{
+        UUID id=UUID.randomUUID();semi(id);
+        var created=json.readTree(publishRequest(INGREDIENT,id,productionRequest(material,past),"OWNER").andExpect(status().isOk()).andReturn().getResponse().getContentAsString());
+        String path="/internal/recipes/production/"+created.path("data").path("recipeId").asText();
+        mvc.perform(get(path).header("X-Tenant-Id",tenant)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).header("X-Tenant-Id",tenant).header("X-Internal-Secret","wrong-test-only")).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).header("X-Tenant-Id",tenant).header("X-Internal-Secret","test-production-reader-only")).andExpect(status().isOk()).andExpect(jsonPath("$.data.ownerType").value("INGREDIENT"));
+        mvc.perform(get(path).header("X-Tenant-Id",UUID.randomUUID()).header("X-Internal-Secret","test-production-reader-only")).andExpect(status().isNotFound());
+    }
+    @Test @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="INVENTORY_TEST_JDBC_URL",matches=".+")
+    void concurrentProductionPublishesCannotCommitAMutualCycle()throws Exception{
+        UUID a=UUID.randomUUID(),b=UUID.randomUUID();semi(a);semi(b);
+        var barrier=new java.util.concurrent.CyclicBarrier(2);
+        try(var workers=java.util.concurrent.Executors.newFixedThreadPool(2)){
+            var first=workers.submit(()->{barrier.await();return publishRequest(INGREDIENT,a,productionRequest(b,past),"OWNER").andReturn().getResponse().getStatus();});
+            var second=workers.submit(()->{barrier.await();return publishRequest(INGREDIENT,b,productionRequest(a,past),"OWNER").andReturn().getResponse().getStatus();});
+            assertThat(List.of(first.get(),second.get())).containsExactlyInAnyOrder(200,400);
+        }
     }
 }

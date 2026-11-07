@@ -32,6 +32,9 @@ public class InventoryService {
     }
     public Ingredient create(InventoryIdentity who,CreateIngredient request) {
         scope(who,true); UUID id=UUID.randomUUID(); String name=request.name().trim();
+        String kind=request.kind()==null?"RAW":request.kind();
+        if(("SEMI_FINISHED".equals(kind) && request.shelfLifeMinutes()==null) || ("RAW".equals(kind)&&request.shelfLifeMinutes()!=null))
+            throw new InventoryException(400,"Semi-finished ingredients require shelfLifeMinutes; RAW must not set it");
         if(name.isBlank()) throw new InventoryException(400,"Name is required");
         warnName(who.tenantId(),name,id,request.allowDuplicateName());
         var names=new HashSet<String>();
@@ -39,8 +42,8 @@ public class InventoryService {
             if(!names.add(u.unitName().trim().toLowerCase(Locale.ROOT))) throw new InventoryException(400,"Duplicate conversion unit");
             if(u.unitName().trim().equalsIgnoreCase(request.baseUnit().trim()) && u.factorToBase().compareTo(BigDecimal.ONE)!=0) throw new InventoryException(400,"Base unit factor must be one");
         }
-        repo.jdbc().update("insert into ingredients(ingredient_id,tenant_id,ingredient_code,name,base_unit,group_name,default_supplier_id,min_stock) values (?,?,?,?,?,?,?,?)",
-            id,who.tenantId(),request.ingredientCode().toUpperCase(Locale.ROOT),name,request.baseUnit().trim(),request.groupName(),request.defaultSupplierId(),request.minStock());
+        repo.jdbc().update("insert into ingredients(ingredient_id,tenant_id,ingredient_code,name,base_unit,group_name,default_supplier_id,min_stock,kind,shelf_life_minutes) values (?,?,?,?,?,?,?,?,?,?)",
+            id,who.tenantId(),request.ingredientCode().toUpperCase(Locale.ROOT),name,request.baseUnit().trim(),request.groupName(),request.defaultSupplierId(),request.minStock(),kind,request.shelfLifeMinutes());
         for(var u:request.units()) repo.jdbc().update("insert into ingredient_units(tenant_id,ingredient_id,unit_name,factor_to_base) values (?,?,?,?)",who.tenantId(),id,u.unitName().trim(),u.factorToBase());
         return repo.get(who.tenantId(),id,false);
     }
@@ -53,10 +56,11 @@ public class InventoryService {
         if(match==null) throw new InventoryException(428,"If-Match required");
         if(!etag(old).equals(match)) throw new InventoryException(412,"Ingredient changed; reload before editing");
         String name=request.name()==null?old.name():request.name().trim();
+        if(request.shelfLifeMinutes()!=null&&!old.kind().equals("SEMI_FINISHED"))throw new InventoryException(400,"Shelf life is configured only for semi-finished ingredients");
         if(name.isBlank()) throw new InventoryException(400,"Name is required");
         warnName(who.tenantId(),name,id,request.allowDuplicateName());
-        repo.jdbc().update("update ingredients set name=?,min_stock=?,is_active=?,version=version+1 where tenant_id=? and ingredient_id=?",
-            name,request.minStock()==null?old.minStock():request.minStock(),request.isActive()==null?old.isActive():request.isActive(),who.tenantId(),id);
+        repo.jdbc().update("update ingredients set name=?,min_stock=?,is_active=?,shelf_life_minutes=?,version=version+1 where tenant_id=? and ingredient_id=?",
+            name,request.minStock()==null?old.minStock():request.minStock(),request.isActive()==null?old.isActive():request.isActive(),request.shelfLifeMinutes()==null?old.shelfLifeMinutes():request.shelfLifeMinutes(),who.tenantId(),id);
         return repo.get(who.tenantId(),id,false);
     }
     public Receipt opening(InventoryIdentity who,UUID id,Opening request) {
@@ -71,6 +75,7 @@ public class InventoryService {
             return r;
         }
         var ingredient=repo.get(who.tenantId(),id,true);
+        if("SEMI_FINISHED".equals(ingredient.kind())) throw new InventoryException(409,"Use production batches to receive tracked semi-finished lots");
         if(!ingredient.isActive()) throw new InventoryException(409,"Inactive ingredient cannot receive opening stock");
         long existing=repo.jdbc().queryForObject("select count(*) from stock_balances where tenant_id=? and branch_id=? and ingredient_id=?",Long.class,who.tenantId(),who.branchId(),id);
         long movements=repo.jdbc().queryForObject("select count(*) from stock_movements where tenant_id=? and branch_id=? and ingredient_id=?",Long.class,who.tenantId(),who.branchId(),id);

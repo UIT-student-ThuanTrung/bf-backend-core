@@ -60,7 +60,7 @@ public class InventoryRestClient implements InventoryIntegrationClient {
             }
             var material = response.data();
             return Optional.of(new RawMaterialDto(material.ingredientId(), material.ingredientCode(),
-                    material.name(), material.baseUnit(), null, material.minStock(), material.isActive()));
+                    material.name(), material.baseUnit(), null, material.minStock(), material.isActive(), material.kind()));
         } catch (HttpClientErrorException.NotFound ex) {
             log.debug("Raw material not found in Inventory Service: {}", rawMaterialId);
             return Optional.empty();
@@ -81,7 +81,7 @@ public class InventoryRestClient implements InventoryIntegrationClient {
 
     /** Stock quantity is deliberately absent: Recipe reads the tenant catalog, not branch balances. */
     public record IngredientResponse(UUID ingredientId, String ingredientCode, String name,
-            String baseUnit, java.math.BigDecimal minStock, boolean isActive) {}
+            String baseUnit, java.math.BigDecimal minStock, boolean isActive, String kind) {}
 
     @Override
     public RawMaterialDto getRawMaterialByIdOrThrow(UUID rawMaterialId) {
