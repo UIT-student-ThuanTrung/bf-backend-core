@@ -9,6 +9,7 @@ import java.util.UUID;
 
 @Repository
 public interface ProductOptionGroupRepository extends JpaRepository<ProductOptionGroup, UUID> {
+    List<ProductOptionGroup> findByTenantIdAndProductId(UUID tenantId, UUID productId);
 
     List<ProductOptionGroup> findByProductId(UUID productId);
 

@@ -10,6 +10,7 @@ import java.util.UUID;
 
 @Repository
 public interface ProductVariantRepository extends JpaRepository<ProductVariant, UUID> {
+    Optional<ProductVariant> findByIdAndTenantId(UUID id, UUID tenantId);
 
     List<ProductVariant> findByProductId(UUID productId);
 

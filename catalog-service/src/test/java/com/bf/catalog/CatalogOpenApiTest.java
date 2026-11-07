@@ -26,6 +26,7 @@ class CatalogOpenApiTest {
             assertThat(doc.at("/paths/~1api~1v1~1categories").isMissingNode()).isFalse();
             assertThat(doc.at("/paths/~1api~1v1~1products").isMissingNode()).isFalse();
             assertThat(doc.path("components").path("schemas").isEmpty()).isFalse();
+            assertThat(doc.at("/paths/~1api~1v1~1products~1recipe-owners~1{ownerType}~1{ownerId}/get").isMissingNode()).isFalse();
             String output=System.getProperty("catalog.openapi.output");
             if(output!=null) Files.writeString(Path.of(output),response.body());
         }

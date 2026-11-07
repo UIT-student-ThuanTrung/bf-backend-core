@@ -10,6 +10,7 @@ import java.util.UUID;
 
 @Repository
 public interface OptionItemRepository extends JpaRepository<OptionItem, UUID> {
+    Optional<OptionItem> findByIdAndTenantId(UUID id, UUID tenantId);
 
     List<OptionItem> findByOptionGroupId(UUID optionGroupId);
 
