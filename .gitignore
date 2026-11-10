@@ -59,3 +59,9 @@ replay_pid*.log
 ### Archives ###
 *.zip
 
+
+### Postman ###
+docs/postman/
+postman/
+*.postman_collection.json
+*.postman_environment.json
