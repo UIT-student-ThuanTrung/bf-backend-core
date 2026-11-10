@@ -1,5 +1,6 @@
 package com.bf.recipe.entity;
 
+import com.bf.common.multitenancy.BaseTenantEntity;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;

@@ -12,7 +12,7 @@ import com.bf.recipe.dto.SaveProductRecipeCommand;
 import com.bf.recipe.entity.ProductRecipe;
 import com.bf.recipe.exception.DuplicateRecipeItemException;
 import com.bf.recipe.exception.InvalidRecipeException;
-import com.bf.recipe.exception.ResourceNotFoundException;
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.recipe.repository.ProductRecipeRepository;
 import com.bf.recipe.service.RecipeService;
 import com.bf.recipe.uom.UnitConversionEngine;
@@ -73,6 +73,9 @@ public class RecipeServiceImpl implements RecipeService {
 
         for (RecipeItemCommand item : items) {
             RawMaterialDto rawMaterial = inventoryClient.getRawMaterialByIdOrThrow(item.rawMaterialId());
+            if (!rawMaterial.isActive()) {
+                throw new com.bf.common.exception.BadRequestException("Nguyên liệu đã ẩn không được chọn cho công thức mới.");
+            }
 
             UnitConversionResult conversionResult = unitConversionEngine.calculateConversionFactor(
                     rawMaterial.unit(),

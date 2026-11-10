@@ -63,8 +63,16 @@ public class User extends BaseTenantEntity {
     @Builder.Default
     private UserStatus status = UserStatus.ACTIVE;
 
+    @Column(name = "two_factor_enabled", nullable = false)
+    @Builder.Default
+    private boolean twoFactorEnabled = false;
+
+    @Column(name = "two_factor_secret", length = 64)
+    private String twoFactorSecret;
+
     @Column(name = "created_at", updatable = false)
     private Instant createdAt;
+
 
     @PrePersist
     protected void onCreate() {

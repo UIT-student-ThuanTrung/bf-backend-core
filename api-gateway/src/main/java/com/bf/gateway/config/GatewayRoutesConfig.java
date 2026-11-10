@@ -9,6 +9,9 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class GatewayRoutesConfig {
 
+    @Value("${INVENTORY_SERVICE_URL:http://localhost:8086}")
+    private String inventoryServiceUrl;
+
     @Value("${CATALOG_SERVICE_URL:http://localhost:8081}")
     private String catalogServiceUrl;
 
@@ -24,6 +27,13 @@ public class GatewayRoutesConfig {
     @Bean
     public RouteLocator customRouteLocator(RouteLocatorBuilder builder) {
         return builder.routes()
+                .route("inventory-service-docs", r -> r
+                        .path("/v3/api-docs/inventory-service")
+                        .filters(f -> f.rewritePath("/v3/api-docs/inventory-service", "/v3/api-docs"))
+                        .uri(inventoryServiceUrl))
+                .route("inventory-service-api", r -> r
+                        .path("/api/v1/ingredients", "/api/v1/ingredients/**", "/api/v1/stock-balances", "/api/v1/stock-balances/**", "/api/v1/stock-movements", "/api/v1/stock-movements/**", "/api/v1/stock-receipts", "/api/v1/stock-receipts/**", "/api/v1/suppliers", "/api/v1/suppliers/**", "/api/v1/inventory/**")
+                        .uri(inventoryServiceUrl))
                 // Route 1: Chuyển tiếp OpenAPI Docs của Catalog Service
                 .route("catalog-service-docs", r -> r
                         .path("/v3/api-docs/catalog-service")
@@ -52,9 +62,9 @@ public class GatewayRoutesConfig {
                         .filters(f -> f.rewritePath("/v3/api-docs/auth-service", "/v3/api-docs"))
                         .uri(authServiceUrl))
 
-                // Route 6: Chuyển tiếp request nghiệp vụ Auth Service
+                // Route 6: Chuyển tiếp request nghiệp vụ Auth Service & Platform Admin
                 .route("auth-service-api", r -> r
-                        .path("/api/v1/auth", "/api/v1/auth/**")
+                        .path("/api/v1/auth", "/api/v1/auth/**", "/api/v1/platform", "/api/v1/platform/**")
                         .uri(authServiceUrl))
 
                 // Route 7: Chuyển tiếp OpenAPI Docs của Recipe Service
@@ -70,4 +80,3 @@ public class GatewayRoutesConfig {
                 .build();
     }
 }
-

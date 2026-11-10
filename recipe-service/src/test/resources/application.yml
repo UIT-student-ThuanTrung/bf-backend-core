@@ -19,3 +19,4 @@ spring:
   flyway:
     enabled: false
 
+RECIPE_INVENTORY_SECRET: test-recipe-inventory-only

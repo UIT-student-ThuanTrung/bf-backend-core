@@ -1,8 +1,8 @@
 # Chi Tiết Mã Nguồn: `TenantContextFilter.java` & `TenantContextHolder.java`
 
 > **Đường dẫn tệp:**
-> * [`common-library/src/main/java/com/bf/common/multitenancy/TenantContextFilter.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/multitenancy/TenantContextFilter.java)
-> * [`common-library/src/main/java/com/bf/common/multitenancy/TenantContextHolder.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/multitenancy/TenantContextHolder.java)  
+> * [`common-library/src/main/java/com/bf/common/multitenancy/TenantContextFilter.java`](../../common-library/src/main/java/com/bf/common/multitenancy/TenantContextFilter.java)
+> * [`common-library/src/main/java/com/bf/common/multitenancy/TenantContextHolder.java`](../../common-library/src/main/java/com/bf/common/multitenancy/TenantContextHolder.java)  
 > **Module:** `common-library`  
 > **Thành phần:** Multi-Tenancy Context & Servlet Filter  
 > **Vai trò:** Cốt lõi của kiến trúc phân lập đa gian hàng (Multi-tenancy Data Isolation). Đọc header sạch `X-Tenant-Id` từ API Gateway, lưu trữ vào biến cục bộ theo từng luồng xử lý (`ThreadLocal`), cung cấp cho các tầng bên dưới truy cập và đảm bảo xóa sạch dữ liệu sau mỗi request.

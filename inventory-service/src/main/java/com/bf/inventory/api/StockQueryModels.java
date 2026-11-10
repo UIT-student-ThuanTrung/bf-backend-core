@@ -1,0 +1,16 @@
+package com.bf.inventory.api;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.UUID;
+
+public final class StockQueryModels {
+    private StockQueryModels() {}
+    public record Balance(UUID ingredientId, UUID branchId, String ingredientCode, String name,
+            String baseUnit, BigDecimal quantity, BigDecimal avgCost, BigDecimal minStock,
+            @io.swagger.v3.oas.annotations.media.Schema(types={"number","null"},description="Null when valuation reconciliation is pending; never interpret as zero") BigDecimal stockValue, boolean belowMin, boolean isActive) {}
+    public record Movement(String movementId, UUID branchId, UUID ingredientId,
+            BigDecimal qtyChange, BigDecimal balanceAfter, String reason, String refType,
+            UUID refId, @io.swagger.v3.oas.annotations.media.Schema(types={"number","null"},description="Immutable original cost; null when not known at posting") BigDecimal costAtMoment, Instant createdAt, UUID createdBy,
+            @io.swagger.v3.oas.annotations.media.Schema(types={"number","null"},description="Original cost or reconciled projection; null while pending") BigDecimal effectiveCostAtMoment,BigDecimal valuationAdjustment) {}
+}

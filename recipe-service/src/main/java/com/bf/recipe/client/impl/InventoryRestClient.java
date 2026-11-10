@@ -2,7 +2,7 @@ package com.bf.recipe.client.impl;
 
 import com.bf.recipe.client.InventoryIntegrationClient;
 import com.bf.recipe.client.dto.RawMaterialDto;
-import com.bf.recipe.exception.ResourceNotFoundException;
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.recipe.exception.ServiceUnavailableException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -14,6 +14,8 @@ import org.springframework.web.client.RestClient;
 
 import java.util.Optional;
 import java.util.UUID;
+import com.bf.common.dto.ApiResponse;
+import org.springframework.core.ParameterizedTypeReference;
 
 @Component
 @Slf4j
@@ -21,9 +23,13 @@ public class InventoryRestClient implements InventoryIntegrationClient {
 
     private final RestClient restClient;
     private final String inventoryServiceUrl;
+    private final String inventorySecret;
 
     public InventoryRestClient(RestClient.Builder restClientBuilder,
-                               @Value("${services.inventory.url:http://localhost:8085}") String inventoryServiceUrl) {
+                               @Value("${services.inventory.url:http://localhost:8086}") String inventoryServiceUrl,
+                               @Value("${RECIPE_INVENTORY_SECRET}") String inventorySecret) {
+        if (inventorySecret == null || inventorySecret.isBlank()) throw new IllegalArgumentException("Recipe Inventory secret required");
+        this.inventorySecret = inventorySecret;
         this.inventoryServiceUrl = inventoryServiceUrl;
         this.restClient = restClientBuilder.baseUrl(inventoryServiceUrl).build();
     }
@@ -35,17 +41,26 @@ public class InventoryRestClient implements InventoryIntegrationClient {
         }
 
         try {
-            RawMaterialDto material = restClient.get()
-                    .uri("/api/v1/raw-materials/{id}", rawMaterialId)
+            ApiResponse<IngredientResponse> response = restClient.get()
+                    .uri("/api/v1/ingredients/{id}", rawMaterialId)
+                    .header("X-Internal-Secret", inventorySecret)
+                    .header("X-Tenant-Id", com.bf.common.multitenancy.TenantContextHolder.requireTenantId().toString())
                     .retrieve()
                     .onStatus(HttpStatusCode::is4xxClientError, (req, resp) -> {
                         if (resp.getStatusCode().value() == 404) {
                             throw new HttpClientErrorException(resp.getStatusCode(), "Raw material not found");
                         }
                     })
-                    .body(RawMaterialDto.class);
+                    .body(new ParameterizedTypeReference<ApiResponse<IngredientResponse>>() {});
 
-            return Optional.ofNullable(material);
+            if (response == null || !response.success() || response.data() == null
+                    || !rawMaterialId.equals(response.data().ingredientId())
+                    || response.data().baseUnit() == null || response.data().baseUnit().isBlank()) {
+                throw new ServiceUnavailableException("Invalid Inventory Service response");
+            }
+            var material = response.data();
+            return Optional.of(new RawMaterialDto(material.ingredientId(), material.ingredientCode(),
+                    material.name(), material.baseUnit(), null, material.minStock(), material.isActive(), material.kind()));
         } catch (HttpClientErrorException.NotFound ex) {
             log.debug("Raw material not found in Inventory Service: {}", rawMaterialId);
             return Optional.empty();
@@ -63,6 +78,10 @@ public class InventoryRestClient implements InventoryIntegrationClient {
             throw new ServiceUnavailableException("Lỗi không mong muốn khi kết nối tới Inventory Service: " + ex.getMessage(), ex);
         }
     }
+
+    /** Stock quantity is deliberately absent: Recipe reads the tenant catalog, not branch balances. */
+    public record IngredientResponse(UUID ingredientId, String ingredientCode, String name,
+            String baseUnit, java.math.BigDecimal minStock, boolean isActive, String kind) {}
 
     @Override
     public RawMaterialDto getRawMaterialByIdOrThrow(UUID rawMaterialId) {

@@ -1,0 +1,12 @@
+package com.bf.auth.entity.enums;
+
+public enum AuditAction {
+    SUPER_ADMIN_LOGIN,
+    SUPER_ADMIN_2FA_VERIFY,
+    TENANT_LOCK,
+    TENANT_UNLOCK,
+    CHANGE_SUBSCRIPTION_PLAN,
+    SUPPORT_ACCESS_GRANTED,
+    SUPPORT_ACCESS_REVOKED
+}
+

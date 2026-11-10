@@ -1,0 +1,25 @@
+package com.bf.inventory.service;
+
+import com.bf.inventory.api.InventoryException;
+import com.bf.inventory.security.InventoryIdentity;
+import com.bf.inventory.repository.InventoryRepository;
+import java.math.BigDecimal;
+import java.util.List;
+import java.util.UUID;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+@Service
+@Transactional
+public class ReceiptOutbox {
+    public record Expense(int schemaVersion,UUID eventId,UUID tenantId,UUID branchId,UUID receiptId,String fund,BigDecimal amount) {}
+    public record EventStatus(UUID eventId,UUID receiptId,String status,int attempts,java.time.Instant nextAttemptAt){}
+    private final InventoryRepository repository;
+    public ReceiptOutbox(InventoryRepository repository){this.repository=repository;}
+    private void scope(InventoryIdentity who){if(who==null||who.branchId()==null||!java.util.Set.of("OWNER","MANAGER","INVENTORY_RELAY").contains(who.role()))throw new InventoryException(403,"Manager and branch required for outbox operations");repository.scope(who);}
+    public List<Expense> pending(InventoryIdentity who){scope(who);return repository.jdbc().query("select * from inventory_receipt_outbox where tenant_id=? and branch_id=? and status='PENDING' and next_attempt_at<=CURRENT_TIMESTAMP order by created_at,event_id limit 100",(r,n)->new Expense(1,r.getObject("event_id",UUID.class),who.tenantId(),who.branchId(),r.getObject("receipt_id",UUID.class),r.getString("fund"),r.getBigDecimal("amount")),who.tenantId(),who.branchId());}
+    public List<EventStatus> events(InventoryIdentity who,String status){scope(who);if(!java.util.Set.of("PENDING","DELIVERED","DEAD").contains(status))throw new InventoryException(400,"Unknown outbox status");return repository.jdbc().query("select * from inventory_receipt_outbox where tenant_id=? and branch_id=? and status=? order by created_at,event_id limit 100",(r,n)->new EventStatus(r.getObject("event_id",UUID.class),r.getObject("receipt_id",UUID.class),r.getString("status"),r.getInt("attempts"),r.getTimestamp("next_attempt_at").toInstant()),who.tenantId(),who.branchId(),status);}
+    public void result(InventoryIdentity who,UUID event,boolean success){scope(who);int count=repository.jdbc().update("update inventory_receipt_outbox set attempts=attempts+1,status=case when ? then 'DELIVERED' when attempts+1>=8 then 'DEAD' else 'PENDING' end,next_attempt_at=CURRENT_TIMESTAMP+least(300,power(2,least(attempts+1,8))) * interval '1 second' where tenant_id=? and branch_id=? and event_id=? and status<>'DELIVERED'",success,who.tenantId(),who.branchId(),event);if(count==1)audit(who,event,success?"DELIVERED":"DELIVERY_FAILED");}
+    public void replay(InventoryIdentity who,UUID event){scope(who);if(!java.util.Set.of("OWNER","MANAGER").contains(who.role()))throw new InventoryException(403,"Only managers may replay quarantined events");int count=repository.jdbc().update("update inventory_receipt_outbox set status='PENDING',attempts=0,next_attempt_at=CURRENT_TIMESTAMP where tenant_id=? and branch_id=? and event_id=? and status='DEAD'",who.tenantId(),who.branchId(),event);if(count!=1)throw new InventoryException(409,"Only quarantined events can be replayed");audit(who,event,"REPLAY");}
+    private void audit(InventoryIdentity who,UUID event,String action){repository.jdbc().update("insert into inventory_outbox_audit(tenant_id,branch_id,event_id,action,actor_id) values (?,?,?,?,?)",who.tenantId(),who.branchId(),event,action,who.userId());}
+}

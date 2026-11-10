@@ -1,11 +1,11 @@
 # Chi Tiết Mã Nguồn: `InternalAuthFilter.java` (Common Security)
 
-> **Đường dẫn tệp:** [`common-library/src/main/java/com/bf/common/security/InternalAuthFilter.java`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/security/InternalAuthFilter.java)  
+> **Đường dẫn tệp:** [`common-library/src/main/java/com/bf/common/security/InternalAuthFilter.java`](../../common-library/src/main/java/com/bf/common/security/InternalAuthFilter.java)  
 > **Module:** `common-library` (Tự động kích hoạt cho toàn bộ downstream microservices: `auth-service`, `catalog-service`, `order-service`...)  
 > **Thành phần:** OncePerRequestFilter (Spring Security)  
 > **Vai trò:** Cầu nối xác thực và phân quyền nội bộ thống nhất cho toàn bộ hệ sinh thái backend:
 > 1. Tiếp nhận và đối soát **`X-Internal-Secret`** đi kèm các header nội bộ (`X-User-Id`, `X-User-Role`) do API Gateway chuyển xuống sau khi đã xác thực ngoại vi. Nếu thiếu hoặc sai Secret $\rightarrow$ Chặn ngay HTTP 401 Unauthorized.
-> 2. Chế độ kiểm thử cục bộ (Standalone/Local Test): Ủy quyền thẩm định Bearer Token cho interface [`JwtDirectAuthenticator`](file:///d:/bf-backend-core/common-library/src/main/java/com/bf/common/security/JwtDirectAuthenticator.java).
+> 2. Chế độ kiểm thử cục bộ (Standalone/Local Test): Ủy quyền thẩm định Bearer Token cho interface [`JwtDirectAuthenticator`](../../common-library/src/main/java/com/bf/common/security/JwtDirectAuthenticator.java).
 
 ---
 

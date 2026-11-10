@@ -1,7 +1,7 @@
 package com.bf.recipe.security;
 
-import com.bf.recipe.dto.ApiResponse;
-import com.bf.recipe.multitenancy.TenantContextFilter;
+import com.bf.common.dto.ApiResponse;
+import com.bf.common.multitenancy.TenantContextFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -56,7 +56,8 @@ public class SecurityConfig {
     private Resource publicKeyLocation;
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http,
+            @Value("${INVENTORY_RECIPE_SECRET:}") String inventoryRecipeSecret) throws Exception {
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -74,6 +75,7 @@ public class SecurityConfig {
                         .authenticationEntryPoint(authenticationEntryPoint())
                         .accessDeniedHandler(accessDeniedHandler())
                 )
+                .addFilterBefore(new com.bf.recipe.versioned.ProductionAccessFilter(inventoryRecipeSecret), BearerTokenAuthenticationFilter.class)
                 .addFilterAfter(tenantContextFilter, BearerTokenAuthenticationFilter.class);
 
         return http.build();
@@ -126,7 +128,7 @@ public class SecurityConfig {
             log.warn("Forbidden access to {}: {}", request.getRequestURI(), accessDeniedException.getMessage());
             response.setStatus(HttpServletResponse.SC_FORBIDDEN);
             response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-            ApiResponse<Void> apiResponse = ApiResponse.error(HttpServletResponse.SC_FORBIDDEN, "Access denied: insufficient permissions to perform this operation");
+            ApiResponse<Void> apiResponse = ApiResponse.error(HttpServletResponse.SC_FORBIDDEN, "Access denied: You do not have permission to perform this action");
             objectMapper.writeValue(response.getOutputStream(), apiResponse);
         };
     }

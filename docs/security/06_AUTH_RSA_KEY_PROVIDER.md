@@ -1,6 +1,6 @@
 # Chi Tiết Mã Nguồn: `RsaKeyProvider.java` (Auth Service)
 
-> **Đường dẫn tệp:** [`auth-service/src/main/java/com/bf/auth/config/RsaKeyProvider.java`](file:///d:/bf-backend-core/auth-service/src/main/java/com/bf/auth/config/RsaKeyProvider.java)  
+> **Đường dẫn tệp:** [`auth-service/src/main/java/com/bf/auth/config/RsaKeyProvider.java`](../../auth-service/src/main/java/com/bf/auth/config/RsaKeyProvider.java)  
 > **Module:** `auth-service`  
 > **Thành phần:** Cryptographic Component (Nimbus JOSE / Java Security)  
 > **Vai trò:** Quản lý vòng đời cặp khóa mật mã bất đối xứng RSA 2048-bit. Tải Private Key (chuẩn PKCS#8) để ký số JWT và Public Key (chuẩn X.509) để xuất bản JWK Set (`/.well-known/jwks.json`) cho API Gateway.

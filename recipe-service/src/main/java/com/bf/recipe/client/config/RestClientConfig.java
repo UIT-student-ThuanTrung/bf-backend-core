@@ -17,9 +17,12 @@ public class RestClientConfig {
     @Value("${services.client.read-timeout-ms:3000}")
     private int readTimeoutMs;
 
+    @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}")
+    private String internalSecretKey;
+
     @Bean
     public TenantHeaderInterceptor tenantHeaderInterceptor() {
-        return new TenantHeaderInterceptor();
+        return new TenantHeaderInterceptor(internalSecretKey);
     }
 
     @Bean

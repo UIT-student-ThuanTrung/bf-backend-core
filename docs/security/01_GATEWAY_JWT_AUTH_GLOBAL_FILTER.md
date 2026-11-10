@@ -1,6 +1,6 @@
 # Chi Tiết Mã Nguồn: `JwtAuthGlobalFilter.java`
 
-> **Đường dẫn tệp:** [`api-gateway/src/main/java/com/bf/gateway/filter/JwtAuthGlobalFilter.java`](file:///d:/bf-backend-core/api-gateway/src/main/java/com/bf/gateway/filter/JwtAuthGlobalFilter.java)  
+> **Đường dẫn tệp:** [`api-gateway/src/main/java/com/bf/gateway/filter/JwtAuthGlobalFilter.java`](../../api-gateway/src/main/java/com/bf/gateway/filter/JwtAuthGlobalFilter.java)  
 > **Module:** `api-gateway`  
 > **Thành phần:** Global Filter (Spring Cloud Gateway WebFlux)  
 > **Vai trò:** Chốt chặn vành đai bảo mật đầu tiên (Security Perimeter). Xác thực chữ ký số RS256 của JWT Token qua JWKS của `auth-service`, kiểm tra danh sách đen thu hồi token qua Redis Blacklist (`jti`), tước bỏ các header giả mạo từ client (Header Sanitization) và đính kèm `X-Internal-Secret` cùng dữ liệu sạch vào downstream request (Header Enrichment).

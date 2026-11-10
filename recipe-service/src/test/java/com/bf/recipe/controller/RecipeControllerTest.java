@@ -5,7 +5,7 @@ import com.bf.recipe.dto.RecipeDetailDto;
 import com.bf.recipe.dto.RecipeItemDetailDto;
 import com.bf.recipe.exception.DuplicateRecipeItemException;
 import com.bf.recipe.exception.GlobalExceptionHandler;
-import com.bf.recipe.exception.ResourceNotFoundException;
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.recipe.exception.ServiceUnavailableException;
 import com.bf.recipe.service.RecipeService;
 import com.bf.recipe.uom.exception.IncompatibleUnitException;

@@ -2,7 +2,10 @@ package com.bf.auth.service;
 
 import com.bf.auth.config.JwtProperties;
 import com.bf.auth.config.RsaKeyProvider;
+import com.bf.auth.entity.Tenant;
 import com.bf.auth.entity.User;
+import com.bf.auth.entity.enums.SubscriptionPlan;
+import com.bf.auth.entity.enums.TenantStatus;
 import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.service.impl.JwtTokenServiceImpl;
 import com.nimbusds.jose.crypto.RSASSAVerifier;
@@ -13,7 +16,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.core.io.DefaultResourceLoader;
 
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -51,8 +53,8 @@ class JwtTokenServiceTest {
 
         jwtProperties = new JwtProperties();
         jwtProperties.setIssuer("bf-auth-service");
+        jwtProperties.setExpirationSeconds(28800); // 8 hours
         jwtProperties.setKeyId("bf-auth-key-v1");
-        jwtProperties.setExpirationSeconds(28800L);
 
         when(rsaKeyProvider.getPrivateKey()).thenReturn(privateKey);
 
@@ -71,8 +73,8 @@ class JwtTokenServiceTest {
     }
 
     @Test
-    @DisplayName("JWT: Should generate valid RSA-256 JWT with correct claims, header, and signature")
-    void generateStaffToken_ValidPayloadAndSignature() throws Exception {
+    @DisplayName("JWT: Should generate valid signed RS256 token with required claims")
+    void generateStaffToken_Success() throws Exception {
         String token = jwtTokenService.generateStaffToken(sampleStaff, sampleTenantId);
 
         assertThat(token).isNotBlank();
@@ -116,5 +118,67 @@ class JwtTokenServiceTest {
         long durationSeconds = (claims.getExpirationTime().getTime() - claims.getIssueTime().getTime()) / 1000;
         assertThat(durationSeconds).isEqualTo(customDurationSeconds);
     }
-}
 
+    @Test
+    @DisplayName("JWT: Should generate Platform Admin token with role SUPER_ADMIN and is_platform_admin claim")
+    void generatePlatformAdminToken_Success() throws Exception {
+        User admin = User.builder()
+                .id(UUID.randomUUID())
+                .username("superadmin")
+                .fullName("Quản Trị Nền Tảng")
+                .roleCode("SUPER_ADMIN")
+                .build();
+
+        String token = jwtTokenService.generatePlatformAdminToken(admin);
+        assertThat(token).isNotBlank();
+
+        SignedJWT signedJWT = SignedJWT.parse(token);
+        var claims = signedJWT.getJWTClaimsSet();
+
+        assertThat(claims.getSubject()).isEqualTo(admin.getId().toString());
+        assertThat(claims.getStringClaim("role")).isEqualTo("SUPER_ADMIN");
+        assertThat(claims.getBooleanClaim("is_platform_admin")).isTrue();
+        assertThat(claims.getStringClaim("tenant_id")).isNull();
+    }
+
+    @Test
+    @DisplayName("JWT: Should generate delegated support access token with target tenant_id and support claims")
+    void generateSupportAccessToken_Success() throws Exception {
+        User admin = User.builder()
+                .id(UUID.randomUUID())
+                .username("superadmin")
+                .fullName("Quản Trị Nền Tảng")
+                .roleCode("SUPER_ADMIN")
+                .build();
+
+        Tenant targetTenant = Tenant.builder()
+                .id(UUID.randomUUID())
+                .tenantCode("trasuatac")
+                .tenantName("Trà Sữa Tắc Platform")
+                .status(TenantStatus.ACTIVE)
+                .subscriptionPlan(SubscriptionPlan.STARTER)
+                .build();
+
+        UUID sessionId = UUID.randomUUID();
+        String ticketNumber = "TICKET-12345";
+        long durationSeconds = 1800L;
+
+        String token = jwtTokenService.generateSupportAccessToken(admin, targetTenant, ticketNumber, sessionId, durationSeconds);
+        assertThat(token).isNotBlank();
+
+        SignedJWT signedJWT = SignedJWT.parse(token);
+        var claims = signedJWT.getJWTClaimsSet();
+
+        assertThat(claims.getSubject()).isEqualTo(admin.getId().toString());
+        assertThat(claims.getStringClaim("role")).isEqualTo("SUPER_ADMIN");
+        assertThat(claims.getStringClaim("tenant_id")).isEqualTo(targetTenant.getId().toString());
+        assertThat(claims.getStringClaim("tenant_code")).isEqualTo("trasuatac");
+        assertThat(claims.getBooleanClaim("is_platform_admin")).isTrue();
+        assertThat(claims.getBooleanClaim("is_support_access")).isTrue();
+        assertThat(claims.getStringClaim("support_ticket")).isEqualTo(ticketNumber);
+        assertThat(claims.getStringClaim("support_session_id")).isEqualTo(sessionId.toString());
+
+        long actualDuration = (claims.getExpirationTime().getTime() - claims.getIssueTime().getTime()) / 1000;
+        assertThat(actualDuration).isEqualTo(durationSeconds);
+    }
+}

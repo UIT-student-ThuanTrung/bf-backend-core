@@ -1,6 +1,6 @@
 package com.bf.recipe.controller;
 
-import com.bf.recipe.dto.ApiResponse;
+import com.bf.common.dto.ApiResponse;
 import com.bf.recipe.dto.MaterialDeductionDto;
 import com.bf.recipe.dto.RecipeDetailDto;
 import com.bf.recipe.dto.RecipeItemCommand;
