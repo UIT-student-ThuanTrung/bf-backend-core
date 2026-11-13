@@ -18,6 +18,9 @@ spring:
     user: ${MIGRATION_DB_USER:${DB_USER}}
     password: ${MIGRATION_DB_PASSWORD:${DB_PASSWORD}}
 inventory:
+  stocktake:
+    inventory-only-scopes: ${INVENTORY_STOCKTAKE_SCOPES:}
+    certification-reference: ${INVENTORY_STOCKTAKE_CERTIFICATION_REFERENCE:}
   internal-secret: ${INTERNAL_GATEWAY_SECRET}
   recipe-secret: ${RECIPE_INVENTORY_SECRET}
   cashflow-secret: ${CASHFLOW_INVENTORY_SECRET:}

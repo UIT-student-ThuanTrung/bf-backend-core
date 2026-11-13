@@ -23,6 +23,7 @@ public class ProductionService {
         if(w==null||w.branchId()==null||w.userId()==null)throw error(403,"Verified tenant/branch/user required");
         if(!(write?Set.of("OWNER","MANAGER"):Set.of("OWNER","MANAGER","STOREKEEPER","KITCHEN")).contains(w.role()))throw error(403,"Production access denied");
         repo.scope(w);
+        if(write)repo.lockBranch(w);
     }
     private void key(InventoryIdentity w,String type,UUID key){
         repo.jdbc().queryForObject("select pg_advisory_xact_lock(hashtextextended(?,0))",Object.class,w.tenantId()+":"+w.branchId()+":"+type+":"+key);
@@ -80,6 +81,7 @@ public class ProductionService {
             if(i.quantity().signum()>0){BigDecimal cost=cost(w,material);known &= cost!=null;if(cost!=null)total=total.add(i.quantity().multiply(cost));}
         }
         if(request.abnormalLoss().signum()<0||(known&&request.abnormalLoss().compareTo(total)>0))throw error(400,"Abnormal loss exceeds input value");
+        repo.rejectHistoricalStocktakeChange(w,ids,request.producedAt());
         insertDocument(w,id,"PRODUCTION",request.confirmKey(),fingerprint,encode(Arrays.asList(b,request)),request.producedAt(),request.abnormalLoss(),request.reason());
         for(var i:inputs)if(i.quantity().signum()>0)postLine(w,id,materials.get(i.ingredientId()),i.quantity().negate(),cost(w,materials.get(i.ingredientId())),"PRODUCTION",request.producedAt(),true);
         if(request.actualOutput().signum()>0){
@@ -96,9 +98,11 @@ public class ProductionService {
     }
     public Document consume(InventoryIdentity w,Consumption request,ConsumptionSnapshot snapshot){
         if(w==null||!"ORDER".equals(w.role())||w.branchId()==null||w.userId()==null)throw error(403,"Only authenticated Order may post consumption");
-        repo.scope(w);key(w,"SALE",request.sourcePartId());
+        repo.scope(w);repo.lockBranch(w);key(w,"SALE",request.sourcePartId());
         String fingerprint=hash(List.of(request.variantId(),request.quantity().stripTrailingZeros().toPlainString(),request.occurredAt(),request.trigger(),request.optionItemIds().stream().sorted().toList()));
         var prior=existing(w,"SALE",request.sourcePartId(),fingerprint);if(prior!=null)return prior;
+        if(repo.jdbc().queryForObject("select exists(select 1 from inventory_only_certifications where tenant_id=? and branch_id=?)",Boolean.class,w.tenantId(),w.branchId()))
+            throw new InventoryException(409,"LEGACY_SOURCE_UNCERTIFIED","Legacy consumption is disabled in a certified Inventory-only scope; source protocol cutover is required");
         if(request.occurredAt().isAfter(Instant.now()))throw error(400,"Future consumption is not allowed");
         var materials=lock(w,snapshot.components().stream().map(Component::ingredientId).toList());UUID id=UUID.randomUUID();
         insertDocument(w,id,"SALE",request.sourcePartId(),fingerprint,snapshot.payload(),request.occurredAt(),BigDecimal.ZERO,request.trigger().name());
@@ -221,6 +225,7 @@ public class ProductionService {
         var b=batchRow(w,batchId,true);if(!b.status().equals("POSTED"))throw error(409,"Only a posted batch may be corrected");
         if(repo.jdbc().queryForObject("select count(*) from production_reversals where tenant_id=? and branch_id=? and batch_id=?",Long.class,w.tenantId(),w.branchId(),batchId)>0)throw error(409,"Batch already reversed");
         var original=documentRow(w,batchId);var materials=lock(w,original.lines().stream().map(Line::ingredientId).toList());
+        repo.rejectHistoricalStocktakeChange(w,materials.keySet(),original.occurredAt());
         if(original.lines().stream().anyMatch(l->l.unitCost()==null)||original.lines().stream().noneMatch(l->l.quantity().signum()>0))throw error(409,"Failed/unvalued batches require loss or accounting review, not reversal");
         if(repo.jdbc().queryForObject("select count(*) from production_deficits f join inventory_processing_lines l on l.tenant_id=f.tenant_id and l.branch_id=f.branch_id and l.line_id=f.line_id where l.tenant_id=? and l.branch_id=? and l.document_id=?",Long.class,w.tenantId(),w.branchId(),batchId)>0)throw error(409,"Batch with allocation deficits cannot be reversed automatically");
         var lot=lots(w,b.ingredientId()).stream().filter(l->l.batchId().equals(batchId)).findFirst().orElseThrow();

@@ -114,7 +114,7 @@ public class PurchaseService {
     private List<Resolved> resolve(InventoryIdentity who,Receipt receipt,boolean locks) {
         if(receipt.lines().isEmpty())throw new InventoryException(400,"At least one line required to confirm");
         var ingredients=new TreeMap<UUID,com.bf.inventory.api.InventoryModels.Ingredient>();
-        receipt.lines().stream().map(Line::ingredientId).distinct().sorted().forEach(id->ingredients.put(id,inventory.get(who.tenantId(),id,locks)));
+        receipt.lines().stream().map(Line::ingredientId).distinct().sorted(Comparator.comparing(UUID::toString)).forEach(id->ingredients.put(id,inventory.get(who.tenantId(),id,locks)));
         var result=new ArrayList<Resolved>();
         for(var l:receipt.lines()) {
             var ingredient=ingredients.get(l.ingredientId());if(!ingredient.isActive())throw new InventoryException(409,"Inactive ingredient cannot be received");
@@ -150,7 +150,7 @@ public class PurchaseService {
         return confirm(who,id,expected,request,preparedFingerprint,approved,approved?java.time.Instant.MAX:null);
     }
     public Receipt confirm(InventoryIdentity who,UUID id,String expected,Confirm request,String preparedFingerprint,boolean approved,java.time.Instant approvalExpiresAt) {
-        scope(who);var receipt=purchases.get(who.tenantId(),who.branchId(),id,true);
+        scope(who);inventory.lockBranch(who);var receipt=purchases.get(who.tenantId(),who.branchId(),id,true);
         if(receipt.status().equals("CONFIRMED")) {
             if(!request.confirmKey().equals(receipt.confirmKey()))throw new InventoryException(409,"Receipt already confirmed with another key");
             return receipt;
