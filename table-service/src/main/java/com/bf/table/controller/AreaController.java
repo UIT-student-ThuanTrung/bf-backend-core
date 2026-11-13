@@ -2,6 +2,7 @@ package com.bf.table.controller;
 
 import com.bf.common.dto.ApiResponse;
 import com.bf.table.dto.request.CreateAreaRequest;
+import com.bf.table.dto.request.UpdateAreaRequest;
 import com.bf.table.dto.response.AreaResponse;
 import com.bf.table.service.AreaService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -48,5 +49,28 @@ public class AreaController {
         AreaResponse response = areaService.createArea(request, branchId);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.created(response, "Tạo khu vực thành công"));
+    }
+
+    @Operation(summary = "Cập nhật khu vực / tầng", description = "Chủ quán hoặc Quản lý cập nhật thông tin khu vực bàn.")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
+    @PutMapping(value = "/{id}", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<AreaResponse>> updateArea(
+            @PathVariable("id") UUID id,
+            @Valid @RequestBody UpdateAreaRequest request,
+            @Parameter(description = "Mã định danh chi nhánh")
+            @RequestParam(value = "branchId", required = false) UUID branchId) {
+        AreaResponse response = areaService.updateArea(id, request, branchId);
+        return ResponseEntity.ok(ApiResponse.success(response, "Cập nhật khu vực thành công"));
+    }
+
+    @Operation(summary = "Xóa hoặc ẩn khu vực", description = "Xóa (ẩn mềm) khu vực bàn nếu không còn bàn nào có khách đang phục vụ.")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
+    @DeleteMapping(value = "/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<Void>> deleteArea(
+            @PathVariable("id") UUID id,
+            @Parameter(description = "Mã định danh chi nhánh")
+            @RequestParam(value = "branchId", required = false) UUID branchId) {
+        areaService.deleteArea(id, branchId);
+        return ResponseEntity.ok(ApiResponse.success(null, "Xóa khu vực thành công"));
     }
 }

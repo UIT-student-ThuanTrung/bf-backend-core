@@ -1,6 +1,7 @@
 package com.bf.table.repository;
 
 import com.bf.table.entity.DiningTable;
+import com.bf.table.entity.enums.TableStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
@@ -15,7 +16,11 @@ public interface DiningTableRepository extends JpaRepository<DiningTable, UUID> 
 
     List<DiningTable> findByBranchIdAndAreaIdAndIsActiveTrue(UUID branchId, UUID areaId);
 
+    List<DiningTable> findByBranchIdAndAreaId(UUID branchId, UUID areaId);
+
     Optional<DiningTable> findByIdAndBranchId(UUID id, UUID branchId);
 
     boolean existsByBranchIdAndTableCode(UUID branchId, String tableCode);
+
+    boolean existsByBranchIdAndAreaIdAndStatusNotAndIsActiveTrue(UUID branchId, UUID areaId, TableStatus status);
 }

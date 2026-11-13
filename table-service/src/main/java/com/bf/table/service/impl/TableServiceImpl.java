@@ -7,11 +7,15 @@ import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.table.dto.request.CreateTableRequest;
 import com.bf.table.dto.request.InternalTableSyncRequest;
 import com.bf.table.dto.request.TableLockRequest;
+import com.bf.table.dto.request.TablePositionItem;
 import com.bf.table.dto.request.TableStatusUpdateRequest;
+import com.bf.table.dto.request.UpdateTablePositionsRequest;
+import com.bf.table.dto.request.UpdateTableRequest;
 import com.bf.table.dto.response.AreaResponse;
 import com.bf.table.dto.response.DiningTableResponse;
 import com.bf.table.dto.response.TableLockResponse;
 import com.bf.table.dto.response.TableOverviewResponse;
+import com.bf.table.dto.response.TableQrResponse;
 import com.bf.table.entity.Area;
 import com.bf.table.entity.DiningTable;
 import com.bf.table.entity.enums.TableStatus;
@@ -29,6 +33,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -108,6 +113,88 @@ public class TableServiceImpl implements TableService {
                 savedTable.getTableName(), savedTable.getTableCode(), area.getAreaName(), effectiveBranchId);
 
         return tableMapper.toTableResponse(savedTable);
+    }
+
+    @Override
+    @Transactional
+    public DiningTableResponse updateTable(UUID tableId, UpdateTableRequest request, UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn với ID: " + tableId));
+
+        if (request.areaId() != null && !request.areaId().equals(table.getArea().getId())) {
+            Area newArea = areaRepository.findByIdAndBranchId(request.areaId(), effectiveBranchId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Khu vực mới không tồn tại trong chi nhánh: " + request.areaId()));
+            table.setArea(newArea);
+        }
+
+        if (request.tableName() != null && !request.tableName().isBlank()) {
+            table.setTableName(request.tableName().trim());
+        }
+        if (request.capacity() != null) {
+            table.setCapacity(request.capacity());
+        }
+        if (request.posX() != null) {
+            table.setPosX(request.posX());
+        }
+        if (request.posY() != null) {
+            table.setPosY(request.posY());
+        }
+        if (request.isActive() != null) {
+            table.setActive(request.isActive());
+        }
+
+        DiningTable savedTable = diningTableRepository.save(table);
+        log.info("Updated table '{}' ({}) for branch {}", savedTable.getTableName(), savedTable.getTableCode(), effectiveBranchId);
+
+        DiningTableResponse response = toEnhancedTableResponse(savedTable);
+        tableRealtimePublisher.broadcastTableChange(savedTable.getTenantId(), savedTable.getBranchId(), response);
+
+        return response;
+    }
+
+    @Override
+    @Transactional
+    public void deleteTable(UUID tableId, UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn với ID: " + tableId));
+
+        // Ràng buộc AC của US-26: Không xóa bàn đang có khách
+        if (table.getStatus() != TableStatus.AVAILABLE) {
+            throw new BadRequestException("Không thể xóa hoặc ẩn bàn đang có khách phục vụ (Trạng thái hiện tại: " + table.getStatus() + ")");
+        }
+
+        // Bàn đã phát sinh giao dịch hoặc đã sử dụng -> soft delete (ẩn)
+        table.setActive(false);
+        DiningTable savedTable = diningTableRepository.save(table);
+        log.info("Deactivated table '{}' ({}) for branch {}", savedTable.getTableName(), savedTable.getTableCode(), effectiveBranchId);
+
+        DiningTableResponse response = toEnhancedTableResponse(savedTable);
+        tableRealtimePublisher.broadcastTableChange(savedTable.getTenantId(), savedTable.getBranchId(), response);
+    }
+
+    @Override
+    @Transactional
+    public List<DiningTableResponse> updateTablePositions(UpdateTablePositionsRequest request, UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        List<DiningTableResponse> updatedList = new ArrayList<>();
+
+        for (TablePositionItem item : request.positions()) {
+            DiningTable table = diningTableRepository.findByIdAndBranchId(item.tableId(), effectiveBranchId)
+                    .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + item.tableId()));
+
+            table.setPosX(item.posX());
+            table.setPosY(item.posY());
+            DiningTable savedTable = diningTableRepository.save(table);
+
+            DiningTableResponse res = toEnhancedTableResponse(savedTable);
+            tableRealtimePublisher.broadcastTableChange(savedTable.getTenantId(), savedTable.getBranchId(), res);
+            updatedList.add(res);
+        }
+
+        log.info("Batch updated layout positions for {} table(s) in branch {}", updatedList.size(), effectiveBranchId);
+        return updatedList;
     }
 
     @Override
@@ -197,6 +284,21 @@ public class TableServiceImpl implements TableService {
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + tableId));
 
         tableLockService.releaseLock(tableId, lockedBy, table.getTenantId(), effectiveBranchId);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TableQrResponse getTableQr(UUID tableId, UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + tableId));
+
+        String qrUrl = String.format("https://order.bf.internal/tenants/%s/branches/%s/tables/%s",
+                table.getTenantId(), table.getBranchId(), table.getTableCode());
+        String qrPayload = String.format("{\"tenantId\":\"%s\",\"branchId\":\"%s\",\"tableId\":\"%s\",\"tableCode\":\"%s\"}",
+                table.getTenantId(), table.getBranchId(), table.getId(), table.getTableCode());
+
+        return new TableQrResponse(table.getId(), table.getTableCode(), table.getTableName(), qrUrl, qrPayload);
     }
 
     private DiningTableResponse toEnhancedTableResponse(DiningTable table) {

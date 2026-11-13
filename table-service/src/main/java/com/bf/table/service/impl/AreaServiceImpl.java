@@ -2,8 +2,10 @@ package com.bf.table.service.impl;
 
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.table.dto.request.CreateAreaRequest;
+import com.bf.table.dto.request.UpdateAreaRequest;
 import com.bf.table.dto.response.AreaResponse;
 import com.bf.table.dto.response.DiningTableResponse;
 import com.bf.table.entity.Area;
@@ -14,6 +16,7 @@ import com.bf.table.repository.AreaRepository;
 import com.bf.table.repository.DiningTableRepository;
 import com.bf.table.service.AreaService;
 import com.bf.table.service.TableLockService;
+import com.bf.table.service.TableRealtimePublisher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -31,6 +34,7 @@ public class AreaServiceImpl implements AreaService {
     private final DiningTableRepository diningTableRepository;
     private final TableMapper tableMapper;
     private final TableLockService tableLockService;
+    private final TableRealtimePublisher tableRealtimePublisher;
 
     @Override
     @Transactional(readOnly = true)
@@ -116,6 +120,67 @@ public class AreaServiceImpl implements AreaService {
                 0L,
                 List.of()
         );
+    }
+
+    @Override
+    @Transactional
+    public AreaResponse updateArea(UUID areaId, UpdateAreaRequest request, UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        Area area = areaRepository.findByIdAndBranchId(areaId, effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy khu vực: " + areaId));
+
+        if (request.areaName() != null && !request.areaName().isBlank()) {
+            area.setAreaName(request.areaName().trim());
+        }
+        if (request.sortOrder() != null) {
+            area.setSortOrder(request.sortOrder());
+        }
+        if (request.isActive() != null) {
+            area.setActive(request.isActive());
+        }
+
+        Area updated = areaRepository.save(area);
+        log.info("Updated area '{}' ({}) in branch {}", updated.getAreaName(), updated.getAreaCode(), effectiveBranchId);
+
+        return new AreaResponse(
+                updated.getId(),
+                updated.getBranchId(),
+                updated.getAreaCode(),
+                updated.getAreaName(),
+                updated.getSortOrder(),
+                0L,
+                0L,
+                List.of()
+        );
+    }
+
+    @Override
+    @Transactional
+    public void deleteArea(UUID areaId, UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        Area area = areaRepository.findByIdAndBranchId(areaId, effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy khu vực: " + areaId));
+
+        boolean hasOccupiedTables = diningTableRepository.existsByBranchIdAndAreaIdAndStatusNotAndIsActiveTrue(
+                effectiveBranchId, areaId, TableStatus.AVAILABLE);
+        if (hasOccupiedTables) {
+            throw new BadRequestException("Không thể xóa khu vực đang có bàn phục vụ khách");
+        }
+
+        // Soft delete area
+        area.setActive(false);
+        areaRepository.save(area);
+
+        // Soft delete all tables in this area
+        List<DiningTable> tables = diningTableRepository.findByBranchIdAndAreaId(effectiveBranchId, areaId);
+        for (DiningTable table : tables) {
+            table.setActive(false);
+            DiningTableResponse response = tableMapper.toTableResponse(table);
+            tableRealtimePublisher.broadcastTableChange(table.getTenantId(), table.getBranchId(), response);
+        }
+        diningTableRepository.saveAll(tables);
+
+        log.info("Deactivated area '{}' ({}) and {} table(s) in branch {}", area.getAreaName(), area.getAreaCode(), tables.size(), effectiveBranchId);
     }
 
     private UUID resolveBranchId(UUID branchId) {

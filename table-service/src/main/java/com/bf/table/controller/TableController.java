@@ -4,9 +4,12 @@ import com.bf.common.dto.ApiResponse;
 import com.bf.table.dto.request.CreateTableRequest;
 import com.bf.table.dto.request.TableLockRequest;
 import com.bf.table.dto.request.TableStatusUpdateRequest;
+import com.bf.table.dto.request.UpdateTablePositionsRequest;
+import com.bf.table.dto.request.UpdateTableRequest;
 import com.bf.table.dto.response.DiningTableResponse;
 import com.bf.table.dto.response.TableLockResponse;
 import com.bf.table.dto.response.TableOverviewResponse;
+import com.bf.table.dto.response.TableQrResponse;
 import com.bf.table.service.TableService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -20,13 +23,14 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
 import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/tables")
 @RequiredArgsConstructor
 @Slf4j
-@Tag(name = "Dining Table Management", description = "Các API quản lý sơ đồ bàn ăn và trạng thái phục vụ (US-07)")
+@Tag(name = "Dining Table Management", description = "Các API quản lý sơ đồ bàn ăn và trạng thái phục vụ (US-07, US-26)")
 public class TableController {
 
     private final TableService tableService;
@@ -51,7 +55,7 @@ public class TableController {
         return ResponseEntity.ok(ApiResponse.success(response, "Lấy thông tin bàn thành công"));
     }
 
-    @Operation(summary = "Tạo mới bàn ăn", description = "Chủ quán hoặc Quản lý thêm bàn mới vào một khu vực.")
+    @Operation(summary = "Tạo mới bàn ăn", description = "Chủ quán hoặc Quản lý thêm bàn mới vào một khu vực (US-26).")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<DiningTableResponse>> createTable(
@@ -60,6 +64,47 @@ public class TableController {
         DiningTableResponse response = tableService.createTable(request, branchId);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.created(response, "Tạo bàn ăn thành công"));
+    }
+
+    @Operation(summary = "Cập nhật thông tin bàn ăn", description = "Chủ quán hoặc Quản lý sửa tên bàn, sức chứa, toạ độ, khu vực của bàn (US-26).")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
+    @PutMapping(value = "/{id}", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<DiningTableResponse>> updateTable(
+            @PathVariable("id") UUID id,
+            @Valid @RequestBody UpdateTableRequest request,
+            @RequestParam(value = "branchId", required = false) UUID branchId) {
+        DiningTableResponse response = tableService.updateTable(id, request, branchId);
+        return ResponseEntity.ok(ApiResponse.success(response, "Cập nhật bàn ăn thành công"));
+    }
+
+    @Operation(summary = "Xóa hoặc ẩn bàn ăn", description = "Xóa hoặc ẩn bàn ăn. Ràng buộc: Không được xóa bàn đang có khách (US-26).")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
+    @DeleteMapping(value = "/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<Void>> deleteTable(
+            @PathVariable("id") UUID id,
+            @RequestParam(value = "branchId", required = false) UUID branchId) {
+        tableService.deleteTable(id, branchId);
+        return ResponseEntity.ok(ApiResponse.success(null, "Xóa hoặc ẩn bàn ăn thành công"));
+    }
+
+    @Operation(summary = "Cập nhật vị trí nhiều bàn (Sắp xếp sơ đồ bàn)", description = "Lưu lại toạ độ posX, posY khi kéo thả bàn trên Web Admin (US-26).")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
+    @PatchMapping(value = "/layout", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<List<DiningTableResponse>>> updateTablePositions(
+            @Valid @RequestBody UpdateTablePositionsRequest request,
+            @RequestParam(value = "branchId", required = false) UUID branchId) {
+        List<DiningTableResponse> response = tableService.updateTablePositions(request, branchId);
+        return ResponseEntity.ok(ApiResponse.success(response, "Cập nhật vị trí sơ đồ bàn thành công"));
+    }
+
+    @Operation(summary = "Lấy mã QR đặt món của bàn", description = "Cung cấp URL và payload mã QR để in hoặc hiển thị tại bàn cho khách tự gọi món (US-62 P3).")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'CASHIER', 'WAITER')")
+    @GetMapping(value = "/{id}/qr", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<ApiResponse<TableQrResponse>> getTableQr(
+            @PathVariable("id") UUID id,
+            @RequestParam(value = "branchId", required = false) UUID branchId) {
+        TableQrResponse response = tableService.getTableQr(id, branchId);
+        return ResponseEntity.ok(ApiResponse.success(response, "Lấy thông tin mã QR bàn thành công"));
     }
 
     @Operation(summary = "Cập nhật trạng thái bàn thủ công", description = "Dành cho Thu ngân / Phục vụ / Quản lý chuyển trạng thái bàn (VD: Dọn bàn xong chuyển về AVAILABLE).")

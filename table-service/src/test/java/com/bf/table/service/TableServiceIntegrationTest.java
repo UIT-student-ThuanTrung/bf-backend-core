@@ -1,12 +1,18 @@
 package com.bf.table.service;
 
+import com.bf.common.exception.BadRequestException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.table.dto.request.CreateAreaRequest;
 import com.bf.table.dto.request.CreateTableRequest;
 import com.bf.table.dto.request.InternalTableSyncRequest;
+import com.bf.table.dto.request.TablePositionItem;
+import com.bf.table.dto.request.UpdateAreaRequest;
+import com.bf.table.dto.request.UpdateTablePositionsRequest;
+import com.bf.table.dto.request.UpdateTableRequest;
 import com.bf.table.dto.response.AreaResponse;
 import com.bf.table.dto.response.DiningTableResponse;
 import com.bf.table.dto.response.TableOverviewResponse;
+import com.bf.table.dto.response.TableQrResponse;
 import com.bf.table.entity.enums.TableStatus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,9 +26,11 @@ import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -125,5 +133,144 @@ class TableServiceIntegrationTest {
         assertThat(availableResponse.currentOrderId()).isNull();
         assertThat(availableResponse.currentOrderCode()).isNull();
         assertThat(availableResponse.currentAmount()).isEqualByComparingTo(BigDecimal.ZERO);
+    }
+
+    @Test
+    @DisplayName("US-26: Cập nhật thông tin khu vực và sắp xếp thứ tự")
+    void shouldUpdateAreaSuccessfully() {
+        AreaResponse created = areaService.createArea(
+                new CreateAreaRequest("KV-SV", "Sân Vườn Ban Đầu", 5),
+                branchId
+        );
+
+        AreaResponse updated = areaService.updateArea(
+                created.id(),
+                new UpdateAreaRequest("Sân Vườn Mát Mẻ", 2, true),
+                branchId
+        );
+
+        assertThat(updated.areaName()).isEqualTo("Sân Vườn Mát Mẻ");
+        assertThat(updated.sortOrder()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("US-26: Cập nhật thông tin bàn ăn (Tên, sức chứa, toạ độ)")
+    void shouldUpdateTableSuccessfully() {
+        AreaResponse area = areaService.createArea(
+                new CreateAreaRequest("KV-TANG2", "Tầng 2", 3),
+                branchId
+        );
+        DiningTableResponse table = tableService.createTable(
+                new CreateTableRequest(area.id(), "B2-01", "Bàn 201", 4, 10, 20),
+                branchId
+        );
+
+        DiningTableResponse updated = tableService.updateTable(
+                table.id(),
+                new UpdateTableRequest(null, "Bàn 201 VIP", 6, 15, 25, true),
+                branchId
+        );
+
+        assertThat(updated.tableName()).isEqualTo("Bàn 201 VIP");
+        assertThat(updated.capacity()).isEqualTo(6);
+        assertThat(updated.posX()).isEqualTo(15);
+        assertThat(updated.posY()).isEqualTo(25);
+    }
+
+    @Test
+    @DisplayName("US-26: Ngoại lệ - Không được xóa hoặc ẩn bàn khi đang có khách")
+    void shouldRejectDeleteTable_WhenTableIsOccupied() {
+        AreaResponse area = areaService.createArea(
+                new CreateAreaRequest("KV-TANG3", "Tầng 3", 4),
+                branchId
+        );
+        DiningTableResponse table = tableService.createTable(
+                new CreateTableRequest(area.id(), "B3-01", "Bàn 301", 4, 0, 0),
+                branchId
+        );
+
+        // Đổi trạng thái sang OCCUPIED
+        tableService.syncTableFromOrder(
+                table.id(),
+                new InternalTableSyncRequest(TableStatus.OCCUPIED, UUID.randomUUID(), "HD-999", BigDecimal.TEN, Instant.now()),
+                branchId
+        );
+
+        assertThatThrownBy(() -> tableService.deleteTable(table.id(), branchId))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Không thể xóa hoặc ẩn bàn đang có khách phục vụ");
+    }
+
+    @Test
+    @DisplayName("US-26: Xóa / ẩn bàn thành công khi bàn đang trống (AVAILABLE)")
+    void shouldDeleteTableSuccessfully_WhenTableIsAvailable() {
+        AreaResponse area = areaService.createArea(
+                new CreateAreaRequest("KV-TANG4", "Tầng 4", 5),
+                branchId
+        );
+        DiningTableResponse table = tableService.createTable(
+                new CreateTableRequest(area.id(), "B4-01", "Bàn 401", 4, 0, 0),
+                branchId
+        );
+
+        tableService.deleteTable(table.id(), branchId);
+
+        // Sau khi ẩn, bàn không còn xuất hiện trong overview
+        TableOverviewResponse overview = tableService.getOverview(branchId);
+        boolean exists = overview.areas().stream()
+                .flatMap(a -> a.tables().stream())
+                .anyMatch(t -> t.id().equals(table.id()));
+        assertThat(exists).isFalse();
+    }
+
+    @Test
+    @DisplayName("US-26: Cập nhật vị trí kéo thả hàng loạt (Batch update layout)")
+    void shouldBatchUpdateTablePositionsSuccessfully() {
+        AreaResponse area = areaService.createArea(
+                new CreateAreaRequest("KV-ROOF", "Rooftop", 6),
+                branchId
+        );
+        DiningTableResponse table1 = tableService.createTable(
+                new CreateTableRequest(area.id(), "RT-01", "Bàn RT 1", 2, 0, 0),
+                branchId
+        );
+        DiningTableResponse table2 = tableService.createTable(
+                new CreateTableRequest(area.id(), "RT-02", "Bàn RT 2", 2, 0, 0),
+                branchId
+        );
+
+        List<DiningTableResponse> updatedList = tableService.updateTablePositions(
+                new UpdateTablePositionsRequest(List.of(
+                        new TablePositionItem(table1.id(), 100, 200),
+                        new TablePositionItem(table2.id(), 300, 400)
+                )),
+                branchId
+        );
+
+        assertThat(updatedList).hasSize(2);
+        assertThat(updatedList.get(0).posX()).isEqualTo(100);
+        assertThat(updatedList.get(0).posY()).isEqualTo(200);
+        assertThat(updatedList.get(1).posX()).isEqualTo(300);
+        assertThat(updatedList.get(1).posY()).isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("US-26 (P3): Lấy thông tin mã QR đặt món của bàn")
+    void shouldGetTableQrSuccessfully() {
+        AreaResponse area = areaService.createArea(
+                new CreateAreaRequest("KV-OUT", "Ngoài Trời", 7),
+                branchId
+        );
+        DiningTableResponse table = tableService.createTable(
+                new CreateTableRequest(area.id(), "OUT-01", "Bàn Ngoài 1", 4, 0, 0),
+                branchId
+        );
+
+        TableQrResponse qrResponse = tableService.getTableQr(table.id(), branchId);
+        assertThat(qrResponse).isNotNull();
+        assertThat(qrResponse.tableId()).isEqualTo(table.id());
+        assertThat(qrResponse.tableCode()).isEqualTo("OUT-01");
+        assertThat(qrResponse.qrUrl()).contains("OUT-01");
+        assertThat(qrResponse.qrPayload()).contains(table.id().toString());
     }
 }
