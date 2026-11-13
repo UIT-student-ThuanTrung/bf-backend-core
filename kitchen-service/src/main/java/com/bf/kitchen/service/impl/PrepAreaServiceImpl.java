@@ -1,0 +1,176 @@
+package com.bf.kitchen.service.impl;
+
+import com.bf.common.exception.BadRequestException;
+import com.bf.common.exception.DuplicateResourceException;
+import com.bf.common.exception.ResourceNotFoundException;
+import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.kitchen.dto.request.CreatePrepAreaRequest;
+import com.bf.kitchen.dto.request.UpdatePrepAreaRequest;
+import com.bf.kitchen.dto.response.PrepAreaResponse;
+import com.bf.kitchen.entity.PrepArea;
+import com.bf.kitchen.mapper.PrepAreaMapper;
+import com.bf.kitchen.repository.PrepAreaRepository;
+import com.bf.kitchen.service.PrepAreaService;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.List;
+import java.util.UUID;
+
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class PrepAreaServiceImpl implements PrepAreaService {
+
+    private final PrepAreaRepository prepAreaRepository;
+    private final PrepAreaMapper prepAreaMapper;
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PrepAreaResponse> getPrepAreas(UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        List<PrepArea> areas = prepAreaRepository.findByBranchIdAndIsActiveTrueOrderBySortOrderAsc(effectiveBranchId);
+        return prepAreaMapper.toResponseList(areas);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public PrepAreaResponse getPrepAreaById(UUID id, UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        PrepArea area = prepAreaRepository.findByIdAndBranchId(id, effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Prep area not found with ID: " + id));
+        return prepAreaMapper.toResponse(area);
+    }
+
+    @Override
+    @Transactional
+    public PrepAreaResponse createPrepArea(CreatePrepAreaRequest request, UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        String normalizedCode = request.areaCode().trim().toUpperCase();
+
+        if (prepAreaRepository.existsByBranchIdAndAreaCode(effectiveBranchId, normalizedCode)) {
+            throw new DuplicateResourceException("Prep area code '" + normalizedCode + "' already exists in this branch");
+        }
+
+        List<PrepArea> existingActiveAreas = prepAreaRepository.findByBranchIdAndIsActiveTrue(effectiveBranchId);
+        boolean shouldBeDefault = existingActiveAreas.isEmpty() || Boolean.TRUE.equals(request.isDefault());
+
+        if (shouldBeDefault && !existingActiveAreas.isEmpty()) {
+            clearExistingDefaultAreas(effectiveBranchId);
+        }
+
+        PrepArea prepArea = PrepArea.builder()
+                .branchId(effectiveBranchId)
+                .areaCode(normalizedCode)
+                .areaName(request.areaName().trim())
+                .printerName(request.printerName() != null ? request.printerName().trim() : null)
+                .printerIp(request.printerIp() != null ? request.printerIp().trim() : null)
+                .printerPort(request.printerPort() != null ? request.printerPort() : 9100)
+                .kdsDeviceId(request.kdsDeviceId())
+                .isDefault(shouldBeDefault)
+                .isActive(true)
+                .sortOrder(request.sortOrder() != null ? request.sortOrder() : 0)
+                .build();
+
+        PrepArea saved = prepAreaRepository.save(prepArea);
+        log.info("Created prep area '{}' ({}) in branch {}, isDefault: {}",
+                saved.getAreaName(), saved.getAreaCode(), effectiveBranchId, saved.isDefault());
+
+        return prepAreaMapper.toResponse(saved);
+    }
+
+    @Override
+    @Transactional
+    public PrepAreaResponse updatePrepArea(UUID id, UpdatePrepAreaRequest request, UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        PrepArea area = prepAreaRepository.findByIdAndBranchId(id, effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Prep area not found with ID: " + id));
+
+        if (request.areaCode() != null && !request.areaCode().isBlank()) {
+            String newCode = request.areaCode().trim().toUpperCase();
+            if (prepAreaRepository.existsByBranchIdAndAreaCodeAndIdNot(effectiveBranchId, newCode, id)) {
+                throw new DuplicateResourceException("Prep area code '" + newCode + "' already exists in this branch");
+            }
+            area.setAreaCode(newCode);
+        }
+
+        if (request.areaName() != null && !request.areaName().isBlank()) {
+            area.setAreaName(request.areaName().trim());
+        }
+        if (request.printerName() != null) {
+            area.setPrinterName(request.printerName().trim());
+        }
+        if (request.printerIp() != null) {
+            area.setPrinterIp(request.printerIp().trim());
+        }
+        if (request.printerPort() != null) {
+            area.setPrinterPort(request.printerPort());
+        }
+        if (request.kdsDeviceId() != null) {
+            area.setKdsDeviceId(request.kdsDeviceId());
+        }
+        if (request.sortOrder() != null) {
+            area.setSortOrder(request.sortOrder());
+        }
+        if (request.isActive() != null) {
+            if (!request.isActive() && area.isDefault()) {
+                throw new BadRequestException("Cannot deactivate default prep area. Set another prep area as default first");
+            }
+            area.setActive(request.isActive());
+        }
+
+        if (request.isDefault() != null) {
+            if (Boolean.TRUE.equals(request.isDefault())) {
+                clearExistingDefaultAreas(effectiveBranchId);
+                area.setDefault(true);
+            } else if (area.isDefault()) {
+                throw new BadRequestException("Cannot unset default status. Another prep area must be set as default first");
+            }
+        }
+
+        PrepArea updated = prepAreaRepository.save(area);
+        log.info("Updated prep area '{}' ({}) in branch {}", updated.getAreaName(), updated.getAreaCode(), effectiveBranchId);
+
+        return prepAreaMapper.toResponse(updated);
+    }
+
+    @Override
+    @Transactional
+    public void deletePrepArea(UUID id, UUID branchId) {
+        UUID effectiveBranchId = resolveBranchId(branchId);
+        PrepArea area = prepAreaRepository.findByIdAndBranchId(id, effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Prep area not found with ID: " + id));
+
+        if (area.isDefault()) {
+            throw new BadRequestException("Cannot delete default prep area. Set another prep area as default first");
+        }
+
+        area.setActive(false);
+        prepAreaRepository.save(area);
+        log.info("Deactivated prep area '{}' ({}) in branch {}", area.getAreaName(), area.getAreaCode(), effectiveBranchId);
+    }
+
+    private void clearExistingDefaultAreas(UUID branchId) {
+        List<PrepArea> defaultAreas = prepAreaRepository.findByBranchIdAndIsDefaultTrue(branchId);
+        for (PrepArea defaultArea : defaultAreas) {
+            defaultArea.setDefault(false);
+        }
+        if (!defaultAreas.isEmpty()) {
+            prepAreaRepository.saveAll(defaultAreas);
+            log.debug("Cleared default flag on {} prep area(s) in branch {}", defaultAreas.size(), branchId);
+        }
+    }
+
+    private UUID resolveBranchId(UUID branchId) {
+        if (branchId != null) {
+            return branchId;
+        }
+        UUID contextBranchId = TenantContextHolder.getBranchId();
+        if (contextBranchId != null) {
+            return contextBranchId;
+        }
+        throw new BadRequestException("Missing branch information (branchId or X-Branch-Id header)");
+    }
+}

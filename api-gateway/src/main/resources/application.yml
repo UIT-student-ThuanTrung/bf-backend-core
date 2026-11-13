@@ -91,6 +91,20 @@ spring:
               predicates:
                 - Path=/ws/pos/**
 
+            # Route 12: Chuyển tiếp OpenAPI Docs của Kitchen Service
+            - id: kitchen-service-docs
+              uri: ${KITCHEN_SERVICE_URL:http://localhost:8086}
+              predicates:
+                - Path=/v3/api-docs/kitchen-service
+              filters:
+                - RewritePath=/v3/api-docs/kitchen-service, /v3/api-docs
+
+            # Route 13: Chuyển tiếp các request nghiệp vụ Kitchen Service
+            - id: kitchen-service-api
+              uri: ${KITCHEN_SERVICE_URL:http://localhost:8086}
+              predicates:
+                - Path=/api/v1/kitchen/**
+
           globalcors:
             cors-configurations:
               '[/**]':
