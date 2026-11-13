@@ -15,6 +15,36 @@ public class InventoryRepository {
     private final JdbcTemplate jdbc;
     public InventoryRepository(JdbcTemplate jdbc) { this.jdbc=jdbc; }
     public JdbcTemplate jdbc() { return jdbc; }
+    /** Acquire before document/dedup/ingredient locks, never across an HTTP call. */
+    public void lockBranch(InventoryIdentity identity) {
+        if(identity==null || identity.tenantId()==null || identity.branchId()==null)
+            throw new InventoryException(403,"Verified tenant and branch required");
+        if(!org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive())
+            throw new IllegalStateException("Inventory branch gate requires a database transaction");
+        jdbc.queryForObject("select pg_advisory_xact_lock(hashtextextended(?,0))",Object.class,
+            identity.tenantId()+":"+identity.branchId()+":INVENTORY_BRANCH");
+    }
+
+    /** Local commit cursor only; external sources must be certified separately. */
+    public long localRevision(InventoryIdentity identity) {
+        lockBranch(identity);
+        return jdbc.queryForObject("select coalesce((select revision from inventory_branch_revisions where tenant_id=? and branch_id=?),0)",
+            Long.class,identity.tenantId(),identity.branchId());
+    }
+    /** No automatic posting of a physical correction that crosses a counted cut. */
+    public void rejectHistoricalStocktakeChange(InventoryIdentity identity,java.util.Collection<UUID> ingredients,java.time.Instant occurredAt) {
+        for(UUID ingredient:ingredients){
+            boolean crossed=jdbc.queryForObject("""
+                select exists(select 1 from inventory_stocktake_details d
+                join inventory_stocktake_rounds r on r.tenant_id=d.tenant_id and r.branch_id=d.branch_id and r.round_id=d.round_id
+                join inventory_stocktakes s on s.tenant_id=r.tenant_id and s.branch_id=r.branch_id and s.stocktake_id=r.stocktake_id
+                where d.tenant_id=? and d.branch_id=? and d.ingredient_id=? and s.status<>'CANCELLED'
+                and (s.active_round_id=r.round_id or s.status='APPROVED') and r.snapshot_at>=?)
+                """,Boolean.class,identity.tenantId(),identity.branchId(),ingredient,java.sql.Timestamp.from(occurredAt));
+            if(crossed)throw new InventoryException(409,"LATE_STOCK_EVENT_REQUIRES_REVIEW",
+                "Physical event/correction crosses a stocktake cut; separate reconciliation is required, do not change its time to resubmit");
+        }
+    }
     public void scope(InventoryIdentity identity) {
         if (Boolean.TRUE.equals(jdbc.queryForObject("select rolsuper or rolbypassrls from pg_roles where rolname=current_user",Boolean.class))) {
             throw new InventoryException(503,"Inventory requires a runtime database role without RLS bypass");

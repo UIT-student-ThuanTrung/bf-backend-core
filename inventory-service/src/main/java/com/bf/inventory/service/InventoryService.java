@@ -66,6 +66,7 @@ public class InventoryService {
     public Receipt opening(InventoryIdentity who,UUID id,Opening request) {
         scope(who,true);
         if(who.branchId()==null) throw new InventoryException(403,"Verified branch context required");
+        repo.lockBranch(who);
         // Serialize a key even if two concurrent requests target different ingredients.
         repo.jdbc().queryForObject("select pg_advisory_xact_lock(hashtextextended(?,0))",Object.class,who.tenantId()+":"+who.branchId()+":"+request.confirmKey());
         var prior=repo.receipt(who.tenantId(),who.branchId(),request.confirmKey());

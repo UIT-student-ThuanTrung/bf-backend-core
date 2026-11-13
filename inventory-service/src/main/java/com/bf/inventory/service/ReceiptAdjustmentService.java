@@ -30,7 +30,7 @@ public class ReceiptAdjustmentService {
         return adjust(who,originalId,input,approvedFingerprint,quoteFingerprint,priceApproved,java.time.Instant.MAX,priceApproved?java.time.Instant.MAX:null);
     }
     public Adjustment adjust(InventoryIdentity who,UUID originalId,Input input,String approvedFingerprint,String quoteFingerprint,boolean priceApproved,java.time.Instant adjustmentExpiresAt,java.time.Instant priceExpiresAt){
-        scope(who);var prior=existing(who,originalId,input);if(prior!=null)return prior;
+        scope(who);inventory.lockBranch(who);var prior=existing(who,originalId,input);if(prior!=null)return prior;
         if(originalId.equals(input.replacementReceiptId()))throw new InventoryException(400,"Replacement must be a different draft");
         var ids=new ArrayList<>(List.of(originalId,input.replacementReceiptId()));ids.sort(UUID::compareTo);
         ids.forEach(id->repository.get(who.tenantId(),who.branchId(),id,true));
@@ -46,8 +46,9 @@ public class ReceiptAdjustmentService {
             BigDecimal settled=repository.jdbc().queryForObject("select coalesce(sum(settled_amount),0) from inventory_supplier_debts where tenant_id=? and receipt_id=?",BigDecimal.class,who.tenantId(),originalId);
             if(settled.signum()>0)throw new InventoryException(409,"Settled supplier debt requires financial reconciliation");
         }
-        var ingredientIds=new TreeSet<UUID>();original.lines().forEach(l->ingredientIds.add(l.ingredientId()));replacement.lines().forEach(l->ingredientIds.add(l.ingredientId()));
+        var ingredientIds=new TreeSet<UUID>(Comparator.comparing(UUID::toString));original.lines().forEach(l->ingredientIds.add(l.ingredientId()));replacement.lines().forEach(l->ingredientIds.add(l.ingredientId()));
         ingredientIds.forEach(id->inventory.get(who.tenantId(),id,true));
+        inventory.rejectHistoricalStocktakeChange(who,ingredientIds,original.confirmedAt());
         if(adjustmentExpiresAt==null||!adjustmentExpiresAt.isAfter(java.time.Instant.now()))throw new InventoryException(403,"Adjustment approval expired while waiting for stock locks");
         // The currently implemented writers are receipts. Future outgoing writers must
         // add effective-order replay before their receipts can be corrected.

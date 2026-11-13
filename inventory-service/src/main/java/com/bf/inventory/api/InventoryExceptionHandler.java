@@ -11,7 +11,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 public class InventoryExceptionHandler extends BaseGlobalExceptionHandler {
     @ExceptionHandler(InventoryException.class)
     public ResponseEntity<ApiResponse<Void>> inventory(InventoryException e) {
-        return ResponseEntity.status(e.status()).body(ApiResponse.error(e.status(), e.getMessage()));
+        return ResponseEntity.status(e.status()).body(ApiResponse.error(e.status(),e.getMessage(),
+            e.errorCode()==null?null:java.util.Map.of("errorCode",e.errorCode())));
     }
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiResponse<Void>> conflict(DataIntegrityViolationException e) {
