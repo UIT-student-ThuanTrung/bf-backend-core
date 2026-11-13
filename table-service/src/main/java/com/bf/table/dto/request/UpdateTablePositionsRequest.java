@@ -6,7 +6,7 @@ import jakarta.validation.constraints.NotEmpty;
 import java.util.List;
 
 public record UpdateTablePositionsRequest(
-        @NotEmpty(message = "Danh sách vị trí bàn không được rỗng")
+        @NotEmpty(message = "Table positions list must not be empty")
         List<@Valid TablePositionItem> positions
 ) {
 }

@@ -9,11 +9,11 @@ import java.util.UUID;
 public record UpdateTableRequest(
         UUID areaId,
 
-        @NotBlank(message = "Tên bàn không được để trống")
-        @Size(max = 100, message = "Tên bàn tối đa 100 ký tự")
+        @NotBlank(message = "Table name must not be blank")
+        @Size(max = 100, message = "Table name must not exceed 100 characters")
         String tableName,
 
-        @Min(value = 1, message = "Sức chứa tối thiểu 1 người")
+        @Min(value = 1, message = "Capacity must be at least 1")
         Integer capacity,
 
         Integer posX,

@@ -4,8 +4,8 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
 public record TableLockRequest(
-        @NotBlank(message = "Tên nhân viên / thiết bị giữ bàn không được để trống")
-        @Size(max = 100, message = "Thông tin người giữ bàn tối đa 100 ký tự")
+        @NotBlank(message = "Staff or device identifier (lockedBy) must not be blank")
+        @Size(max = 100, message = "lockedBy must not exceed 100 characters")
         String lockedBy
 ) {
 }

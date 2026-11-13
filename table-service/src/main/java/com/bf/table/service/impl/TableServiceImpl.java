@@ -82,7 +82,7 @@ public class TableServiceImpl implements TableService {
     public DiningTableResponse getTableById(UUID tableId, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn với ID: " + tableId));
+                .orElseThrow(() -> new ResourceNotFoundException("Dining table not found with ID: " + tableId));
         return toEnhancedTableResponse(table);
     }
 
@@ -92,10 +92,10 @@ public class TableServiceImpl implements TableService {
         UUID effectiveBranchId = resolveBranchId(branchId);
 
         Area area = areaRepository.findByIdAndBranchId(request.areaId(), effectiveBranchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Khu vực không tồn tại trong chi nhánh này: " + request.areaId()));
+                .orElseThrow(() -> new ResourceNotFoundException("Area does not exist in this branch: " + request.areaId()));
 
         if (diningTableRepository.existsByBranchIdAndTableCode(effectiveBranchId, request.tableCode())) {
-            throw new DuplicateResourceException("Mã bàn '" + request.tableCode() + "' đã tồn tại trong chi nhánh");
+            throw new DuplicateResourceException("Table code '" + request.tableCode() + "' already exists in this branch");
         }
 
         DiningTable table = DiningTable.builder()
@@ -123,11 +123,11 @@ public class TableServiceImpl implements TableService {
     public DiningTableResponse updateTable(UUID tableId, UpdateTableRequest request, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn với ID: " + tableId));
+                .orElseThrow(() -> new ResourceNotFoundException("Dining table not found with ID: " + tableId));
 
         if (request.areaId() != null && !request.areaId().equals(table.getArea().getId())) {
             Area newArea = areaRepository.findByIdAndBranchId(request.areaId(), effectiveBranchId)
-                    .orElseThrow(() -> new ResourceNotFoundException("Khu vực mới không tồn tại trong chi nhánh: " + request.areaId()));
+                    .orElseThrow(() -> new ResourceNotFoundException("New area does not exist in this branch: " + request.areaId()));
             table.setArea(newArea);
         }
 
@@ -161,11 +161,11 @@ public class TableServiceImpl implements TableService {
     public void deleteTable(UUID tableId, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn với ID: " + tableId));
+                .orElseThrow(() -> new ResourceNotFoundException("Dining table not found with ID: " + tableId));
 
         // Ràng buộc AC của US-26: Không xóa bàn đang có khách
         if (table.getStatus() != TableStatus.AVAILABLE) {
-            throw new BadRequestException("Không thể xóa hoặc ẩn bàn đang có khách phục vụ (Trạng thái hiện tại: " + table.getStatus() + ")");
+            throw new BadRequestException("Cannot delete or deactivate table currently in service (Current status: " + table.getStatus() + ")");
         }
 
         // Bàn đã phát sinh giao dịch hoặc đã sử dụng -> soft delete (ẩn)
@@ -185,7 +185,7 @@ public class TableServiceImpl implements TableService {
 
         for (TablePositionItem item : request.positions()) {
             DiningTable table = diningTableRepository.findByIdAndBranchId(item.tableId(), effectiveBranchId)
-                    .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + item.tableId()));
+                    .orElseThrow(() -> new ResourceNotFoundException("Dining table not found: " + item.tableId()));
 
             table.setPosX(item.posX());
             table.setPosY(item.posY());
@@ -205,7 +205,7 @@ public class TableServiceImpl implements TableService {
     public DiningTableResponse updateTableStatus(UUID tableId, TableStatusUpdateRequest request, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn với ID: " + tableId));
+                .orElseThrow(() -> new ResourceNotFoundException("Dining table not found with ID: " + tableId));
 
         TableStatus newStatus = request.status();
         table.setStatus(newStatus);
@@ -233,7 +233,7 @@ public class TableServiceImpl implements TableService {
     public DiningTableResponse syncTableFromOrder(UUID tableId, InternalTableSyncRequest request, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn " + tableId + " trong chi nhánh: " + effectiveBranchId));
+                .orElseThrow(() -> new ResourceNotFoundException("Dining table not found with ID " + tableId + " in branch: " + effectiveBranchId));
 
         TableStatus newStatus = request.status();
         table.setStatus(newStatus);
@@ -275,7 +275,7 @@ public class TableServiceImpl implements TableService {
     public TableLockResponse lockTable(UUID tableId, TableLockRequest request, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + tableId));
+                .orElseThrow(() -> new ResourceNotFoundException("Dining table not found: " + tableId));
 
         return tableLockService.acquireLock(tableId, request.lockedBy(), table.getTenantId(), effectiveBranchId);
     }
@@ -284,7 +284,7 @@ public class TableServiceImpl implements TableService {
     public void unlockTable(UUID tableId, String lockedBy, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + tableId));
+                .orElseThrow(() -> new ResourceNotFoundException("Dining table not found: " + tableId));
 
         tableLockService.releaseLock(tableId, lockedBy, table.getTenantId(), effectiveBranchId);
     }
@@ -294,7 +294,7 @@ public class TableServiceImpl implements TableService {
     public TableQrResponse getTableQr(UUID tableId, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bàn ăn: " + tableId));
+                .orElseThrow(() -> new ResourceNotFoundException("Dining table not found: " + tableId));
 
         String qrUrl = String.format("https://order.bf.internal/tenants/%s/branches/%s/tables/%s",
                 table.getTenantId(), table.getBranchId(), table.getTableCode());
@@ -341,6 +341,6 @@ public class TableServiceImpl implements TableService {
         if (contextBranchId != null) {
             return contextBranchId;
         }
-        throw new BadRequestException("Thiếu thông tin chi nhánh (branchId hoặc header X-Branch-Id)");
+        throw new BadRequestException("Missing branch information (branchId or X-Branch-Id header)");
     }
 }

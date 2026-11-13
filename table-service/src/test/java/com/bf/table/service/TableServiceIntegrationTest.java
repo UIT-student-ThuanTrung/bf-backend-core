@@ -204,7 +204,7 @@ class TableServiceIntegrationTest {
 
         assertThatThrownBy(() -> tableService.deleteTable(table.id(), branchId))
                 .isInstanceOf(BadRequestException.class)
-                .hasMessageContaining("Không thể xóa hoặc ẩn bàn đang có khách phục vụ");
+                .hasMessageContaining("Cannot delete or deactivate table currently in service");
     }
 
     @Test

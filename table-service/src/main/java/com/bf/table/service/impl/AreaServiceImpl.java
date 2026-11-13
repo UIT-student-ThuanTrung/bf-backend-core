@@ -98,7 +98,7 @@ public class AreaServiceImpl implements AreaService {
         UUID effectiveBranchId = resolveBranchId(branchId);
 
         if (areaRepository.existsByBranchIdAndAreaCode(effectiveBranchId, request.areaCode())) {
-            throw new DuplicateResourceException("Mã khu vực '" + request.areaCode() + "' đã tồn tại trong chi nhánh này");
+            throw new DuplicateResourceException("Area code '" + request.areaCode() + "' already exists in this branch");
         }
 
         Area area = Area.builder()
@@ -130,7 +130,7 @@ public class AreaServiceImpl implements AreaService {
     public AreaResponse updateArea(UUID areaId, UpdateAreaRequest request, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         Area area = areaRepository.findByIdAndBranchId(areaId, effectiveBranchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy khu vực: " + areaId));
+                .orElseThrow(() -> new ResourceNotFoundException("Area not found: " + areaId));
 
         if (request.areaName() != null && !request.areaName().isBlank()) {
             area.setAreaName(request.areaName().trim());
@@ -163,12 +163,12 @@ public class AreaServiceImpl implements AreaService {
     public void deleteArea(UUID areaId, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         Area area = areaRepository.findByIdAndBranchId(areaId, effectiveBranchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy khu vực: " + areaId));
+                .orElseThrow(() -> new ResourceNotFoundException("Area not found: " + areaId));
 
         boolean hasOccupiedTables = diningTableRepository.existsByBranchIdAndAreaIdAndStatusNotAndIsActiveTrue(
                 effectiveBranchId, areaId, TableStatus.AVAILABLE);
         if (hasOccupiedTables) {
-            throw new BadRequestException("Không thể xóa khu vực đang có bàn phục vụ khách");
+            throw new BadRequestException("Cannot delete area containing tables currently occupied or in service");
         }
 
         // Soft delete area
@@ -195,6 +195,6 @@ public class AreaServiceImpl implements AreaService {
         if (contextBranchId != null) {
             return contextBranchId;
         }
-        throw new BadRequestException("Thiếu thông tin chi nhánh (branchId hoặc header X-Branch-Id)");
+        throw new BadRequestException("Missing branch information (branchId or X-Branch-Id header)");
     }
 }

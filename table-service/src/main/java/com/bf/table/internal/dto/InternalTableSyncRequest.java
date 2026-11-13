@@ -8,7 +8,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 public record InternalTableSyncRequest(
-        @NotNull(message = "Trạng thái bàn không được để trống")
+        @NotNull(message = "Table status must not be null")
         TableStatus status,
 
         UUID orderId,
