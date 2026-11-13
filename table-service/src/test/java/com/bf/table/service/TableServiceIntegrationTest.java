@@ -71,6 +71,8 @@ class TableServiceIntegrationTest {
                 branchId
         );
         assertThat(area).isNotNull();
+        assertThat(area.tenantId()).isEqualTo(tenantId);
+        assertThat(area.branchId()).isEqualTo(branchId);
         assertThat(area.areaCode()).isEqualTo("KV-TANG1");
 
         // 2. Tạo Bàn 01 và Bàn 02 trong Tầng 1
@@ -78,6 +80,8 @@ class TableServiceIntegrationTest {
                 new CreateTableRequest(area.id(), "BAN-01", "Bàn 01", 4, 1, 1),
                 branchId
         );
+        assertThat(table1.tenantId()).isEqualTo(tenantId);
+        assertThat(table1.branchId()).isEqualTo(branchId);
         assertThat(table1.status()).isEqualTo(TableStatus.AVAILABLE);
 
         DiningTableResponse table2 = tableService.createTable(
@@ -88,6 +92,8 @@ class TableServiceIntegrationTest {
 
         // 3. Lấy Snapshot Overview
         TableOverviewResponse overview = tableService.getOverview(branchId);
+        assertThat(overview.tenantId()).isEqualTo(tenantId);
+        assertThat(overview.branchId()).isEqualTo(branchId);
         assertThat(overview.totalTables()).isGreaterThanOrEqualTo(2L);
         assertThat(overview.availableCount()).isGreaterThanOrEqualTo(2L);
         assertThat(overview.occupiedCount()).isEqualTo(0L);
@@ -269,6 +275,8 @@ class TableServiceIntegrationTest {
         TableQrResponse qrResponse = tableService.getTableQr(table.id(), branchId);
         assertThat(qrResponse).isNotNull();
         assertThat(qrResponse.tableId()).isEqualTo(table.id());
+        assertThat(qrResponse.tenantId()).isEqualTo(tenantId);
+        assertThat(qrResponse.branchId()).isEqualTo(branchId);
         assertThat(qrResponse.tableCode()).isEqualTo("OUT-01");
         assertThat(qrResponse.qrUrl()).contains("OUT-01");
         assertThat(qrResponse.qrPayload()).contains(table.id().toString());

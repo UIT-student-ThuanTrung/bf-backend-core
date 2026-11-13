@@ -4,6 +4,8 @@ import java.util.UUID;
 
 public record TableQrResponse(
         UUID tableId,
+        UUID tenantId,
+        UUID branchId,
         String tableCode,
         String tableName,
         String qrUrl,

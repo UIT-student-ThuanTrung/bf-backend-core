@@ -63,7 +63,10 @@ public class TableServiceImpl implements TableService {
         long billingCount = allTables.stream().filter(t -> t.getStatus() == TableStatus.BILLING).count();
         long reservedCount = allTables.stream().filter(t -> t.getStatus() == TableStatus.RESERVED).count();
 
+        UUID tenantId = TenantContextHolder.getTenantId();
+
         return new TableOverviewResponse(
+                tenantId,
                 effectiveBranchId,
                 totalTables,
                 availableCount,
@@ -298,7 +301,7 @@ public class TableServiceImpl implements TableService {
         String qrPayload = String.format("{\"tenantId\":\"%s\",\"branchId\":\"%s\",\"tableId\":\"%s\",\"tableCode\":\"%s\"}",
                 table.getTenantId(), table.getBranchId(), table.getId(), table.getTableCode());
 
-        return new TableQrResponse(table.getId(), table.getTableCode(), table.getTableName(), qrUrl, qrPayload);
+        return new TableQrResponse(table.getId(), table.getTenantId(), table.getBranchId(), table.getTableCode(), table.getTableName(), qrUrl, qrPayload);
     }
 
     private DiningTableResponse toEnhancedTableResponse(DiningTable table) {
@@ -307,6 +310,7 @@ public class TableServiceImpl implements TableService {
         if (lockHolder.isPresent()) {
             return new DiningTableResponse(
                     base.id(),
+                    base.tenantId(),
                     base.branchId(),
                     base.areaId(),
                     base.areaName(),

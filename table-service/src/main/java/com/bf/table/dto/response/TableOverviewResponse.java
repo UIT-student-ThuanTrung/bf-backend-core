@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.UUID;
 
 public record TableOverviewResponse(
+        UUID tenantId,
         UUID branchId,
         Long totalTables,
         Long availableCount,
