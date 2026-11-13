@@ -3,7 +3,7 @@ package com.bf.table.client.impl;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.table.client.TableIntegrationClient;
-import com.bf.table.dto.request.InternalTableSyncRequest;
+import com.bf.table.internal.dto.InternalTableSyncRequest;
 import com.bf.table.dto.response.DiningTableResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;

@@ -4,7 +4,7 @@ import com.bf.common.exception.BadRequestException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.table.dto.request.CreateAreaRequest;
 import com.bf.table.dto.request.CreateTableRequest;
-import com.bf.table.dto.request.InternalTableSyncRequest;
+import com.bf.table.internal.dto.InternalTableSyncRequest;
 import com.bf.table.dto.request.TablePositionItem;
 import com.bf.table.dto.request.UpdateAreaRequest;
 import com.bf.table.dto.request.UpdateTablePositionsRequest;

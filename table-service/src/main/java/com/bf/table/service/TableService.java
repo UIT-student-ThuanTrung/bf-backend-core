@@ -1,7 +1,7 @@
 package com.bf.table.service;
 
 import com.bf.table.dto.request.CreateTableRequest;
-import com.bf.table.dto.request.InternalTableSyncRequest;
+import com.bf.table.internal.dto.InternalTableSyncRequest;
 import com.bf.table.dto.request.TableLockRequest;
 import com.bf.table.dto.request.TableStatusUpdateRequest;
 import com.bf.table.dto.request.UpdateTablePositionsRequest;

@@ -5,7 +5,7 @@ import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.table.dto.request.CreateTableRequest;
-import com.bf.table.dto.request.InternalTableSyncRequest;
+import com.bf.table.internal.dto.InternalTableSyncRequest;
 import com.bf.table.dto.request.TableLockRequest;
 import com.bf.table.dto.request.TablePositionItem;
 import com.bf.table.dto.request.TableStatusUpdateRequest;

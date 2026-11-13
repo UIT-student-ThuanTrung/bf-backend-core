@@ -1,12 +1,11 @@
-package com.bf.table.controller;
+package com.bf.table.internal.controller;
 
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.UnauthorizedException;
-import com.bf.table.dto.request.InternalTableSyncRequest;
 import com.bf.table.dto.response.DiningTableResponse;
+import com.bf.table.internal.dto.InternalTableSyncRequest;
 import com.bf.table.service.TableService;
 import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;

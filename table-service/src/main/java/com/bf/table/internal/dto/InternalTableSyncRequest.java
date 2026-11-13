@@ -1,4 +1,4 @@
-package com.bf.table.dto.request;
+package com.bf.table.internal.dto;
 
 import com.bf.table.entity.enums.TableStatus;
 import jakarta.validation.constraints.NotNull;
