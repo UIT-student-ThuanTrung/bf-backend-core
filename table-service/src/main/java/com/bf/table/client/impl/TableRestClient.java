@@ -36,11 +36,17 @@ public class TableRestClient implements TableIntegrationClient {
             return Optional.empty();
         }
 
+        UUID tenantId = TenantContextHolder.getTenantId();
         UUID effectiveBranchId = branchId != null ? branchId : TenantContextHolder.getBranchId();
+        if (tenantId == null || effectiveBranchId == null) {
+            log.warn("[TABLE REST CLIENT] Skipped sync: tenant and branch context are required");
+            return Optional.empty();
+        }
 
         try {
             var requestSpec = restClient.put()
                     .uri("/internal/v1/tables/{id}/sync-status", tableId)
+                    .header("X-Tenant-Id", tenantId.toString())
                     .body(request);
 
             if (effectiveBranchId != null) {

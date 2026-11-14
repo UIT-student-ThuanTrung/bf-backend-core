@@ -28,7 +28,7 @@ public final class StocktakeModels {
             @NotBlank @Size(max=500) String physicalReconciliationReference,@NotNull @Valid ReviewInput valuation) {}
     public record Detail(UUID detailId,UUID ingredientId,String name,String baseUnit,Map<String,BigDecimal> snapshotUnits,BigDecimal systemQty,
             BigDecimal snapshotCost,BigDecimal countedQty,BigDecimal diffQty,BigDecimal diffValue,Reason reasonCode,List<CountPart> parts) {}
-    public record Stocktake(UUID stocktakeId,UUID branchId,Scope scope,String groupName,String status,long version,
+    public record Stocktake(UUID stocktakeId,UUID tenantId,UUID branchId,Scope scope,String groupName,String status,long version,
             UUID roundId,Instant snapshotAt,long localRevision,UUID startedBy,UUID approvedBy,String thresholdMode,List<Detail> details) {}
     public record ReviewLine(UUID detailId,UUID ingredientId,BigDecimal systemQty,BigDecimal countedQty,BigDecimal diffQty,
             BigDecimal snapshotValueDifference,BigDecimal currentQty,BigDecimal changesSinceSnapshot,BigDecimal projectedQty,

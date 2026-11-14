@@ -30,12 +30,12 @@ public final class ProductionModels {
     public record Waste(@NotNull UUID operationKey,@NotNull @Positive @Digits(integer=9,fraction=3) BigDecimal quantity,
             @NotBlank @Size(max=500) String reason) {}
     public record Reversal(@NotNull UUID operationKey,@NotBlank @Size(max=500) String reason) {}
-    public record Batch(UUID batchId,UUID ingredientId,String status,long version,BigDecimal plannedOutput,RecipeSnapshot recipe) {}
+    public record Batch(UUID batchId,UUID tenantId,UUID branchId,UUID ingredientId,String status,long version,BigDecimal plannedOutput,RecipeSnapshot recipe) {}
     public record Line(UUID lineId,UUID ingredientId,BigDecimal quantity,BigDecimal unitCost,String costStatus,BigDecimal unallocatedQuantity) {}
-    public record Document(UUID documentId,String operation,Instant occurredAt,String payload,BigDecimal abnormalLoss,List<Line> lines,List<String> warnings) {
-        public Document(UUID id,String op,Instant at,String payload,BigDecimal loss,List<Line> lines){this(id,op,at,payload,loss,lines,List.of());}
+    public record Document(UUID documentId,UUID tenantId,UUID branchId,String operation,Instant occurredAt,String payload,BigDecimal abnormalLoss,List<Line> lines,List<String> warnings) {
+        public Document(UUID id,UUID tenantId,UUID branchId,String op,Instant at,String payload,BigDecimal loss,List<Line> lines){this(id,tenantId,branchId,op,at,payload,loss,lines,List.of());}
     }
-    public record Lot(UUID lotId,UUID batchId,UUID ingredientId,Instant producedAt,Instant expiresAt,BigDecimal receivedQuantity,
+    public record Lot(UUID lotId,UUID tenantId,UUID branchId,UUID batchId,UUID ingredientId,Instant producedAt,Instant expiresAt,BigDecimal receivedQuantity,
             BigDecimal remainingQuantity,boolean blocked,boolean usable,String costStatus) {}
     public record Deficit(UUID lineId,UUID ingredientId,Instant occurredAt,BigDecimal originalQuantity,BigDecimal outstandingQuantity) {}
     public record ConsumptionSnapshot(String payload,List<Component> components) {}

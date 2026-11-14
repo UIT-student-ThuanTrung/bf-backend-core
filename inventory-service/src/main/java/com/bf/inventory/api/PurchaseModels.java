@@ -24,11 +24,11 @@ public final class PurchaseModels {
         BigDecimal unitPrice,String zeroPriceReason,BigDecimal conversionFactor,BigDecimal baseQuantity,
         BigDecimal lineTotal,BigDecimal baselinePrice,BigDecimal baseUnitPrice,BigDecimal priceChangePercent) {}
     @io.swagger.v3.oas.annotations.media.Schema(name="PurchaseReceipt")
-    public record Receipt(UUID receiptId,UUID branchId,UUID supplierId,String source,String status,
+    public record Receipt(UUID receiptId,UUID tenantId,UUID branchId,UUID supplierId,String source,String status,
         String paymentMode,String fund,BigDecimal totalAmount,long version,UUID confirmKey,UUID createdBy,
         Instant createdAt,UUID confirmedBy,Instant confirmedAt,List<Line> lines,String financialStatus,String invoiceImageUrl,
         UUID replacementReceiptId,UUID replacesReceiptId) {}
-    public record ReceiptSummary(UUID receiptId,UUID branchId,UUID supplierId,String source,String status,
+    public record ReceiptSummary(UUID receiptId,UUID tenantId,UUID branchId,UUID supplierId,String source,String status,
         String paymentMode,BigDecimal totalAmount,long version,Instant createdAt,String financialStatus){}
     public record Confirm(@NotNull UUID confirmKey,boolean acknowledgeWarnings,UUID approvalId) {}
     public record Settings(@NotNull @DecimalMin(value="0",inclusive=false) @Digits(integer=6,fraction=3) BigDecimal warningPercent,

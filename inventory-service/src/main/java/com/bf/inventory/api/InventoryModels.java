@@ -66,6 +66,6 @@ public final class InventoryModels {
     public record Opening(@NotNull UUID confirmKey,
             @NotNull @DecimalMin(value="0",inclusive=false) @Digits(integer=9,fraction=3) BigDecimal quantity,
             @NotNull @DecimalMin("0") @Digits(integer=12,fraction=2) BigDecimal unitCost) {}
-    public record Receipt(UUID receiptId, UUID ingredientId, UUID branchId, UUID confirmKey,
+    public record Receipt(UUID receiptId, UUID ingredientId, UUID tenantId, UUID branchId, UUID confirmKey,
             BigDecimal quantity, BigDecimal unitCost) {}
 }

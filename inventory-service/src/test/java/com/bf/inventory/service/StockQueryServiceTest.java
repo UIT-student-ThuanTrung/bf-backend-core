@@ -37,7 +37,7 @@ class StockQueryServiceTest {
         assertThatThrownBy(()->service.exportBalances(owner,"",null,null)).hasMessageContaining("narrow the filters");
     }
     @Test void exportIncludesAllMatchingRowsAndExactTextIdentifiers() throws Exception {
-        var b=new Balance(UUID.randomUUID(),owner.branchId(),"TEA","=HYPERLINK(\"bad\")","g",BigDecimal.ONE,BigDecimal.TEN,BigDecimal.ZERO,BigDecimal.TEN,false,true);
+        var b=new Balance(UUID.randomUUID(),owner.tenantId(),owner.branchId(),"TEA","=HYPERLINK(\"bad\")","g",BigDecimal.ONE,BigDecimal.TEN,BigDecimal.ZERO,BigDecimal.TEN,false,true);
         when(queries.balances(owner.tenantId(),owner.branchId(),"TEA",true,null,0,2)).thenReturn(new Page<>(List.of(b,b),0,2,2,1));
         var data=service.exportBalances(owner,"TEA",true,null);
         assertThat(data[0]).isEqualTo((byte)'P');assertThat(data[1]).isEqualTo((byte)'K');

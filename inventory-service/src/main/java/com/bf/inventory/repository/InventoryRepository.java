@@ -95,6 +95,6 @@ public class InventoryRepository {
     }
     public List<Receipt> receipt(UUID tenant,UUID branch,UUID key) {
         return jdbc.query("select * from stock_receipts where tenant_id=? and branch_id=? and confirm_key=?",
-            (r,n)->new Receipt(r.getObject("receipt_id",UUID.class),r.getObject("ingredient_id",UUID.class),r.getObject("branch_id",UUID.class),r.getObject("confirm_key",UUID.class),r.getBigDecimal("quantity"),r.getBigDecimal("unit_cost")),tenant,branch,key);
+            (r,n)->new Receipt(r.getObject("receipt_id",UUID.class),r.getObject("ingredient_id",UUID.class),r.getObject("tenant_id",UUID.class),r.getObject("branch_id",UUID.class),r.getObject("confirm_key",UUID.class),r.getBigDecimal("quantity"),r.getBigDecimal("unit_cost")),tenant,branch,key);
     }
 }

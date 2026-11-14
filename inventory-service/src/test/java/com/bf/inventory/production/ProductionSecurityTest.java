@@ -50,7 +50,7 @@ class ProductionSecurityTest {
         var input=new ProductionModels.Consumption(UUID.randomUUID(),UUID.randomUUID(),BigDecimal.ONE,Instant.now(),List.of(),ProductionModels.Trigger.DONE);
         var snapshot=new ProductionModels.ConsumptionSnapshot("{\"version\":1}",List.of());
         when(recipes.consumption(any(),any())).thenReturn(snapshot);
-        when(service.consume(any(),any(),any())).thenReturn(new ProductionModels.Document(UUID.randomUUID(),"SALE",Instant.now(),"{}",BigDecimal.ZERO,List.of()));
+        when(service.consume(any(),any(),any())).thenReturn(new ProductionModels.Document(UUID.randomUUID(),UUID.randomUUID(),UUID.randomUUID(),"SALE",Instant.now(),"{}",BigDecimal.ZERO,List.of()));
         String body=json.writeValueAsString(input);
         mvc.perform(post("/internal/inventory/consumptions").header("X-Internal-Secret","test-order-writer").header("X-Tenant-Id",tenant)
                 .header("X-Branch-Id",branch).header("X-User-Id",user).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk());

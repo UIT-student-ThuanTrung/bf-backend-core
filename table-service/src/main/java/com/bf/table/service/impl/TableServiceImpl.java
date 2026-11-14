@@ -59,6 +59,7 @@ public class TableServiceImpl implements TableService {
         long reservedCount = allTables.stream().filter(t -> t.getStatus() == TableStatus.RESERVED).count();
 
         return new TableOverviewResponse(
+                TenantContextHolder.getTenantId(),
                 effectiveBranchId,
                 totalTables,
                 availableCount,
@@ -133,7 +134,7 @@ public class TableServiceImpl implements TableService {
         log.info("Updated table '{}' status to {} (branch: {})", updatedTable.getTableCode(), newStatus, effectiveBranchId);
 
         DiningTableResponse response = tableMapper.toTableResponse(updatedTable);
-        tableRealtimePublisher.broadcastTableChange(updatedTable.getTenantId(), updatedTable.getBranchId(), response);
+        tableRealtimePublisher.broadcastTableChange(response);
 
         return response;
     }
@@ -176,7 +177,7 @@ public class TableServiceImpl implements TableService {
                 updatedTable.getCurrentAmount(), updatedTable.getCurrentOrderId());
 
         DiningTableResponse response = tableMapper.toTableResponse(updatedTable);
-        tableRealtimePublisher.broadcastTableChange(updatedTable.getTenantId(), updatedTable.getBranchId(), response);
+        tableRealtimePublisher.broadcastTableChange(response);
 
         return response;
     }
@@ -205,6 +206,7 @@ public class TableServiceImpl implements TableService {
         if (lockHolder.isPresent()) {
             return new DiningTableResponse(
                     base.id(),
+                    base.tenantId(),
                     base.branchId(),
                     base.areaId(),
                     base.areaName(),

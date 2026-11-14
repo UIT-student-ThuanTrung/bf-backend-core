@@ -46,6 +46,7 @@ public class AreaServiceImpl implements AreaService {
                 if (lockHolder.isPresent()) {
                     return new DiningTableResponse(
                             base.id(),
+                            base.tenantId(),
                             base.branchId(),
                             base.areaId(),
                             base.areaName(),
@@ -75,6 +76,7 @@ public class AreaServiceImpl implements AreaService {
 
             return new AreaResponse(
                     area.getId(),
+                    area.getTenantId(),
                     area.getBranchId(),
                     area.getAreaCode(),
                     area.getAreaName(),
@@ -108,6 +110,7 @@ public class AreaServiceImpl implements AreaService {
 
         return new AreaResponse(
                 savedArea.getId(),
+                savedArea.getTenantId(),
                 savedArea.getBranchId(),
                 savedArea.getAreaCode(),
                 savedArea.getAreaName(),
