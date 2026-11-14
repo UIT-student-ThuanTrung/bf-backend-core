@@ -19,6 +19,9 @@ import com.bf.table.service.TableLockService;
 import com.bf.table.service.TableRealtimePublisher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -187,11 +190,29 @@ public class AreaServiceImpl implements AreaService {
         log.info("Deactivated area '{}' ({}) and {} table(s) in branch {}", area.getAreaName(), area.getAreaCode(), tables.size(), effectiveBranchId);
     }
 
-    private UUID resolveBranchId(UUID branchId) {
-        if (branchId != null) {
-            return branchId;
-        }
+    private UUID resolveBranchId(UUID paramBranchId) {
         UUID contextBranchId = TenantContextHolder.getBranchId();
+
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean isTenantAdmin = auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> a.getAuthority().equals("ROLE_OWNER")
+                        || a.getAuthority().equals("ROLE_SUPER_ADMIN")
+                        || a.getAuthority().equals("ROLE_ADMIN"));
+
+        // If not a tenant-level admin and branch context exists, enforce that user cannot switch to another branch
+        if (!isTenantAdmin && contextBranchId != null) {
+            if (paramBranchId != null && !paramBranchId.equals(contextBranchId)) {
+                log.warn("[SECURITY VIOLATION] Unauthorized cross-branch access attempt! User branch: {}, Requested branch: {}",
+                        contextBranchId, paramBranchId);
+                throw new AccessDeniedException("Access denied: You do not have permission to access data from another branch");
+            }
+            return contextBranchId;
+        }
+
+        // For tenant-level admin or callers with null contextBranchId
+        if (paramBranchId != null) {
+            return paramBranchId;
+        }
         if (contextBranchId != null) {
             return contextBranchId;
         }

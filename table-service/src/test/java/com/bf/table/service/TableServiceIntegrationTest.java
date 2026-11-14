@@ -22,6 +22,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.math.BigDecimal;
@@ -60,6 +64,7 @@ class TableServiceIntegrationTest {
     @AfterEach
     void tearDown() {
         TenantContextHolder.clear();
+        SecurityContextHolder.clearContext();
     }
 
     @Test
@@ -280,5 +285,46 @@ class TableServiceIntegrationTest {
         assertThat(qrResponse.tableCode()).isEqualTo("OUT-01");
         assertThat(qrResponse.qrUrl()).contains("OUT-01");
         assertThat(qrResponse.qrPayload()).contains(table.id().toString());
+    }
+
+    @Test
+    @DisplayName("Security: Reject cross-branch access when CASHIER attempts accessing another branch")
+    void shouldRejectCrossBranchAccess_WhenCashierAttemptsDifferentBranch() {
+        // Authenticated as CASHIER pinned to branchId
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("cashier-user", null,
+                        List.of(new SimpleGrantedAuthority("ROLE_CASHIER")))
+        );
+
+        UUID unauthorizedBranchId = UUID.randomUUID();
+
+        // Calling with unauthorizedBranchId should throw AccessDeniedException
+        assertThatThrownBy(() -> tableService.getOverview(unauthorizedBranchId))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("Access denied: You do not have permission to access data from another branch");
+
+        assertThatThrownBy(() -> areaService.getAreas(unauthorizedBranchId))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("Access denied: You do not have permission to access data from another branch");
+    }
+
+    @Test
+    @DisplayName("Security: Allow cross-branch access when OWNER requests different branch")
+    void shouldAllowCrossBranchAccess_WhenOwnerRequestsDifferentBranch() {
+        // Authenticated as OWNER (tenant-level admin)
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken("owner-user", null,
+                        List.of(new SimpleGrantedAuthority("ROLE_OWNER")))
+        );
+
+        UUID anotherBranchId = UUID.randomUUID();
+
+        // Calling with anotherBranchId should succeed for OWNER
+        TableOverviewResponse overview = tableService.getOverview(anotherBranchId);
+        assertThat(overview).isNotNull();
+        assertThat(overview.branchId()).isEqualTo(anotherBranchId);
+
+        List<AreaResponse> areas = areaService.getAreas(anotherBranchId);
+        assertThat(areas).isNotNull();
     }
 }
