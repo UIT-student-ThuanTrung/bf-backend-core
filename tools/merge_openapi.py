@@ -12,6 +12,7 @@ ROUTES = {
     'auth': ('/api/v1/auth', '/api/v1/platform'),
     'catalog': ('/api/v1/products', '/api/v1/categories'),
     'recipe': ('/api/v1/recipes',),
+    'table': ('/api/v1/tables', '/api/v1/areas'),
 }
 
 
@@ -55,8 +56,8 @@ def validate(document):
 
 
 def merge(documents):
-    result = {'openapi': '3.1.0', 'info': {'title': 'BF Gateway API', 'version': '1.4.0',
-              'description': 'Generated from Auth, Catalog, Recipe and Inventory runtime OpenAPI snapshots.'},
+    result = {'openapi': '3.1.0', 'info': {'title': 'BF Gateway API', 'version': '1.5.0',
+              'description': 'Generated from Auth, Catalog, Recipe, Inventory and Table runtime OpenAPI snapshots.'},
               'servers': [{'url': '/'}], 'paths': {}, 'components': {}, 'tags': []}
     excluded = {}
     for service, original in documents.items():

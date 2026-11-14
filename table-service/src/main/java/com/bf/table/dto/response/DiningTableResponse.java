@@ -8,6 +8,7 @@ import java.util.UUID;
 
 public record DiningTableResponse(
         UUID id,
+        UUID tenantId,
         UUID branchId,
         UUID areaId,
         String areaName,

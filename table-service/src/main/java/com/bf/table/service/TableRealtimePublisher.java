@@ -18,14 +18,14 @@ public class TableRealtimePublisher {
 
     private final SimpMessagingTemplate messagingTemplate;
 
-    public void broadcastTableChange(UUID tenantId, UUID branchId, DiningTableResponse tableData) {
-        if (tenantId == null || branchId == null || tableData == null) {
+    public void broadcastTableChange(DiningTableResponse tableData) {
+        if (tableData == null || tableData.tenantId() == null || tableData.branchId() == null) {
             log.warn("[STOMP PUBLISH] Skipped broadcast: missing tenantId, branchId or tableData");
             return;
         }
 
-        String destination = String.format("/topic/tenants/%s/branches/%s/tables", tenantId, branchId);
-        TableStatusChangedMessage message = TableStatusChangedMessage.of(tenantId, branchId, tableData);
+        String destination = String.format("/topic/tenants/%s/branches/%s/tables", tableData.tenantId(), tableData.branchId());
+        TableStatusChangedMessage message = TableStatusChangedMessage.of(tableData);
 
         try {
             messagingTemplate.convertAndSend(destination, message);
@@ -38,14 +38,14 @@ public class TableRealtimePublisher {
 
     public void broadcastTableLocked(UUID tenantId, UUID branchId, UUID tableId, String lockedBy) {
         String destination = String.format("/topic/tenants/%s/branches/%s/tables", tenantId, branchId);
-        TableLockEvent event = TableLockEvent.of(branchId, tableId, lockedBy);
+        TableLockEvent event = TableLockEvent.of(tenantId, branchId, tableId, lockedBy);
         messagingTemplate.convertAndSend(destination, event);
         log.info("[STOMP PUBLISH] Broadcasted table lock on {} by {} to {}", tableId, lockedBy, destination);
     }
 
     public void broadcastTableUnlocked(UUID tenantId, UUID branchId, UUID tableId) {
         String destination = String.format("/topic/tenants/%s/branches/%s/tables", tenantId, branchId);
-        TableUnlockEvent event = TableUnlockEvent.of(branchId, tableId);
+        TableUnlockEvent event = TableUnlockEvent.of(tenantId, branchId, tableId);
         messagingTemplate.convertAndSend(destination, event);
         log.info("[STOMP PUBLISH] Broadcasted table unlock on {} to {}", tableId, destination);
     }

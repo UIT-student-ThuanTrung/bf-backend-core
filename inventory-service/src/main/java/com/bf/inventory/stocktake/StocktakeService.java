@@ -88,7 +88,7 @@ public class StocktakeService {
                 return new Detail(row.getObject("detail_id",UUID.class),row.getObject("ingredient_id",UUID.class),row.getString("name"),row.getString("base_unit"),units(row.getString("units")),system,cost,counted,diff,
                     diff==null||cost==null?null:diff.multiply(cost).setScale(0,RoundingMode.HALF_UP),row.getString("reason_code")==null?null:Reason.valueOf(row.getString("reason_code")),parts(row.getString("count_parts")));
             },w.tenantId(),w.branchId(),h.round());
-        return new Stocktake(h.id(),w.branchId(),h.scope(),h.group(),h.status(),h.version(),h.round(),r.at(),r.revision(),h.startedBy(),h.approvedBy(),"SHADOW_UNCONFIGURED",details);
+        return new Stocktake(h.id(),w.tenantId(),w.branchId(),h.scope(),h.group(),h.status(),h.version(),h.round(),r.at(),r.revision(),h.startedBy(),h.approvedBy(),"SHADOW_UNCONFIGURED",details);
     }
     public Page<Stocktake> list(InventoryIdentity w,int page,int size){
         scope(w,false);if(page<0||size<1||size>100)throw error(400,"INVALID_PAGINATION","Invalid pagination");
@@ -230,7 +230,14 @@ public class StocktakeService {
         var values=repo.jdbc().query("select action,fingerprint,response from inventory_stocktake_operations where tenant_id=? and branch_id=? and operation_key=?",(r,n)->List.of(r.getString(1),r.getString(2),r.getString(3)),w.tenantId(),w.branchId(),key);
         if(values.isEmpty())return null;var row=values.getFirst();
         if(!row.get(0).equals(action)||!row.get(1).equals(fingerprint))throw error(409,"IDEMPOTENCY_CONFLICT","Operation key reused with different content");
-        try{return json.readValue(row.get(2),Stocktake.class);}catch(Exception e){throw new IllegalStateException(e);}
+        try {
+            // Older operation snapshots predate tenantId in response DTOs. Keep
+            // the historical result and restore scope from the scoped lookup.
+            var saved=json.readValue(row.get(2),Stocktake.class);
+            return new Stocktake(saved.stocktakeId(),w.tenantId(),w.branchId(),saved.scope(),saved.groupName(),
+                saved.status(),saved.version(),saved.roundId(),saved.snapshotAt(),saved.localRevision(),
+                saved.startedBy(),saved.approvedBy(),saved.thresholdMode(),saved.details());
+        } catch(Exception e){throw new IllegalStateException(e);}
     }
     private Stocktake finish(InventoryIdentity w,UUID key,String action,String fingerprint,UUID id){
         var result=load(w,header(w,id,false));repo.jdbc().update("insert into inventory_stocktake_operations(tenant_id,branch_id,operation_key,action,fingerprint,response) values (?,?,?,?,?,?)",w.tenantId(),w.branchId(),key,action,fingerprint,encode(result));return result;

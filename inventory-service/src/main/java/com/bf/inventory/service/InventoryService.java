@@ -91,7 +91,7 @@ public class InventoryService {
         repo.jdbc().update("insert into stock_balances(tenant_id,branch_id,ingredient_id,quantity) values (?,?,?,?)",who.tenantId(),who.branchId(),id,request.quantity());
         repo.jdbc().update("insert into stock_movements(tenant_id,branch_id,ingredient_id,qty_change,balance_after,reason,ref_id,cost_at_moment,created_by) values (?,?,?,?,?,'RECEIPT',?,?,?)",who.tenantId(),who.branchId(),id,request.quantity(),request.quantity(),receiptId,cost,who.userId());
         repo.jdbc().update("update ingredients set avg_cost=?,cost_quantity=cost_quantity+?,version=version+1 where tenant_id=? and ingredient_id=?",cost,request.quantity(),who.tenantId(),id);
-        return new Receipt(receiptId,id,who.branchId(),request.confirmKey(),request.quantity(),request.unitCost());
+        return new Receipt(receiptId,id,who.tenantId(),who.branchId(),request.confirmKey(),request.quantity(),request.unitCost());
     }
     public static BigDecimal weightedCost(BigDecimal quantity,BigDecimal cost,BigDecimal added,BigDecimal price) {
         return quantity.multiply(cost).add(added.multiply(price)).divide(quantity.add(added),2,RoundingMode.HALF_UP);

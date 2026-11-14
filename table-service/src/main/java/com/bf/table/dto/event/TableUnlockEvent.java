@@ -5,11 +5,12 @@ import java.util.UUID;
 
 public record TableUnlockEvent(
         String eventType,
+        UUID tenantId,
         UUID branchId,
         UUID tableId,
         Instant timestamp
 ) {
-    public static TableUnlockEvent of(UUID branchId, UUID tableId) {
-        return new TableUnlockEvent("TABLE_UNLOCKED", branchId, tableId, Instant.now());
+    public static TableUnlockEvent of(UUID tenantId, UUID branchId, UUID tableId) {
+        return new TableUnlockEvent("TABLE_UNLOCKED", tenantId, branchId, tableId, Instant.now());
     }
 }

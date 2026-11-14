@@ -54,6 +54,15 @@ class MergeOpenApiTest(unittest.TestCase):
         with self.assertRaises(KeyError):
             validate(doc)
 
+    def test_table_public_routes_are_included_and_internal_sync_is_excluded(self):
+        table = document('/api/v1/tables/overview')
+        table['paths']['/api/v1/areas'] = copy.deepcopy(table['paths']['/api/v1/tables/overview'])
+        table['paths']['/api/v1/areas']['get']['operationId'] = 'areas'
+        table['paths']['/internal/v1/tables/{id}/sync-status'] = copy.deepcopy(table['paths']['/api/v1/areas'])
+        result, excluded = merge({'table': table})
+        self.assertEqual(set(result['paths']), {'/api/v1/tables/overview', '/api/v1/areas'})
+        self.assertEqual(excluded['table'], ['/internal/v1/tables/{id}/sync-status'])
+
 
 if __name__ == '__main__':
     unittest.main()

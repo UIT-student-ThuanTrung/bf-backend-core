@@ -82,6 +82,37 @@ class InventoryPostgresTest {
 
     StocktakeService stocktakes(){return new StocktakeService(new InventoryRepository(jdbc),owner.tenantId()+"/"+owner.branchId(),"test-cutover-reviewed");}
     StocktakeModels.Stocktake stocktake(){return tx.execute(s->stocktakes().create(owner,UUID.randomUUID(),new StocktakeModels.Create(StocktakeModels.Scope.ALL,null)));}
+
+    @Test void legacyStocktakeRetryRestoresScopeWithoutReloadingHistoricalResult(){
+        create();UUID key=UUID.randomUUID(),legacyKey=UUID.randomUUID();var input=new StocktakeModels.Create(StocktakeModels.Scope.ALL,null);
+        var first=tx.execute(s->stocktakes().create(owner,key,input));
+        count(first,first.details().getFirst().ingredientId(),"0");
+        tx.execute(s->{
+            new InventoryRepository(jdbc).scope(owner);
+            // Seed the shape written before this change without modifying immutable history.
+            jdbc.update("insert into inventory_stocktake_operations(tenant_id,branch_id,operation_key,action,fingerprint,response) select tenant_id,branch_id,?,action,fingerprint,(response::jsonb-'tenantId')::text from inventory_stocktake_operations where tenant_id=? and branch_id=? and operation_key=?",legacyKey,owner.tenantId(),owner.branchId(),key);
+            return null;
+        });
+        var replay=tx.execute(s->stocktakes().create(owner,legacyKey,input));
+        assertThat(replay).isEqualTo(first);
+        assertThat(replay.tenantId()).isEqualTo(owner.tenantId());
+        assertThat(replay.branchId()).isEqualTo(owner.branchId());
+        assertThat(replay.details().getFirst().countedQty()).isNull();
+    }
+
+    @Test void purchaseAndProductionResponsesRetainTheirDatabaseScope(){
+        var raw=create();var out=semi();opening(raw);
+        var p=purchases();var draft=tx.execute(s->p.create(owner,UUID.randomUUID(),input(raw.ingredientId(),"1","2","PAID",null)));
+        var detail=tx.execute(s->p.get(owner,draft.receiptId()));
+        var summary=tx.execute(s->p.list(owner,null,0,20)).content().getFirst();
+        assertThat(detail.tenantId()).isEqualTo(owner.tenantId());assertThat(detail.branchId()).isEqualTo(owner.branchId());
+        assertThat(summary.tenantId()).isEqualTo(owner.tenantId());assertThat(summary.branchId()).isEqualTo(owner.branchId());
+        var batch=draft(raw,out);var document=post(batch,productionInput(raw,"1000",java.time.Instant.now().minusSeconds(1),60,"0"));
+        var lot=tx.execute(s->production().lots(owner,out.ingredientId())).getFirst();
+        assertThat(batch.tenantId()).isEqualTo(owner.tenantId());assertThat(batch.branchId()).isEqualTo(owner.branchId());
+        assertThat(document.tenantId()).isEqualTo(owner.tenantId());assertThat(document.branchId()).isEqualTo(owner.branchId());
+        assertThat(lot.tenantId()).isEqualTo(owner.tenantId());assertThat(lot.branchId()).isEqualTo(owner.branchId());
+    }
     StocktakeModels.Stocktake count(StocktakeModels.Stocktake st,UUID ingredient,String amount){
         var d=st.details().stream().filter(x->x.ingredientId().equals(ingredient)).findFirst().orElseThrow();
         var part=new StocktakeModels.CountPart("shelf",new BigDecimal(amount),d.baseUnit(),java.time.Instant.now(),BigDecimal.ZERO,"physical-count-reviewed");
@@ -414,11 +445,20 @@ class InventoryPostgresTest {
     @Test void stockQueriesAreBranchScopedAndDoNotCreateBalanceRows() {
         var i=create();var query=new StockQueryService(new InventoryRepository(jdbc),new com.bf.inventory.repository.StockQueryRepository(jdbc),10000);
         var empty=tx.execute(s->query.balance(owner,i.ingredientId()));
+        assertThat(empty.tenantId()).isEqualTo(owner.tenantId());assertThat(empty.branchId()).isEqualTo(owner.branchId());
         assertThat(empty.quantity()).isEqualByComparingTo("0");
         tx.execute(s->{new InventoryRepository(jdbc).scope(owner);assertThat(jdbc.queryForObject("select count(*) from stock_balances where ingredient_id=?",Long.class,i.ingredientId())).isZero();return null;});
         var receipt=tx.execute(s->service.opening(owner,i.ingredientId(),new Opening(UUID.randomUUID(),new BigDecimal("3"),new BigDecimal("12.50"))));
+        assertThat(receipt.tenantId()).isEqualTo(owner.tenantId());assertThat(receipt.branchId()).isEqualTo(owner.branchId());
+        var retry=tx.execute(s->service.opening(owner,i.ingredientId(),new Opening(receipt.confirmKey(),new BigDecimal("3"),new BigDecimal("12.50"))));
+        assertThat(retry.receiptId()).isEqualTo(receipt.receiptId());
+        assertThat(retry.tenantId()).isEqualTo(receipt.tenantId());assertThat(retry.branchId()).isEqualTo(receipt.branchId());
+        assertThat(retry.quantity()).isEqualByComparingTo(receipt.quantity());assertThat(retry.unitCost()).isEqualByComparingTo(receipt.unitCost());
         var balance=tx.execute(s->query.balance(owner,i.ingredientId()));assertThat(balance.quantity()).isEqualByComparingTo("3");assertThat(balance.stockValue()).isEqualByComparingTo("38");
         var card=tx.execute(s->query.movements(owner,i.ingredientId(),"RECEIPT",null,null,0,20));
+        assertThat(card.content().getFirst().tenantId()).isEqualTo(owner.tenantId());assertThat(card.content().getFirst().branchId()).isEqualTo(owner.branchId());
+        var listed=tx.execute(s->query.balances(owner,"",null,null,0,20)).content().getFirst();
+        assertThat(listed.tenantId()).isEqualTo(owner.tenantId());assertThat(listed.branchId()).isEqualTo(owner.branchId());
         assertThat(card.totalElements()).isEqualTo(1);assertThat(card.content().getFirst().refId()).isEqualTo(receipt.receiptId());assertThat(card.content().getFirst().balanceAfter()).isEqualByComparingTo("3");
         var otherBranch=new InventoryIdentity(owner.tenantId(),UUID.randomUUID(),owner.userId(),"OWNER");
         assertThat(tx.execute(s->query.balance(otherBranch,i.ingredientId())).quantity()).isEqualByComparingTo("0");

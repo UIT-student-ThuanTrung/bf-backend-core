@@ -38,11 +38,13 @@ class StocktakeHttpTest {
     }
     @Test void detailResponseIncludesEtagAndShadowMode()throws Exception{
         UUID id=UUID.randomUUID();
-        var result=new StocktakeModels.Stocktake(id,UUID.randomUUID(),StocktakeModels.Scope.ALL,null,"OPEN",2,
+        var result=new StocktakeModels.Stocktake(id,UUID.randomUUID(),UUID.randomUUID(),StocktakeModels.Scope.ALL,null,"OPEN",2,
             UUID.randomUUID(),java.time.Instant.parse("2026-11-13T01:00:00Z"),0,UUID.randomUUID(),null,"SHADOW_UNCONFIGURED",java.util.List.of());
         when(service.get(isNull(),eq(id))).thenReturn(result);
         mvc.perform(get("/api/v1/inventory/stocktakes/"+id)).andExpect(status().isOk())
             .andExpect(header().string("ETag",StocktakeService.etag(result)))
-            .andExpect(jsonPath("$.data.thresholdMode").value("SHADOW_UNCONFIGURED"));
+            .andExpect(jsonPath("$.data.thresholdMode").value("SHADOW_UNCONFIGURED"))
+            .andExpect(jsonPath("$.data.tenantId").value(result.tenantId().toString()))
+            .andExpect(jsonPath("$.data.branchId").value(result.branchId().toString()));
     }
 }

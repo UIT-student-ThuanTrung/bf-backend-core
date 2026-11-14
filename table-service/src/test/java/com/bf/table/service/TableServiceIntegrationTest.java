@@ -63,6 +63,8 @@ class TableServiceIntegrationTest {
                 branchId
         );
         assertThat(area).isNotNull();
+        assertThat(area.tenantId()).isEqualTo(tenantId);
+        assertThat(area.branchId()).isEqualTo(branchId);
         assertThat(area.areaCode()).isEqualTo("KV-TANG1");
 
         // 2. Tạo Bàn 01 và Bàn 02 trong Tầng 1
@@ -71,6 +73,8 @@ class TableServiceIntegrationTest {
                 branchId
         );
         assertThat(table1.status()).isEqualTo(TableStatus.AVAILABLE);
+        assertThat(table1.tenantId()).isEqualTo(tenantId);
+        assertThat(table1.branchId()).isEqualTo(branchId);
 
         DiningTableResponse table2 = tableService.createTable(
                 new CreateTableRequest(area.id(), "BAN-02", "Bàn 02", 6, 2, 1),
@@ -80,9 +84,35 @@ class TableServiceIntegrationTest {
 
         // 3. Lấy Snapshot Overview
         TableOverviewResponse overview = tableService.getOverview(branchId);
+        assertThat(overview.tenantId()).isEqualTo(tenantId);
+        assertThat(overview.branchId()).isEqualTo(branchId);
+        assertThat(overview.areas()).allSatisfy(a -> {
+            assertThat(a.tenantId()).isEqualTo(tenantId);
+            assertThat(a.tables()).allSatisfy(t -> assertThat(t.tenantId()).isEqualTo(tenantId));
+        });
         assertThat(overview.totalTables()).isGreaterThanOrEqualTo(2L);
         assertThat(overview.availableCount()).isGreaterThanOrEqualTo(2L);
         assertThat(overview.occupiedCount()).isEqualTo(0L);
+    }
+
+    @Test void lockedTableCopiesAndJsonRetainTenantAndBranch() throws Exception {
+        var area = areaService.createArea(new CreateAreaRequest("LOCK-SCOPE", "Lock scope", 3), branchId);
+        var table = tableService.createTable(new CreateTableRequest(area.id(), "LOCK-SCOPE", "Lock scope", 2, 0, 0), branchId);
+        @SuppressWarnings("unchecked")
+        var values = (org.springframework.data.redis.core.ValueOperations<String,String>) org.mockito.Mockito.mock(org.springframework.data.redis.core.ValueOperations.class);
+        org.mockito.Mockito.when(stringRedisTemplate.opsForValue()).thenReturn(values);
+        org.mockito.Mockito.when(values.get("table:lock:" + tenantId + ":" + branchId + ":" + table.id())).thenReturn("holder");
+        var detail = tableService.getTableById(table.id(), branchId);
+        var nested = areaService.getAreas(branchId).stream().filter(a -> a.id().equals(area.id())).findFirst().orElseThrow().tables().getFirst();
+        for (var response : java.util.List.of(detail, nested)) {
+            assertThat(response.isLocked()).isTrue();
+            assertThat(response.tenantId()).isEqualTo(tenantId);
+            assertThat(response.branchId()).isEqualTo(branchId);
+            var mapper = tools.jackson.databind.json.JsonMapper.builder().findAndAddModules().build();
+            var json = mapper.readTree(mapper.writeValueAsString(response));
+            assertThat(json.path("tenantId").asText()).isEqualTo(tenantId.toString());
+            assertThat(json.path("branchId").asText()).isEqualTo(branchId.toString());
+        }
     }
 
     @Test
