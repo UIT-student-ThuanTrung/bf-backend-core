@@ -213,25 +213,16 @@ public class TableServiceImpl implements TableService {
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Dining table not found with ID: " + tableId));
 
-        TableStatus newStatus = request.status();
-        table.setStatus(newStatus);
-
-        if (newStatus == TableStatus.AVAILABLE) {
-            table.setCurrentOrderId(null);
-            table.setCurrentOrderCode(null);
-            table.setCurrentAmount(BigDecimal.ZERO);
-            table.setOccupiedAt(null);
-        } else if (newStatus == TableStatus.OCCUPIED && table.getOccupiedAt() == null) {
-            table.setOccupiedAt(Instant.now());
-        }
-
-        DiningTable updatedTable = diningTableRepository.save(table);
-        log.info("Updated table '{}' status to {} (branch: {})", updatedTable.getTableCode(), newStatus, effectiveBranchId);
-
-        DiningTableResponse response = tableMapper.toTableResponse(updatedTable);
-        tableRealtimePublisher.broadcastTableChange(updatedTable.getTenantId(), updatedTable.getBranchId(), response);
-
-        return response;
+        return applyTableStatusAndBroadcast(
+                table,
+                request.status(),
+                null,
+                null,
+                null,
+                null,
+                "MANUAL STATUS UPDATE",
+                effectiveBranchId
+        );
     }
 
     @Override
@@ -239,9 +230,28 @@ public class TableServiceImpl implements TableService {
     public DiningTableResponse syncTableFromOrder(UUID tableId, InternalTableSyncRequest request, UUID branchId) {
         UUID effectiveBranchId = resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Dining table not found with ID " + tableId + " in branch: " + effectiveBranchId));
+                .orElseThrow(() -> new ResourceNotFoundException("Dining table not found with ID: " + tableId));
 
-        TableStatus newStatus = request.status();
+        return applyTableStatusAndBroadcast(
+                table,
+                request.status(),
+                request.orderId(),
+                request.orderCode(),
+                request.currentAmount(),
+                request.occupiedAt(),
+                "INTERNAL ORDER SYNC",
+                effectiveBranchId
+        );
+    }
+
+    private DiningTableResponse applyTableStatusAndBroadcast(DiningTable table,
+                                                            TableStatus newStatus,
+                                                            UUID orderId,
+                                                            String orderCode,
+                                                            BigDecimal currentAmount,
+                                                            Instant occupiedAt,
+                                                            String actionSource,
+                                                            UUID effectiveBranchId) {
         table.setStatus(newStatus);
 
         if (newStatus == TableStatus.AVAILABLE) {
@@ -250,28 +260,28 @@ public class TableServiceImpl implements TableService {
             table.setCurrentAmount(BigDecimal.ZERO);
             table.setOccupiedAt(null);
         } else {
-            if (request.orderId() != null) {
-                table.setCurrentOrderId(request.orderId());
+            if (orderId != null) {
+                table.setCurrentOrderId(orderId);
             }
-            if (request.orderCode() != null) {
-                table.setCurrentOrderCode(request.orderCode());
+            if (orderCode != null) {
+                table.setCurrentOrderCode(orderCode);
             }
-            if (request.currentAmount() != null) {
-                table.setCurrentAmount(request.currentAmount());
+            if (currentAmount != null) {
+                table.setCurrentAmount(currentAmount);
             }
-            if (request.occupiedAt() != null) {
-                table.setOccupiedAt(request.occupiedAt());
+            if (occupiedAt != null) {
+                table.setOccupiedAt(occupiedAt);
             } else if (table.getOccupiedAt() == null && newStatus == TableStatus.OCCUPIED) {
                 table.setOccupiedAt(Instant.now());
             }
         }
 
         DiningTable updatedTable = diningTableRepository.save(table);
-        log.info("[INTERNAL SYNC] Synced table '{}' ({}) to status {} with amount {} (orderId: {})",
-                updatedTable.getTableName(), updatedTable.getTableCode(), newStatus,
-                updatedTable.getCurrentAmount(), updatedTable.getCurrentOrderId());
+        log.info("[{}] Updated table '{}' ({}) status to {} (branch: {}, orderId: {}, amount: {})",
+                actionSource, updatedTable.getTableName(), updatedTable.getTableCode(), newStatus,
+                effectiveBranchId, updatedTable.getCurrentOrderId(), updatedTable.getCurrentAmount());
 
-        DiningTableResponse response = tableMapper.toTableResponse(updatedTable);
+        DiningTableResponse response = toEnhancedTableResponse(updatedTable);
         tableRealtimePublisher.broadcastTableChange(updatedTable.getTenantId(), updatedTable.getBranchId(), response);
 
         return response;
