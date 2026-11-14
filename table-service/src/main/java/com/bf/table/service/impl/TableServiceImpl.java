@@ -311,32 +311,8 @@ public class TableServiceImpl implements TableService {
     }
 
     private DiningTableResponse toEnhancedTableResponse(DiningTable table) {
-        DiningTableResponse base = tableMapper.toTableResponse(table);
         java.util.Optional<String> lockHolder = tableLockService.getLockHolder(table.getId(), table.getTenantId(), table.getBranchId());
-        if (lockHolder.isPresent()) {
-            return new DiningTableResponse(
-                    base.id(),
-                    base.tenantId(),
-                    base.branchId(),
-                    base.areaId(),
-                    base.areaName(),
-                    base.tableCode(),
-                    base.tableName(),
-                    base.capacity(),
-                    base.posX(),
-                    base.posY(),
-                    base.status(),
-                    base.currentOrderId(),
-                    base.currentOrderCode(),
-                    base.currentAmount(),
-                    base.occupiedAt(),
-                    base.occupiedMinutes(),
-                    true,
-                    lockHolder.get(),
-                    base.version()
-            );
-        }
-        return base;
+        return tableMapper.toTableResponse(table, lockHolder.isPresent(), lockHolder.orElse(null));
     }
 
     private UUID resolveBranchId(UUID paramBranchId) {

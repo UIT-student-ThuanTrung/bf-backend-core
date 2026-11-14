@@ -27,6 +27,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
@@ -50,32 +51,8 @@ public class AreaServiceImpl implements AreaService {
         return areas.stream().map(area -> {
             List<DiningTable> tables = diningTableRepository.findByBranchIdAndAreaIdAndIsActiveTrue(effectiveBranchId, area.getId());
             List<DiningTableResponse> tableResponses = tables.stream().map(table -> {
-                DiningTableResponse base = tableMapper.toTableResponse(table);
-                java.util.Optional<String> lockHolder = tableLockService.getLockHolder(table.getId(), table.getTenantId(), table.getBranchId());
-                if (lockHolder.isPresent()) {
-                    return new DiningTableResponse(
-                            base.id(),
-                            base.tenantId(),
-                            base.branchId(),
-                            base.areaId(),
-                            base.areaName(),
-                            base.tableCode(),
-                            base.tableName(),
-                            base.capacity(),
-                            base.posX(),
-                            base.posY(),
-                            base.status(),
-                            base.currentOrderId(),
-                            base.currentOrderCode(),
-                            base.currentAmount(),
-                            base.occupiedAt(),
-                            base.occupiedMinutes(),
-                            true,
-                            lockHolder.get(),
-                            base.version()
-                    );
-                }
-                return base;
+                Optional<String> lockHolder = tableLockService.getLockHolder(table.getId(), table.getTenantId(), table.getBranchId());
+                return tableMapper.toTableResponse(table, lockHolder.isPresent(), lockHolder.orElse(null));
             }).toList();
 
             long totalCount = tables.size();
