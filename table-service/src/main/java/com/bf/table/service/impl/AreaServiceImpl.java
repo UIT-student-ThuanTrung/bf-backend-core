@@ -11,6 +11,7 @@ import com.bf.table.dto.response.DiningTableResponse;
 import com.bf.table.entity.Area;
 import com.bf.table.entity.DiningTable;
 import com.bf.table.entity.enums.TableStatus;
+import com.bf.table.mapper.AreaMapper;
 import com.bf.table.mapper.TableMapper;
 import com.bf.table.repository.AreaRepository;
 import com.bf.table.repository.DiningTableRepository;
@@ -35,6 +36,7 @@ public class AreaServiceImpl implements AreaService {
 
     private final AreaRepository areaRepository;
     private final DiningTableRepository diningTableRepository;
+    private final AreaMapper areaMapper;
     private final TableMapper tableMapper;
     private final TableLockService tableLockService;
     private final TableRealtimePublisher tableRealtimePublisher;
@@ -81,17 +83,7 @@ public class AreaServiceImpl implements AreaService {
                     .filter(t -> t.getStatus() == TableStatus.AVAILABLE)
                     .count();
 
-            return new AreaResponse(
-                    area.getId(),
-                    area.getTenantId(),
-                    area.getBranchId(),
-                    area.getAreaCode(),
-                    area.getAreaName(),
-                    area.getSortOrder(),
-                    availableCount,
-                    totalCount,
-                    tableResponses
-            );
+            return areaMapper.toResponse(area, availableCount, totalCount, tableResponses);
         }).toList();
     }
 
@@ -115,17 +107,7 @@ public class AreaServiceImpl implements AreaService {
         Area savedArea = areaRepository.save(area);
         log.info("Created area '{}' ({}) for branch {}", savedArea.getAreaName(), savedArea.getAreaCode(), effectiveBranchId);
 
-        return new AreaResponse(
-                savedArea.getId(),
-                savedArea.getTenantId(),
-                savedArea.getBranchId(),
-                savedArea.getAreaCode(),
-                savedArea.getAreaName(),
-                savedArea.getSortOrder(),
-                0L,
-                0L,
-                List.of()
-        );
+        return areaMapper.toResponse(savedArea);
     }
 
     @Override
@@ -148,17 +130,7 @@ public class AreaServiceImpl implements AreaService {
         Area updated = areaRepository.save(area);
         log.info("Updated area '{}' ({}) in branch {}", updated.getAreaName(), updated.getAreaCode(), effectiveBranchId);
 
-        return new AreaResponse(
-                updated.getId(),
-                updated.getTenantId(),
-                updated.getBranchId(),
-                updated.getAreaCode(),
-                updated.getAreaName(),
-                updated.getSortOrder(),
-                0L,
-                0L,
-                List.of()
-        );
+        return areaMapper.toResponse(updated);
     }
 
     @Override

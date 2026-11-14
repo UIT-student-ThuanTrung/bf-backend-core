@@ -1,8 +1,6 @@
 package com.bf.table.mapper;
 
-import com.bf.table.dto.response.AreaResponse;
 import com.bf.table.dto.response.DiningTableResponse;
-import com.bf.table.entity.Area;
 import com.bf.table.entity.DiningTable;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
@@ -23,13 +21,6 @@ public interface TableMapper {
     DiningTableResponse toTableResponse(DiningTable table);
 
     List<DiningTableResponse> toTableResponseList(List<DiningTable> tables);
-
-    @Mapping(target = "availableCount", ignore = true)
-    @Mapping(target = "totalCount", ignore = true)
-    @Mapping(target = "tables", ignore = true)
-    AreaResponse toAreaResponse(Area area);
-
-    List<AreaResponse> toAreaResponseList(List<Area> areas);
 
     @Named("calculateOccupiedMinutes")
     default Long calculateOccupiedMinutes(Instant occupiedAt) {
