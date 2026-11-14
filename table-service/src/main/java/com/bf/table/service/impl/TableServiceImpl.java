@@ -58,13 +58,16 @@ public class TableServiceImpl implements TableService {
         UUID effectiveBranchId = resolveBranchId(branchId);
         List<AreaResponse> areas = areaService.getAreas(effectiveBranchId);
 
-        List<DiningTable> allTables = diningTableRepository.findByBranchIdAndIsActiveTrue(effectiveBranchId);
+        List<DiningTableResponse> allTables = areas.stream()
+                .filter(a -> a.tables() != null)
+                .flatMap(a -> a.tables().stream())
+                .toList();
 
         long totalTables = allTables.size();
-        long availableCount = allTables.stream().filter(t -> t.getStatus() == TableStatus.AVAILABLE).count();
-        long occupiedCount = allTables.stream().filter(t -> t.getStatus() == TableStatus.OCCUPIED).count();
-        long billingCount = allTables.stream().filter(t -> t.getStatus() == TableStatus.BILLING).count();
-        long reservedCount = allTables.stream().filter(t -> t.getStatus() == TableStatus.RESERVED).count();
+        long availableCount = allTables.stream().filter(t -> t.status() == TableStatus.AVAILABLE).count();
+        long occupiedCount = allTables.stream().filter(t -> t.status() == TableStatus.OCCUPIED).count();
+        long billingCount = allTables.stream().filter(t -> t.status() == TableStatus.BILLING).count();
+        long reservedCount = allTables.stream().filter(t -> t.status() == TableStatus.RESERVED).count();
 
         UUID tenantId = TenantContextHolder.getTenantId();
 
