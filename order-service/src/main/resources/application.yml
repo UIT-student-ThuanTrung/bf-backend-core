@@ -1,0 +1,20 @@
+server:
+  port: 8082
+spring:
+  application:
+    name: order-service
+  datasource:
+    url: ${ORDER_DB_URL}
+    username: ${ORDER_DB_USER}
+    password: ${ORDER_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+  flyway:
+    # Mốc A has no production domain migrations. Enable only with approved schema and separate credentials.
+    enabled: ${ORDER_MIGRATIONS_ENABLED:false}
+    url: ${ORDER_MIGRATION_DB_URL:}
+    user: ${ORDER_MIGRATION_DB_USER:}
+    password: ${ORDER_MIGRATION_DB_PASSWORD:}
+order:
+  gateway-secret: ${INTERNAL_GATEWAY_SECRET}
+  job-scopes: ${ORDER_JOB_SCOPES:}

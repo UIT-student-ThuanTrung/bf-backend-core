@@ -1,4 +1,41 @@
 dependencies {
-    // Module-specific dependencies for order-service
+    implementation project(':common-library')
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-security'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-jdbc'
+    implementation 'org.springframework.boot:spring-boot-starter-flyway'
+    implementation 'org.flywaydb:flyway-database-postgresql'
+    runtimeOnly 'org.postgresql:postgresql'
+    testImplementation 'org.springframework.security:spring-security-test'
+}
+
+tasks.named('test') {
+    useJUnitPlatform { excludeTags 'order-postgres' }
+    failOnNoDiscoveredTests = true
+}
+
+tasks.register('tenantIsolationTest', Test) {
+    description = 'Mandatory US-19 PostgreSQL foundation suite; requires an isolated order_us19_test database.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform { includeTags 'order-postgres' }
+    failOnNoDiscoveredTests = true
+    shouldRunAfter tasks.named('test')
+    // DB availability/permissions are runtime evidence, never a reusable cached result.
+    outputs.upToDateWhen { false }
+    outputs.doNotCacheIf('US-19 must query the current PostgreSQL QA instance') { true }
+    doFirst {
+        if (!(System.getenv('ORDER_TEST_JDBC_URL') ==~ /jdbc:postgresql:\/\/(127[.]0[.]0[.]1|localhost):[0-9]+\/order_us19_test/)
+                || !System.getenv('ORDER_TEST_DB_USER')?.trim() || !System.getenv('ORDER_TEST_DB_PASSWORD')?.trim()) {
+            throw new GradleException('Mandatory isolated Order PostgreSQL configuration missing; tests cannot be skipped.')
+        }
+    }
+    afterSuite { descriptor, result ->
+        if (descriptor.parent == null && (result.testCount == 0 || result.skippedTestCount != 0)) {
+            throw new GradleException('US-19 requires discovered PostgreSQL tests with zero skips.')
+        }
+    }
 }
 
