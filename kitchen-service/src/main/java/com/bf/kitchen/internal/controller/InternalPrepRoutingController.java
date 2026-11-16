@@ -3,7 +3,7 @@ package com.bf.kitchen.internal.controller;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.UnauthorizedException;
-import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.common.security.BranchSecurityResolver;
 import com.bf.kitchen.entity.PrepArea;
 import com.bf.kitchen.internal.dto.RouteItemDto;
 import com.bf.kitchen.internal.dto.RouteItemsRequest;
@@ -48,7 +48,7 @@ public class InternalPrepRoutingController {
             throw new UnauthorizedException("Unauthorized: Missing or invalid internal gateway/service secret");
         }
 
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
 
         // Group items by resolved PrepArea
         Map<PrepArea, List<RouteItemDto>> groupedItems = new LinkedHashMap<>();
@@ -78,16 +78,5 @@ public class InternalPrepRoutingController {
                 request.items().size(), groups.size(), effectiveBranchId);
 
         return ResponseEntity.ok(ApiResponse.success(new RouteItemsResponse(groups), "Items routed to prep areas successfully"));
-    }
-
-    private UUID resolveBranchId(UUID branchId) {
-        if (branchId != null) {
-            return branchId;
-        }
-        UUID contextBranchId = TenantContextHolder.getBranchId();
-        if (contextBranchId != null) {
-            return contextBranchId;
-        }
-        throw new BadRequestException("Missing branch information (branchId or X-Branch-Id header)");
     }
 }

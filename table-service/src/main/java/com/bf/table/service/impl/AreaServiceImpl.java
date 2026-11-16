@@ -3,7 +3,7 @@ package com.bf.table.service.impl;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
-import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.common.security.BranchSecurityResolver;
 import com.bf.table.dto.request.CreateAreaRequest;
 import com.bf.table.dto.request.UpdateAreaRequest;
 import com.bf.table.dto.response.AreaResponse;
@@ -20,9 +20,6 @@ import com.bf.table.service.TableLockService;
 import com.bf.table.service.TableRealtimePublisher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -45,7 +42,7 @@ public class AreaServiceImpl implements AreaService {
     @Override
     @Transactional(readOnly = true)
     public List<AreaResponse> getAreas(UUID branchId) {
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
         List<Area> areas = areaRepository.findByBranchIdAndIsActiveTrueOrderBySortOrderAsc(effectiveBranchId);
 
         return areas.stream().map(area -> {
@@ -67,7 +64,7 @@ public class AreaServiceImpl implements AreaService {
     @Override
     @Transactional
     public AreaResponse createArea(CreateAreaRequest request, UUID branchId) {
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
 
         if (areaRepository.existsByBranchIdAndAreaCode(effectiveBranchId, request.areaCode())) {
             throw new DuplicateResourceException("Area code '" + request.areaCode() + "' already exists in this branch");
@@ -90,7 +87,7 @@ public class AreaServiceImpl implements AreaService {
     @Override
     @Transactional
     public AreaResponse updateArea(UUID areaId, UpdateAreaRequest request, UUID branchId) {
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
         Area area = areaRepository.findByIdAndBranchId(areaId, effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Area not found: " + areaId));
 
@@ -113,7 +110,7 @@ public class AreaServiceImpl implements AreaService {
     @Override
     @Transactional
     public void deleteArea(UUID areaId, UUID branchId) {
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
         Area area = areaRepository.findByIdAndBranchId(areaId, effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Area not found: " + areaId));
 
@@ -137,34 +134,5 @@ public class AreaServiceImpl implements AreaService {
         diningTableRepository.saveAll(tables);
 
         log.info("Deactivated area '{}' ({}) and {} table(s) in branch {}", area.getAreaName(), area.getAreaCode(), tables.size(), effectiveBranchId);
-    }
-
-    private UUID resolveBranchId(UUID paramBranchId) {
-        UUID contextBranchId = TenantContextHolder.getBranchId();
-
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        boolean isTenantAdmin = auth != null && auth.getAuthorities().stream()
-                .anyMatch(a -> a.getAuthority().equals("ROLE_OWNER")
-                        || a.getAuthority().equals("ROLE_SUPER_ADMIN")
-                        || a.getAuthority().equals("ROLE_ADMIN"));
-
-        // If not a tenant-level admin and branch context exists, enforce that user cannot switch to another branch
-        if (!isTenantAdmin && contextBranchId != null) {
-            if (paramBranchId != null && !paramBranchId.equals(contextBranchId)) {
-                log.warn("[SECURITY VIOLATION] Unauthorized cross-branch access attempt! User branch: {}, Requested branch: {}",
-                        contextBranchId, paramBranchId);
-                throw new AccessDeniedException("Access denied: You do not have permission to access data from another branch");
-            }
-            return contextBranchId;
-        }
-
-        // For tenant-level admin or callers with null contextBranchId
-        if (paramBranchId != null) {
-            return paramBranchId;
-        }
-        if (contextBranchId != null) {
-            return contextBranchId;
-        }
-        throw new BadRequestException("Missing branch information (branchId or X-Branch-Id header)");
     }
 }

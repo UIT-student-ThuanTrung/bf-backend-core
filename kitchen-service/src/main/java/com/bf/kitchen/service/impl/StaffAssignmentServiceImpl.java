@@ -2,7 +2,7 @@ package com.bf.kitchen.service.impl;
 
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.ResourceNotFoundException;
-import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.common.security.BranchSecurityResolver;
 import com.bf.kitchen.dto.request.AssignStaffRequest;
 import com.bf.kitchen.dto.response.PrepAreaResponse;
 import com.bf.kitchen.dto.response.StaffAssignmentResponse;
@@ -38,7 +38,7 @@ public class StaffAssignmentServiceImpl implements StaffAssignmentService {
     @Override
     @Transactional
     public List<StaffAssignmentResponse> assignStaff(AssignStaffRequest request, UUID branchId) {
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
 
         // Clear existing assignments for this staff in this branch
         staffPrepAreaAssignmentRepository.deleteByBranchIdAndUserId(effectiveBranchId, request.userId());
@@ -65,7 +65,7 @@ public class StaffAssignmentServiceImpl implements StaffAssignmentService {
     @Override
     @Transactional(readOnly = true)
     public List<StaffAssignmentResponse> getAssignmentsByStaff(UUID userId, UUID branchId) {
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
         List<StaffPrepAreaAssignment> assignments = staffPrepAreaAssignmentRepository
                 .findByBranchIdAndUserId(effectiveBranchId, userId);
         return staffAssignmentMapper.toResponseList(assignments);
@@ -74,7 +74,7 @@ public class StaffAssignmentServiceImpl implements StaffAssignmentService {
     @Override
     @Transactional(readOnly = true)
     public List<PrepAreaResponse> getMyStations(UUID branchId) {
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
         Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
 
         if (authentication == null || authentication.getName() == null) {
@@ -111,16 +111,5 @@ public class StaffAssignmentServiceImpl implements StaffAssignmentService {
                 .toList();
 
         return prepAreaMapper.toResponseList(assignedAreas);
-    }
-
-    private UUID resolveBranchId(UUID branchId) {
-        if (branchId != null) {
-            return branchId;
-        }
-        UUID contextBranchId = TenantContextHolder.getBranchId();
-        if (contextBranchId != null) {
-            return contextBranchId;
-        }
-        throw new BadRequestException("Missing branch information (branchId or X-Branch-Id header)");
     }
 }

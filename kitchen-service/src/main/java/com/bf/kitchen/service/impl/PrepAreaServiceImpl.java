@@ -3,7 +3,7 @@ package com.bf.kitchen.service.impl;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
-import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.common.security.BranchSecurityResolver;
 import com.bf.kitchen.dto.request.CreatePrepAreaRequest;
 import com.bf.kitchen.dto.request.UpdatePrepAreaRequest;
 import com.bf.kitchen.dto.response.PrepAreaResponse;
@@ -30,7 +30,7 @@ public class PrepAreaServiceImpl implements PrepAreaService {
     @Override
     @Transactional(readOnly = true)
     public List<PrepAreaResponse> getPrepAreas(UUID branchId) {
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
         List<PrepArea> areas = prepAreaRepository.findByBranchIdAndIsActiveTrueOrderBySortOrderAsc(effectiveBranchId);
         return prepAreaMapper.toResponseList(areas);
     }
@@ -38,7 +38,7 @@ public class PrepAreaServiceImpl implements PrepAreaService {
     @Override
     @Transactional(readOnly = true)
     public PrepAreaResponse getPrepAreaById(UUID id, UUID branchId) {
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
         PrepArea area = prepAreaRepository.findByIdAndBranchId(id, effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Prep area not found with ID: " + id));
         return prepAreaMapper.toResponse(area);
@@ -47,7 +47,7 @@ public class PrepAreaServiceImpl implements PrepAreaService {
     @Override
     @Transactional
     public PrepAreaResponse createPrepArea(CreatePrepAreaRequest request, UUID branchId) {
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
         String normalizedCode = request.areaCode().trim().toUpperCase();
 
         if (prepAreaRepository.existsByBranchIdAndAreaCode(effectiveBranchId, normalizedCode)) {
@@ -84,7 +84,7 @@ public class PrepAreaServiceImpl implements PrepAreaService {
     @Override
     @Transactional
     public PrepAreaResponse updatePrepArea(UUID id, UpdatePrepAreaRequest request, UUID branchId) {
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
         PrepArea area = prepAreaRepository.findByIdAndBranchId(id, effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Prep area not found with ID: " + id));
 
@@ -139,7 +139,7 @@ public class PrepAreaServiceImpl implements PrepAreaService {
     @Override
     @Transactional
     public void deletePrepArea(UUID id, UUID branchId) {
-        UUID effectiveBranchId = resolveBranchId(branchId);
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
         PrepArea area = prepAreaRepository.findByIdAndBranchId(id, effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Prep area not found with ID: " + id));
 
@@ -161,16 +161,5 @@ public class PrepAreaServiceImpl implements PrepAreaService {
             prepAreaRepository.saveAll(defaultAreas);
             log.debug("Cleared default flag on {} prep area(s) in branch {}", defaultAreas.size(), branchId);
         }
-    }
-
-    private UUID resolveBranchId(UUID branchId) {
-        if (branchId != null) {
-            return branchId;
-        }
-        UUID contextBranchId = TenantContextHolder.getBranchId();
-        if (contextBranchId != null) {
-            return contextBranchId;
-        }
-        throw new BadRequestException("Missing branch information (branchId or X-Branch-Id header)");
     }
 }

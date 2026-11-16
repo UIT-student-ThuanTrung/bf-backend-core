@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -319,5 +320,51 @@ class KitchenServiceIntegrationTest {
                 .orElseThrow();
         assertThat(kitchenGroup.items()).hasSize(1);
         assertThat(kitchenGroup.items().get(0).productName()).isEqualTo("Phở Bò");
+    }
+
+    @Test
+    @DisplayName("TC-08: Security: Chặn nhân viên KITCHEN truy cập chéo chi nhánh khác (Cross-branch violation)")
+    void shouldRejectCrossBranchAccess_WhenKitchenStaffAttemptsDifferentBranch() {
+        // Giả lập nhân viên KITCHEN gắn với branchId
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(UUID.randomUUID().toString(), null,
+                        List.of(new SimpleGrantedAuthority("ROLE_KITCHEN")))
+        );
+
+        UUID unauthorizedBranchId = UUID.randomUUID();
+
+        // Thao tác với unauthorizedBranchId phải bị chặn và ném AccessDeniedException
+        assertThatThrownBy(() -> prepAreaService.getPrepAreas(unauthorizedBranchId))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("Access denied: You do not have permission to access data from another branch");
+
+        assertThatThrownBy(() -> prepAreaService.createPrepArea(
+                new CreatePrepAreaRequest("BEP_CROSS", "Bếp Trái Phép", null, null, null, null, false, 1),
+                unauthorizedBranchId
+        )).isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("Access denied: You do not have permission to access data from another branch");
+    }
+
+    @Test
+    @DisplayName("TC-09: Security: Cho phép OWNER (quản trị chuỗi) truy cập bất kỳ chi nhánh nào")
+    void shouldAllowCrossBranchAccess_WhenOwnerRequestsDifferentBranch() {
+        // Giả lập OWNER (quản trị chuỗi)
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(UUID.randomUUID().toString(), null,
+                        List.of(new SimpleGrantedAuthority("ROLE_OWNER")))
+        );
+
+        UUID anotherBranchId = UUID.randomUUID();
+
+        // Thao tác với anotherBranchId thành công đối với OWNER
+        List<PrepAreaResponse> areas = prepAreaService.getPrepAreas(anotherBranchId);
+        assertThat(areas).isNotNull();
+
+        PrepAreaResponse created = prepAreaService.createPrepArea(
+                new CreatePrepAreaRequest("BEP_OWNER", "Bếp Tạo Bởi Owner", null, null, null, null, false, 1),
+                anotherBranchId
+        );
+        assertThat(created).isNotNull();
+        assertThat(created.branchId()).isEqualTo(anotherBranchId);
     }
 }
