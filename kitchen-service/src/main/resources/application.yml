@@ -1,0 +1,37 @@
+server:
+  port: ${PORT:8086}
+
+spring:
+  application:
+    name: kitchen-service
+
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:kitchen_db}
+    username: ${DB_USER:postgres}
+    password: ${DB_PASSWORD:secretpassword}
+    driver-class-name: org.postgresql.Driver
+
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: true
+
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+    enabled: true
+  swagger-ui:
+    path: /swagger-ui.html
+    enabled: true
+
+security:
+  internal:
+    secret-key: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}

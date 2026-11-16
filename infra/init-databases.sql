@@ -6,3 +6,4 @@ CREATE DATABASE recipe_db;
 CREATE DATABASE table_db;
 CREATE DATABASE inventory_db;
 CREATE DATABASE cashflow_db;
+CREATE DATABASE kitchen_db;

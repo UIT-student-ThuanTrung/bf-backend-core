@@ -1,12 +1,11 @@
-package com.bf.table.controller;
+package com.bf.table.internal.controller;
 
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.UnauthorizedException;
-import com.bf.table.dto.request.InternalTableSyncRequest;
 import com.bf.table.dto.response.DiningTableResponse;
+import com.bf.table.internal.dto.InternalTableSyncRequest;
 import com.bf.table.service.TableService;
 import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -22,7 +21,7 @@ import java.util.UUID;
 @RequestMapping("/internal/v1/tables")
 @RequiredArgsConstructor
 @Slf4j
-@Tag(name = "Internal Table Synchronization", description = "API nội bộ dành cho order-service gọi qua RestClient để đồng bộ trạng thái bàn")
+@Tag(name = "Internal Table Synchronization", description = "Internal APIs for order-service to synchronize table status via RestClient")
 public class InternalTableSyncController {
 
     private final TableService tableService;
@@ -30,8 +29,8 @@ public class InternalTableSyncController {
     @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}")
     private String expectedInternalSecret;
 
-    @Operation(summary = "Đồng bộ trạng thái bàn từ đơn hàng (Internal)",
-            description = "Được gọi từ order-service qua Spring RestClient khi có sự kiện mở đơn, in tạm tính, thanh toán hoặc hủy đơn.")
+    @Operation(summary = "Synchronize table status from order (Internal)",
+            description = "Called by order-service via Spring RestClient when order opened, bill printed, payment completed or cancelled.")
     @PutMapping(value = "/{id}/sync-status", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<DiningTableResponse>> syncTableStatus(
             @PathVariable("id") UUID tableId,
@@ -46,6 +45,6 @@ public class InternalTableSyncController {
         }
 
         DiningTableResponse response = tableService.syncTableFromOrder(tableId, request, branchId);
-        return ResponseEntity.ok(ApiResponse.success(response, "Đồng bộ trạng thái bàn thành công"));
+        return ResponseEntity.ok(ApiResponse.success(response, "Table status synchronized successfully"));
     }
 }

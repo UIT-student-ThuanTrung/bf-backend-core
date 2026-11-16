@@ -1,0 +1,27 @@
+package com.bf.kitchen.repository;
+
+import com.bf.kitchen.entity.PrepArea;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface PrepAreaRepository extends JpaRepository<PrepArea, UUID> {
+
+    List<PrepArea> findByBranchIdAndIsActiveTrueOrderBySortOrderAsc(UUID branchId);
+
+    List<PrepArea> findByBranchIdAndIsActiveTrue(UUID branchId);
+
+    Optional<PrepArea> findByIdAndBranchId(UUID id, UUID branchId);
+
+    Optional<PrepArea> findByBranchIdAndIsDefaultTrueAndIsActiveTrue(UUID branchId);
+
+    List<PrepArea> findByBranchIdAndIsDefaultTrue(UUID branchId);
+
+    boolean existsByBranchIdAndAreaCode(UUID branchId, String areaCode);
+
+    boolean existsByBranchIdAndAreaCodeAndIdNot(UUID branchId, String areaCode, UUID id);
+}

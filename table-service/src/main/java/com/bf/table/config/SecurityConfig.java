@@ -5,6 +5,7 @@ import com.bf.common.security.InternalAuthFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
@@ -42,7 +43,9 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/swagger-ui.html",
                                 "/actuator/**",
-                                "/ws/**"
+                                "/ws/**",
+                                "/internal/**",
+                                "/error"
                         ).permitAll()
                         .anyRequest().authenticated()
                 )
@@ -69,5 +72,12 @@ public class SecurityConfig {
                 .addFilterBefore(internalAuthFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
+    }
+
+    @Bean
+    public FilterRegistrationBean<InternalAuthFilter> internalAuthFilterRegistration(InternalAuthFilter internalAuthFilter) {
+        FilterRegistrationBean<InternalAuthFilter> registration = new FilterRegistrationBean<>(internalAuthFilter);
+        registration.setEnabled(false);
+        return registration;
     }
 }

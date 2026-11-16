@@ -2,7 +2,7 @@ package com.bf.table.client;
 
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.table.client.impl.TableRestClient;
-import com.bf.table.dto.request.InternalTableSyncRequest;
+import com.bf.table.internal.dto.InternalTableSyncRequest;
 import com.bf.table.entity.enums.TableStatus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;

@@ -1,4 +1,4 @@
-package com.bf.table.dto.request;
+package com.bf.table.internal.dto;
 
 import com.bf.table.entity.enums.TableStatus;
 import jakarta.validation.constraints.NotNull;
@@ -8,7 +8,7 @@ import java.time.Instant;
 import java.util.UUID;
 
 public record InternalTableSyncRequest(
-        @NotNull(message = "Trạng thái bàn không được để trống")
+        @NotNull(message = "Table status must not be null")
         TableStatus status,
 
         UUID orderId,

@@ -18,4 +18,5 @@ dependencies {
     compileOnly 'jakarta.validation:jakarta.validation-api'
     compileOnly 'org.springframework.boot:spring-boot-autoconfigure'
     compileOnly 'org.springframework.boot:spring-boot-starter-security'
+    testImplementation 'org.springframework.boot:spring-boot-starter-security'
 }
