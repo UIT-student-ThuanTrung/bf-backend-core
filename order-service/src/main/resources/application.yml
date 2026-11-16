@@ -1,6 +1,9 @@
 server:
   port: 8082
 spring:
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
   application:
     name: order-service
   datasource:
@@ -10,7 +13,7 @@ spring:
     hikari:
       maximum-pool-size: 10
   flyway:
-    # Mốc A has no production domain migrations. Enable only with approved schema and separate credentials.
+    # Apply reviewed domain migrations only with separate migrator credentials.
     enabled: ${ORDER_MIGRATIONS_ENABLED:false}
     url: ${ORDER_MIGRATION_DB_URL:}
     user: ${ORDER_MIGRATION_DB_USER:}
@@ -18,3 +21,7 @@ spring:
 order:
   gateway-secret: ${INTERNAL_GATEWAY_SECRET}
   job-scopes: ${ORDER_JOB_SCOPES:}
+  outbox:
+    authorities: ${ORDER_OUTBOX_AUTHORITIES:}
+    poll-ms: ${ORDER_OUTBOX_POLL_MS:1000}
+    max-attempts: ${ORDER_OUTBOX_MAX_ATTEMPTS:8}

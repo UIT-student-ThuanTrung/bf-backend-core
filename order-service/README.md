@@ -1,8 +1,68 @@
-# Order service — US-19 foundation (Mốc A)
+# Order service — US-08 backend / US-19 foundation
 
-Java 21 / Spring Boot 4 / Spring JDBC / PostgreSQL. This milestone has **no
-production Order business tables or controllers**. Test handlers/DDL exist
-only in `src/test`; they are not included in the application JAR.
+Java 21 / Spring Boot 4 / Spring JDBC / PostgreSQL. US-08 adds production Order
+tables and APIs on the scoped US-19 foundation. The foundation fixture remains
+test-only. Owner services are not implemented by this change: missing owner
+configuration returns 503, and a committed send returns 202 pending durable ACK.
+
+## US-08 business API
+
+- `POST /api/v1/orders`: DINE_IN draft with `orderId`, `shiftId`, `tableId`,
+  `source` (`POS` or `WAITER_TABLET`), and `Idempotency-Key`.
+- `GET /api/v1/orders/{orderId}`: scoped detail and strong numeric `ETag`.
+- `POST /api/v1/orders/{orderId}/items`, `PUT`/`DELETE .../items/{orderItemId}`:
+  draft-only financial changes, `If-Match` and `Idempotency-Key` required.
+- `POST .../discard`: controlled DRAFT cancellation and table release.
+- `POST .../send-to-kitchen`: selected `orderItemIds`; all unsent quantity of
+  each selected draft line is committed. Returns `operationId`, not a Kitchen ACK.
+- `GET .../operations/{operationId}`: per-target delivery state, including quarantine.
+
+Repeating a key with the same payload returns the original response before
+stale-version checks; a different payload conflicts. Durable bindings have no
+automatic expiry. Financial/option edits of sent lines are rejected; calling
+for more adds new draft lines. Unique active claims serialize concurrent table
+opens. Epochs retained per table fence later occupants. PAID does not release a
+table, alter recipes or trigger consumption. Only DRAFT discard is implemented
+as a release operation in this handoff.
+
+VAT uses configured product rates, inclusive gross, one HALF_UP/VND rounding
+per rate group, then deterministic largest-remainder line allocation. Send
+parts and paid locks retain their original snapshots. `totals` means menu
+amounts; discounts, service fees, final payment/invoice totals and e-invoice
+issuance await owner integration. This code is not a tax compliance certification.
+No payment or Kitchen progress endpoint is exposed; the domain hooks cannot be
+invoked by WAITER over HTTP.
+
+## Owner integration and outbox
+
+See `bf-product-docs/planning/backend/ORDER-US08-INTEGRATION-REQUESTS.md` for
+proposed payloads and unresolved owner responsibilities. No owner URL or
+credential is defaulted. Configure action URLs only after owner acceptance:
+
+- `order.dependencies.cashflow.verify-shift-url`
+- `order.dependencies.catalog.sales-quote-url`
+- `order.dependencies.table.verify-table-url` and `.receive-url`
+- `order.dependencies.recipe.reference-set-url`
+- `order.dependencies.kitchen.receive-url`
+
+Each owner needs its own `order.dependencies.<owner>.secret` from deployment
+secrets. Gateway credentials are rejected. HTTP timeouts are bounded and redirects
+disabled. Responses use ApiResponse envelopes; receiving targets must return
+`eventId` and `durable=true` after their transaction commits.
+
+The worker is disabled when `ORDER_OUTBOX_AUTHORITIES` is empty. To enable,
+provision `ORDER_JOB_SCOPES` as below, and `ORDER_OUTBOX_AUTHORITIES` as comma
+separated `tenantUUID:branchUUID:trustedActorUUID:ROLE` entries. These entries
+must pass the job roster at startup. Work is claimed per scope with SKIP LOCKED,
+a 60-second lease and a fencing token. Delivery runs outside DB transactions
+under the stored actor. ACK updates are token-fenced; retry reuses the stored
+event/ticket/part payload. Retry uses bounded backoff, then quarantine (default
+8 attempts). `ATTENTION_REQUIRED` is visible on operations; no automatic replay
+or administrative requeue endpoint is exposed in this release.
+
+No-KDS consumption, KDS callbacks, print jobs, payment and physical table release
+after serving remain integration requests. Test doubles are test-only; passing
+Order tests does not prove owner E2E, KDS visibility or the P95 target.
 
 ## Runtime configuration
 
@@ -22,8 +82,8 @@ Provision an Order database/schema using an authorized administrative process:
 - Domain migrations must add tenant/branch NOT NULL, ENABLE + FORCE RLS,
   USING + WITH CHECK, tenant-leading indexes and scoped parent/child FKs.
   Global/system tables need an explicitly reviewed exception.
-- No production migration is shipped in Mốc A. Flyway defaults to disabled.
-  Future approved migrations require `ORDER_MIGRATIONS_ENABLED=true` and
+- US-08 ships `V1__orders_and_committed_send_parts.sql`. Flyway defaults to disabled.
+  Applying the reviewed migration requires `ORDER_MIGRATIONS_ENABLED=true` and
   explicit `ORDER_MIGRATION_DB_URL`, `ORDER_MIGRATION_DB_USER`,
   `ORDER_MIGRATION_DB_PASSWORD`; reusing runtime credentials is rejected.
 
@@ -49,7 +109,7 @@ credential.
 - `OrderJobExecutor` accepts only scopes provisioned in `ORDER_JOB_SCOPES`, a
   comma-separated list of canonical `tenantUUID:branchUUID` pairs. Empty means
   no jobs. Supply actors from trusted stored authority, not browser payloads.
-  There is no scheduler, outbox relay or cross-tenant DB discovery in Mốc A.
+  The US-08 relay uses this roster; there is no cross-tenant DB discovery.
 - Inject `OrderDownstreamHeaders` and supply the specific target credential.
   It refuses the Gateway credential, missing scope and header injection, and
   copies no incoming Authorization/Cookie/role header. Future clients must
@@ -59,7 +119,7 @@ credential.
 
 ## Verification
 
-Ordinary `:order-service:test` runs unit/HTTP foundation tests. The separate
+Ordinary `:order-service:test` runs unit/HTTP foundation, business and adapter tests. The separate
 `:order-service:tenantIsolationTest` always runs against the current QA DB,
 never uses cached/up-to-date evidence, fails if configuration is absent and
 fails for zero discovered tests or any skips. It does not run as part of a
@@ -92,7 +152,8 @@ job in repository settings; this change does not modify those remote settings.
 
 ## Remaining milestone
 
-US-19 is not complete for Order business endpoints. Mốc B must apply and test
-the foundation on real Order/Item/Option/Payment/outbox tables and every real
-endpoint as those approved capabilities are implemented. Cache, STOMP, file
-storage and Text-to-SQL are absent here; add their isolation gates before use.
+US-08 applies Mốc B tests to the seven real Order business tables and the
+implemented scoped APIs, including the full HTTP security chain. This does
+not complete all US-19: Payment and future endpoints/channels still need their
+own isolation coverage. Cache, STOMP, file storage and Text-to-SQL are absent
+here; add their isolation gates before use.

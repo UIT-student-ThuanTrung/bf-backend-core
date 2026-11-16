@@ -38,6 +38,7 @@ public class OrderSecurity {
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .requestCache(c -> c.disable())
             .authorizeHttpRequests(a -> a
+                .requestMatchers(org.springframework.http.HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**").permitAll()
                 .requestMatchers("/internal", "/internal/**").denyAll()
                 .requestMatchers("/api/v1/orders", "/api/v1/orders/**").hasAnyRole("OWNER", "MANAGER", "CASHIER", "WAITER")
                 .anyRequest().denyAll())
@@ -67,6 +68,10 @@ public class OrderSecurity {
             MDC.put("requestId", requestId);
             response.setHeader("X-Request-Id", requestId);
             try {
+                if (request.getMethod().equals("GET") && (request.getRequestURI().equals("/v3/api-docs")
+                        || request.getRequestURI().startsWith("/v3/api-docs/"))) {
+                    chain.doFilter(request, response); return;
+                }
                 String supplied = request.getHeader("X-Internal-Secret");
                 if (supplied == null || !MessageDigest.isEqual(secret, supplied.getBytes(StandardCharsets.UTF_8))) {
                     error(response, 401); return;
