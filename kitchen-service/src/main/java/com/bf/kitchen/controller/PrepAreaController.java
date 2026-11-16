@@ -99,21 +99,21 @@ public class PrepAreaController {
     @Operation(summary = "Get dish mappings for a prep area", description = "Retrieves dishes and categories mapped to this preparation area.")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     @GetMapping(value = "/{id}/mappings", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<List<com.bf.kitchen.dto.response.PrepAreaMappingResponse>>> getMappings(
+    public ResponseEntity<ApiResponse<List<PrepAreaMappingResponse>>> getMappings(
             @PathVariable("id") UUID id,
             @RequestParam(value = "branchId", required = false) UUID branchId) {
-        List<com.bf.kitchen.dto.response.PrepAreaMappingResponse> response = prepAreaMappingService.getMappings(id, branchId);
+        List<PrepAreaMappingResponse> response = prepAreaMappingService.getMappings(id, branchId);
         return ResponseEntity.ok(ApiResponse.success(response, "Prep area mappings retrieved successfully"));
     }
 
     @Operation(summary = "Assign dishes or categories to prep area", description = "Maps products or categories to this prep area with priority.")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     @PostMapping(value = "/{id}/mappings", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<List<com.bf.kitchen.dto.response.PrepAreaMappingResponse>>> assignMappings(
+    public ResponseEntity<ApiResponse<List<PrepAreaMappingResponse>>> assignMappings(
             @PathVariable("id") UUID id,
-            @Valid @RequestBody com.bf.kitchen.dto.request.AssignMappingRequest request,
+            @Valid @RequestBody AssignMappingRequest request,
             @RequestParam(value = "branchId", required = false) UUID branchId) {
-        List<com.bf.kitchen.dto.response.PrepAreaMappingResponse> response = prepAreaMappingService.assignMappings(id, request, branchId);
+        List<PrepAreaMappingResponse> response = prepAreaMappingService.assignMappings(id, request, branchId);
         return ResponseEntity.ok(ApiResponse.success(response, "Dishes and categories assigned successfully"));
     }
 
