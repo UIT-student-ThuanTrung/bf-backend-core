@@ -1,0 +1,29 @@
+package com.bf.kitchen.internal.dto;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.databind.JsonNode;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.util.UUID;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+@JsonIgnoreProperties(ignoreUnknown = true)
+public class KitchenReceiveItemDto {
+
+    private UUID orderItemId;
+    private UUID variantId;
+    private String productName;
+    private String variantName;
+    @Builder.Default
+    private int quantity = 1;
+    private String note;
+    private String optionsSummary;
+    private JsonNode options;
+    private JsonNode quote;
+}

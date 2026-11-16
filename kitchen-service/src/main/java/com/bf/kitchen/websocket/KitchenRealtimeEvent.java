@@ -1,0 +1,37 @@
+package com.bf.kitchen.websocket;
+
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+import java.time.Instant;
+import java.util.UUID;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class KitchenRealtimeEvent {
+
+    private String eventType;
+    private UUID tenantId;
+    private UUID branchId;
+    private UUID orderId;
+    private UUID ticketId;
+    private UUID ticketItemId;
+    private UUID orderItemId;
+    private UUID prepAreaId;
+    private String productName;
+    private Integer quantity;
+    private String status;
+    private String previousStatus;
+    private String orderType;
+    private String tableName;
+    private String queueNo;
+    private boolean hasSoundAlert;
+    private boolean callCustomer;
+    private String message;
+    @Builder.Default
+    private Instant timestamp = Instant.now();
+}

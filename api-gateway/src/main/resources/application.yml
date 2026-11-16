@@ -105,6 +105,12 @@ spring:
               predicates:
                 - Path=/api/v1/kitchen/**
 
+            # Route 14: Chuyển tiếp kết nối WebSocket / SockJS của Kitchen Service
+            - id: kitchen-service-ws
+              uri: ${KITCHEN_SERVICE_WS_URL:ws://localhost:8086}
+              predicates:
+                - Path=/ws/kitchen/**
+
           globalcors:
             cors-configurations:
               '[/**]':

@@ -1,0 +1,40 @@
+package com.bf.kitchen.repository;
+
+import com.bf.kitchen.entity.KitchenTicket;
+import com.bf.kitchen.entity.enums.KitchenTicketStatus;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface KitchenTicketRepository extends JpaRepository<KitchenTicket, UUID> {
+
+    Optional<KitchenTicket> findByIdAndBranchId(UUID id, UUID branchId);
+
+    Optional<KitchenTicket> findByBranchIdAndEventId(UUID branchId, UUID eventId);
+
+    boolean existsByBranchIdAndEventId(UUID branchId, UUID eventId);
+
+    List<KitchenTicket> findByBranchIdAndPrepAreaIdAndStatusInOrderByReceivedAtAsc(
+            UUID branchId, UUID prepAreaId, List<KitchenTicketStatus> statuses);
+
+    List<KitchenTicket> findByBranchIdAndPrepAreaIdOrderByReceivedAtAsc(UUID branchId, UUID prepAreaId);
+
+    List<KitchenTicket> findByBranchIdAndStatusInOrderByReceivedAtAsc(UUID branchId, List<KitchenTicketStatus> statuses);
+
+    List<KitchenTicket> findByBranchIdAndOrderId(UUID branchId, UUID orderId);
+
+    @Query("SELECT t FROM KitchenTicket t WHERE t.branchId = :branchId " +
+           "AND (:prepAreaId IS NULL OR t.prepArea.id = :prepAreaId) " +
+           "AND (:statuses IS NULL OR t.status IN :statuses) " +
+           "ORDER BY t.receivedAt ASC")
+    List<KitchenTicket> findTicketsWithFilter(
+            @Param("branchId") UUID branchId,
+            @Param("prepAreaId") UUID prepAreaId,
+            @Param("statuses") List<KitchenTicketStatus> statuses);
+}
