@@ -26,6 +26,8 @@ public class GatewayOpenApiConfig {
                   { name: "Recipe Service", url: "/v3/api-docs/recipe-service" },
                   { name: "Inventory Service", url: "/v3/api-docs/inventory-service" },
                   { name: "Order Service", url: "/v3/api-docs/order-service" },
+                  { name: "Table Service", url: "/v3/api-docs/table-service" },
+                  { name: "Kitchen Service", url: "/v3/api-docs/kitchen-service" },
                   { name: "API Gateway", url: "/v3/api-docs" }
                 ],
                 "urls.primaryName": "Auth Service",

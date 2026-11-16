@@ -8,18 +8,18 @@ import jakarta.validation.constraints.Size;
 import java.util.UUID;
 
 public record CreateTableRequest(
-        @NotNull(message = "Khu vực không được để trống")
+        @NotNull(message = "Area ID must not be null")
         UUID areaId,
 
-        @NotBlank(message = "Mã bàn không được để trống")
-        @Size(max = 30, message = "Mã bàn tối đa 30 ký tự")
+        @NotBlank(message = "Table code must not be blank")
+        @Size(max = 30, message = "Table code must not exceed 30 characters")
         String tableCode,
 
-        @NotBlank(message = "Tên bàn không được để trống")
-        @Size(max = 100, message = "Tên bàn tối đa 100 ký tự")
+        @NotBlank(message = "Table name must not be blank")
+        @Size(max = 100, message = "Table name must not exceed 100 characters")
         String tableName,
 
-        @Min(value = 1, message = "Sức chứa tối thiểu 1 người")
+        @Min(value = 1, message = "Capacity must be at least 1")
         Integer capacity,
 
         Integer posX,

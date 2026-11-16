@@ -23,7 +23,7 @@ public class OpenApiConfig {
                 .info(new Info()
                         .title("Table Service API")
                         .version("1.1.0")
-                        .description("Microservice quản lý sơ đồ bàn, khu vực và đồng bộ trạng thái bàn theo thời gian thực (US-07).")
+                        .description("Microservice for managing table layouts, areas, and real-time table status synchronization (US-07).")
                         .contact(new Contact()
                                 .name("Business Platform Engineering Team")
                                 .email("engineering@bf.com"))

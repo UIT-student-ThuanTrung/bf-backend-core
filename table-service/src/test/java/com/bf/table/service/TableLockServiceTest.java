@@ -115,6 +115,6 @@ class TableLockServiceTest {
         TableLockResponse response = tableLockService.acquireLock(tableId, "Thu Ngan 1", tenantId, null);
 
         assertThat(response.locked()).isFalse();
-        assertThat(response.message()).contains("Thiếu tham số định danh");
+        assertThat(response.message()).contains("Missing table lock identifier parameters");
     }
 }

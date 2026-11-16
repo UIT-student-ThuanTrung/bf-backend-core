@@ -37,7 +37,7 @@ public class InventorySecurity {
             throw new IllegalStateException("Order credential must be distinct from gateway and Recipe read credentials");
         http.csrf(csrf -> csrf.disable()) // Stateless internal-header authentication, no cookies.
             .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-            .authorizeHttpRequests(a -> a.requestMatchers("/v3/api-docs", "/v3/api-docs/**").permitAll().anyRequest().authenticated())
+            .authorizeHttpRequests(a -> a.requestMatchers("/v3/api-docs", "/v3/api-docs/**", "/error").permitAll().anyRequest().authenticated())
             .exceptionHandling(e -> e.authenticationEntryPoint((q,r,x) -> error(r,401))
                 .accessDeniedHandler((q,r,x) -> error(r,403)))
             .addFilterBefore(new IdentityFilter(gatewaySecret,recipeSecret,orderSecret), UsernamePasswordAuthenticationFilter.class);

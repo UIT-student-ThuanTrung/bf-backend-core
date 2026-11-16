@@ -1,13 +1,14 @@
 package com.bf.order.api;
 
 import com.bf.common.dto.ApiResponse;
+import com.bf.common.exception.BaseGlobalExceptionHandler;
 import java.util.Map;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 @RestControllerAdvice
-public class OrderExceptionHandler {
+public class OrderExceptionHandler extends BaseGlobalExceptionHandler {
     @ExceptionHandler(com.bf.order.domain.OrderFailure.class)
     ResponseEntity<ApiResponse<Void>> business(com.bf.order.domain.OrderFailure ex) {
         return ResponseEntity.status(ex.status()).body(ApiResponse.error(ex.status(), "Order request rejected", Map.of("errorCode", ex.code())));

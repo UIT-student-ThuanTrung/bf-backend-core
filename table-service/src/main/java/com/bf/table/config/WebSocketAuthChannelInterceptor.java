@@ -148,7 +148,7 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
 
         if (sessionTenantId == null || sessionBranchId == null) {
             log.warn("[STOMP SECURITY] Denied subscription to {}: Missing authenticated tenant or branch context in session", destination);
-            throw new AccessDeniedException("Từ chối truy cập: Phiên kết nối thiếu định danh Gian hàng hoặc Chi nhánh hợp lệ.");
+            throw new AccessDeniedException("Access denied: Connection session is missing valid Tenant or Branch identifier.");
         }
 
         UUID topicTenantId;
@@ -157,14 +157,14 @@ public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
             topicTenantId = UUID.fromString(topicTenantIdStr);
             topicBranchId = UUID.fromString(topicBranchIdStr);
         } catch (IllegalArgumentException ex) {
-            throw new AccessDeniedException("Địa chỉ kênh (Topic) không hợp lệ.");
+            throw new AccessDeniedException("Invalid topic destination.");
         }
 
         // AC-06: Kiểm tra nghiêm ngặt phân lập Tenant và Branch
         if (!sessionTenantId.equals(topicTenantId) || !sessionBranchId.equals(topicBranchId)) {
             log.warn("[STOMP SECURITY] Blocked unauthorized subscription! Session(tenant={}, branch={}) tried to subscribe Topic(tenant={}, branch={})",
                     sessionTenantId, sessionBranchId, topicTenantId, topicBranchId);
-            throw new AccessDeniedException("Truy cập kênh bị từ chối: Bạn không có quyền theo dõi sơ đồ bàn của Gian hàng/Chi nhánh này (AC-06).");
+            throw new AccessDeniedException("Channel access denied: You do not have permission to subscribe to tables for this Tenant/Branch (AC-06).");
         }
 
         log.debug("[STOMP SECURITY] Approved subscription to {}", destination);

@@ -10,6 +10,6 @@ import org.springframework.security.web.SecurityFilterChain;
 public class CashflowSecurity {
     @Bean SecurityFilterChain cashflowChain(HttpSecurity http)throws Exception{
         return http.csrf(c->c.disable()).sessionManagement(s->s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-            .authorizeHttpRequests(a->a.requestMatchers(org.springframework.http.HttpMethod.GET,"/v3/api-docs","/v3/api-docs/**").permitAll().requestMatchers(org.springframework.http.HttpMethod.POST,"/internal/receipt-expenses").permitAll().anyRequest().denyAll()).build();
+            .authorizeHttpRequests(a->a.requestMatchers(org.springframework.http.HttpMethod.GET,"/v3/api-docs","/v3/api-docs/**").permitAll().requestMatchers("/error").permitAll().requestMatchers(org.springframework.http.HttpMethod.POST,"/internal/receipt-expenses").permitAll().anyRequest().denyAll()).build();
     }
 }
