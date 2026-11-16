@@ -22,19 +22,47 @@ public class OrderRepository {
     public record Stored(Order order, int version, long claimEpoch) {}
 
     public Stored create(Order order) {
+        return create(order, null);
+    }
+    public Stored create(Order order, TakeawayPolicy policy) {
         requireScope(order);
         try {
             return transactions.write(sql -> {
                 var scope = OrderScopeContext.require();
-                sql.update("INSERT INTO order_table_epochs(tenant_id,branch_id,table_id,epoch) VALUES(?,?,?,0) ON CONFLICT DO NOTHING",
+                long epoch = 0;
+                if (order.orderType() == Order.Type.DINE_IN) {
+                    sql.update("INSERT INTO order_table_epochs(tenant_id,branch_id,table_id,epoch) VALUES(?,?,?,0) ON CONFLICT DO NOTHING",
                         scope.tenantId(), scope.branchId(), order.tableId());
-                long epoch = sql.queryForObject("UPDATE order_table_epochs SET epoch=epoch+1 WHERE tenant_id=? AND branch_id=? AND table_id=? RETURNING epoch",
+                    epoch = sql.queryForObject("UPDATE order_table_epochs SET epoch=epoch+1 WHERE tenant_id=? AND branch_id=? AND table_id=? RETURNING epoch",
                         Long.class, scope.tenantId(), scope.branchId(), order.tableId());
+                } else {
+                    if (policy == null) throw new OrderFailure(503, "BRANCH_POLICY_REQUIRED");
+                    var context = policy.queueContext(scope.tenantId(), scope.branchId(), Instant.now());
+                    var allocated = sql.query("""
+                        INSERT INTO order_queue_counters(tenant_id,branch_id,business_date,start_value,limit_value,last_value)
+                        VALUES(?,?,?,?,?,?) ON CONFLICT(tenant_id,branch_id,business_date) DO UPDATE
+                        SET last_value=order_queue_counters.last_value+1
+                        WHERE order_queue_counters.start_value=excluded.start_value
+                          AND order_queue_counters.limit_value=excluded.limit_value
+                          AND order_queue_counters.last_value<order_queue_counters.limit_value
+                        RETURNING last_value
+                        """, (rs,n) -> rs.getLong(1), scope.tenantId(), scope.branchId(), context.businessDate(),
+                            policy.queueStart(), policy.queueLimit(), policy.queueStart());
+                    if (allocated.isEmpty()) {
+                        var samePolicy = sql.queryForObject("SELECT start_value=? AND limit_value=? FROM order_queue_counters WHERE tenant_id=? AND branch_id=? AND business_date=?",
+                                Boolean.class, policy.queueStart(), policy.queueLimit(), scope.tenantId(), scope.branchId(), context.businessDate());
+                        throw OrderFailure.conflict(Boolean.TRUE.equals(samePolicy) ? "QUEUE_NUMBER_EXHAUSTED" : "QUEUE_POLICY_CHANGED");
+                    }
+                    order.assignQueue(String.format(Locale.ROOT, "%03d", allocated.getFirst()), context);
+                }
                 sql.update("""
-                    INSERT INTO orders(order_id,tenant_id,branch_id,shift_id,table_id,source,status,holds_table,claim_epoch,version,created_by,created_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,0,?,?)
+                    INSERT INTO orders(order_id,tenant_id,branch_id,shift_id,table_id,source,status,holds_table,claim_epoch,version,created_by,created_at,
+                        order_type,queue_no,business_date,queue_context)
+                    VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?::jsonb)
                     """, order.orderId(), scope.tenantId(), scope.branchId(), order.shiftId(), order.tableId(),
-                        order.source().name(), order.status().name(), order.holdsTable(), epoch, order.createdBy(), java.sql.Timestamp.from(order.createdAt()));
+                        order.source().name(), order.status().name(), order.holdsTable(), epoch, order.createdBy(), java.sql.Timestamp.from(order.createdAt()),
+                        order.orderType().name(), order.queueNo(), order.queueContext() == null ? null : order.queueContext().businessDate(),
+                        order.queueContext() == null ? null : encode(order.queueContext()));
                 return new Stored(order, 0, epoch);
             });
         } catch (DuplicateKeyException ex) { throw OrderFailure.conflict("ORDER_OR_TABLE_ALREADY_CLAIMED"); }
@@ -59,9 +87,16 @@ public class OrderRepository {
             epoch = sql.queryForObject("UPDATE order_table_epochs SET epoch=epoch+1 WHERE tenant_id=? AND branch_id=? AND table_id=? RETURNING epoch",
                     Long.class, scope.tenantId(), scope.branchId(), order.tableId());
         }
-        sql.update("UPDATE orders SET status=?,holds_table=?,claim_epoch=?,paid_snapshot=?::jsonb,version=version+1 WHERE tenant_id=? AND branch_id=? AND order_id=?",
+        sql.update("UPDATE orders SET status=?,holds_table=?,claim_epoch=?,paid_snapshot=?::jsonb,version=version+1,completed_at=COALESCE(completed_at,?) WHERE tenant_id=? AND branch_id=? AND order_id=?",
                 order.status().name(), order.holdsTable(), epoch, order.paidSnapshot() == null ? null : encode(order.paidSnapshot()),
+                order.completed() ? java.sql.Timestamp.from(Instant.now()) : null,
                 scope.tenantId(), scope.branchId(), order.orderId());
+        sql.update("""
+            UPDATE order_contacts c SET contact_expires_at=o.completed_at+(c.contact_retention_days*interval '24 hours')
+            FROM orders o WHERE c.tenant_id=? AND c.branch_id=? AND c.order_id=?
+              AND o.tenant_id=c.tenant_id AND o.branch_id=c.branch_id AND o.order_id=c.order_id
+              AND c.contact_expires_at IS NULL AND o.completed_at IS NOT NULL
+            """, scope.tenantId(), scope.branchId(), order.orderId());
         var retained = new HashSet<UUID>();
         for (var item : order.items()) {
             retained.add(item.orderItemId());
@@ -119,13 +154,16 @@ public class OrderRepository {
                 }, scope.tenantId(), scope.branchId(), id);
         var order = header.order();
         return new Stored(Order.restore(id, scope.tenantId(), scope.branchId(), order.shiftId(), order.tableId(), order.createdBy(),
-                order.createdAt(), order.source(), order.status(), order.holdsTable(), items, batches, order.paidSnapshot()), header.version(), header.claimEpoch());
+                order.createdAt(), order.source(), order.status(), order.holdsTable(), items, batches, order.paidSnapshot(),
+                order.orderType(), order.queueNo(), order.queueContext()), header.version(), header.claimEpoch());
     }
     private Stored header(ResultSet rs) throws SQLException {
         var order = Order.restore(rs.getObject("order_id", UUID.class), rs.getObject("tenant_id", UUID.class), rs.getObject("branch_id", UUID.class),
                 rs.getObject("shift_id", UUID.class), rs.getObject("table_id", UUID.class), rs.getObject("created_by", UUID.class),
                 rs.getTimestamp("created_at").toInstant(), Order.Source.valueOf(rs.getString("source")), Order.Status.valueOf(rs.getString("status")),
-                rs.getBoolean("holds_table"), List.of(), List.of(), rs.getString("paid_snapshot") == null ? null : decode(rs.getString("paid_snapshot"), VatCalculator.Snapshot.class));
+                rs.getBoolean("holds_table"), List.of(), List.of(), rs.getString("paid_snapshot") == null ? null : decode(rs.getString("paid_snapshot"), VatCalculator.Snapshot.class),
+                Order.Type.valueOf(rs.getString("order_type")), rs.getString("queue_no"),
+                rs.getString("queue_context") == null ? null : decode(rs.getString("queue_context"), TakeawayPolicy.QueueContext.class));
         return new Stored(order, rs.getInt("version"), rs.getLong("claim_epoch"));
     }
     public String encode(Object value) { return json.writeValueAsString(value); }

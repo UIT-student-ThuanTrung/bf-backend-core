@@ -40,6 +40,8 @@ public class OrderSecurity {
             .authorizeHttpRequests(a -> a
                 .requestMatchers(org.springframework.http.HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**").permitAll()
                 .requestMatchers("/internal", "/internal/**").denyAll()
+                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/v1/orders/*/contact").hasAnyRole("CASHIER","MANAGER","OWNER")
+                .requestMatchers("/api/v1/orders/*/contact").hasAnyRole("CASHIER","MANAGER")
                 .requestMatchers("/api/v1/orders", "/api/v1/orders/**").hasAnyRole("OWNER", "MANAGER", "CASHIER", "WAITER")
                 .anyRequest().denyAll())
             .exceptionHandling(e -> e.authenticationEntryPoint((q, r, x) -> error(r, 401))

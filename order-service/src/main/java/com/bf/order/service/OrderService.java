@@ -25,27 +25,35 @@ public class OrderService {
     public View get(UUID id) { return View.of(repository.get(id)); }
 
     public Result create(String key, Create input) {
+        if (input.effectiveType() == Order.Type.TAKEAWAY) requireTakeawayActor();
         return concurrentReplay(key, hash("CREATE", input), () -> createOnce(key, input));
     }
     private Result createOnce(String key, Create input) {
         String hash = hash("CREATE", input); var replay = replay(key, hash);
         if (replay != null) return replay;
         var scope = OrderScopeContext.require();
+        if (input.effectiveType() == Order.Type.TAKEAWAY) requireTakeawayActor();
+        if (input.effectiveType() == Order.Type.DINE_IN && input.tableId() == null
+                || input.effectiveType() == Order.Type.TAKEAWAY && (input.tableId() != null || input.source() != Order.Source.POS))
+            throw new OrderFailure(400, "INVALID_ORDER_TYPE_TABLE");
         var shift = dependencies.verifyShift(input.shiftId());
         if (!input.shiftId().equals(shift.shiftId())) throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
         shift.require(scope.tenantId(), scope.branchId());
-        dependencies.verifyTable(input.tableId());
-        var order = new Order(input.orderId(), scope.tenantId(), scope.branchId(), shift, input.tableId(), scope.userId(), now(), input.source());
+        TakeawayPolicy policy;
+        if (input.effectiveType() == Order.Type.DINE_IN) { dependencies.verifyTable(input.tableId()); policy = null; }
+        else { policy = dependencies.takeawayPolicy(); policy.queueContext(scope.tenantId(), scope.branchId(), Instant.now()); }
+        var order = new Order(input.orderId(), scope.tenantId(), scope.branchId(), shift, input.tableId(), scope.userId(), now(), input.source(), input.effectiveType());
         return transactions.write(sql -> {
             lockKey(sql, key); var repeated = replay(sql, key, hash);
             if (repeated != null) return repeated;
-            var stored = repository.create(order);
+            var stored = repository.create(order, policy);
             tableEvent(sql, stored, null);
             return remember(sql, key, hash, new Result(View.of(stored), null));
         });
     }
 
     public Result add(UUID id, int version, String key, ItemInput input) {
+        authorizeMutation(id);
         return concurrentReplay(key, hash("ADD:" + id, input), () -> addOnce(id, version, key, input));
     }
     private Result addOnce(UUID id, int version, String key, ItemInput input) {
@@ -62,6 +70,7 @@ public class OrderService {
         return commit(stored, version, key, hash, null);
     }
     public Result replace(UUID id, UUID itemId, int version, String key, ItemInput input) {
+        authorizeMutation(id);
         return concurrentReplay(key, hash("REPLACE:" + id + ":" + itemId, input), () -> replaceOnce(id, itemId, version, key, input));
     }
     private Result replaceOnce(UUID id, UUID itemId, int version, String key, ItemInput input) {
@@ -78,6 +87,7 @@ public class OrderService {
         return commit(stored, version, key, hash, null);
     }
     public Result remove(UUID id, UUID itemId, int version, String key) {
+        authorizeMutation(id);
         return concurrentReplay(key, hash("REMOVE:" + id, itemId), () -> removeOnce(id, itemId, version, key));
     }
     private Result removeOnce(UUID id, UUID itemId, int version, String key) {
@@ -87,6 +97,7 @@ public class OrderService {
         return commit(stored, version, key, hash, null);
     }
     public Result discard(UUID id, int version, String key) {
+        authorizeMutation(id);
         return concurrentReplay(key, hash("DISCARD", id), () -> discardOnce(id, version, key));
     }
     private Result discardOnce(UUID id, int version, String key) {
@@ -96,6 +107,7 @@ public class OrderService {
         return commit(stored, version, key, hash, null);
     }
     public Result send(UUID id, int version, String key, Send input) {
+        authorizeMutation(id);
         return concurrentReplay(key, hash("SEND:" + id, input), () -> sendOnce(id, version, key, input));
     }
     private Result sendOnce(UUID id, int version, String key, Send input) {
@@ -135,6 +147,7 @@ public class OrderService {
     }
     private Stored prepare(UUID id, int version) {
         var stored = repository.get(id);
+        if (stored.order().orderType() == Order.Type.TAKEAWAY) requireTakeawayActor();
         if (stored.version() != version) throw new OrderFailure(412, "STALE_ORDER_VERSION");
         return stored;
     }
@@ -150,9 +163,13 @@ public class OrderService {
                 grouped.forEach((ticket, parts) -> {
                     UUID eventId = ticket;
                     var itemIds = parts.stream().map(Order.Part::orderItemId).collect(java.util.stream.Collectors.toSet());
-                    var payload = new KitchenEvent(eventId, prepared.order().orderId(), batch.batchId(), ticket,
+                    var legacy = new KitchenEvent(eventId, prepared.order().orderId(), batch.batchId(), ticket,
                             parts.getFirst().prepAreaId(), batch.committedAt(), parts,
                             prepared.order().items().stream().filter(i -> itemIds.contains(i.orderItemId())).toList());
+                    Object payload = prepared.order().orderType() == Order.Type.DINE_IN ? legacy
+                            : new TakeawayKitchenEvent(2, legacy.eventId(), legacy.orderId(), legacy.batchId(), legacy.ticketId(),
+                                legacy.prepAreaId(), legacy.committedAt(), legacy.parts(), legacy.items(),
+                                Order.Type.TAKEAWAY, prepared.order().queueNo(), prepared.order().queueContext().businessDate());
                     enqueue(sql, prepared.order().orderId(), operationId, eventId, "KITCHEN", payload);
                 });
             }
@@ -163,7 +180,11 @@ public class OrderService {
                              String status, Instant occurredAt) {}
     public record KitchenEvent(UUID eventId, UUID orderId, UUID batchId, UUID ticketId, UUID prepAreaId,
                                Instant committedAt, List<Order.Part> parts, List<Order.Item> items) {}
+    public record TakeawayKitchenEvent(int schemaVersion, UUID eventId, UUID orderId, UUID batchId, UUID ticketId,
+            UUID prepAreaId, Instant committedAt, List<Order.Part> parts, List<Order.Item> items,
+            Order.Type orderType, String queueNo, java.time.LocalDate businessDate) {}
     private void tableEvent(JdbcOperations sql, Stored stored, UUID operationId) {
+        if (stored.order().orderType() == Order.Type.TAKEAWAY) return;
         UUID event = UUID.randomUUID();
         enqueue(sql, stored.order().orderId(), operationId, event, "TABLE", new TableEvent(event, stored.order().tableId(),
                 stored.order().orderId(), stored.claimEpoch(), stored.version(), stored.order().holdsTable() ? "OCCUPIED" : "AVAILABLE", Instant.now()));
@@ -215,6 +236,13 @@ public class OrderService {
             if (repeated != null) return repeated;
             throw failure;
         }
+    }
+    private void requireTakeawayActor() {
+        if (OrderScopeContext.require().role() != com.bf.order.security.OrderScope.Role.CASHIER)
+            throw new OrderFailure(403, "FORBIDDEN");
+    }
+    private void authorizeMutation(UUID id) {
+        if (repository.get(id).order().orderType() == Order.Type.TAKEAWAY) requireTakeawayActor();
     }
     private static Instant now() { return Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS); }
 }

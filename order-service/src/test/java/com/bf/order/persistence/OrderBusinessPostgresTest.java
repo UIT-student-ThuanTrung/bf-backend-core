@@ -42,6 +42,7 @@ class OrderBusinessPostgresTest {
     static OwnerTestDouble owners;
     static JsonMapper json;
     static MockMvc mvc;
+    static OrderContactService contacts;
     static final UUID tenant=UUID.randomUUID(), branch=UUID.randomUUID(), actor=UUID.randomUUID();
     static final UUID shift=UUID.randomUUID(), variant=UUID.randomUUID(), area=UUID.randomUUID();
     static final OrderScope scope=new OrderScope(tenant,branch,actor,OrderScope.Role.CASHIER);
@@ -53,10 +54,16 @@ class OrderBusinessPostgresTest {
         volatile boolean unavailable;
         volatile String revision="v1";
         volatile int recipeVersion=1;
+        volatile boolean takeawayEnabled=true,contactPublished=false;
+        volatile long queueStart=1,queueLimit=9999999999L;
+        final java.util.concurrent.atomic.AtomicInteger tableCalls=new java.util.concurrent.atomic.AtomicInteger();
         final UUID recipe1=UUID.randomUUID(), recipe2=UUID.randomUUID();
         void available(){if(unavailable)throw new OrderFailure(503,"DEPENDENCY_UNAVAILABLE");}
         public Order.OpenShift verifyShift(UUID id){available();var s=OrderScopeContext.require();return new Order.OpenShift(id,s.tenantId(),s.branchId(),"OPEN");}
-        public void verifyTable(UUID id){available();}
+        public void verifyTable(UUID id){available();tableCalls.incrementAndGet();}
+        public TakeawayPolicy takeawayPolicy(){available();var s=OrderScopeContext.require();return new TakeawayPolicy(s.tenantId(),s.branchId(),takeawayEnabled,
+                "Asia/Ho_Chi_Minh",java.time.LocalTime.of(4,0),queueStart,queueLimit,"policy-v1",Instant.now().minusSeconds(60),
+                Instant.now().plusSeconds(3600),contactPublished,contactPublished?7:null);}
         public Order.Quote quote(ItemInput input){available();return new Order.Quote(input.variantId(),new BigDecimal("108000"),
                 new BigDecimal("8"),area,revision,Instant.parse("2026-11-16T00:00:00Z"),List.of());}
         public RecipeReferenceSet references(Order.Item item){available();return new RecipeReferenceSet(List.of(
@@ -80,19 +87,27 @@ class OrderBusinessPostgresTest {
         root.execute("GRANT SELECT,INSERT,UPDATE ON "+schema+".orders,"+schema+".order_table_epochs,"+schema+".order_outbox TO "+role);
         root.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON "+schema+".order_items TO "+role);
         root.execute("GRANT SELECT,INSERT ON "+schema+".order_send_batches,"+schema+".order_send_parts,"+schema+".order_operations TO "+role);
+        root.execute("GRANT SELECT,INSERT,UPDATE ON "+schema+".order_queue_counters TO "+role);
+        root.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON "+schema+".order_contacts TO "+role);
+        root.execute("GRANT SELECT,INSERT ON "+schema+".order_contact_audit TO "+role);
         app=new SpringApplicationBuilder(OrderServiceApplication.class,OwnerConfiguration.class).run(
                 "--server.port=0","--spring.datasource.url="+url+"?currentSchema="+schema,
                 "--spring.datasource.username="+role,"--spring.datasource.password="+runtimePassword,
                 "--spring.flyway.enabled=false","--order.gateway-secret=qa-business-gateway",
-                "--order.outbox.authorities=","--logging.level.root=WARN");
+                "--order.outbox.authorities=","--order.job-scopes="+tenant+":"+branch,
+                "--order.contact-cleanup.authorities="+tenant+":"+branch+":"+actor+":CASHIER",
+                "--order.contact-cleanup.poll-ms=3600000","--logging.level.root=WARN");
         jdbc=app.getBean(JdbcTemplate.class);service=app.getBean(OrderService.class);repository=app.getBean(OrderRepository.class);
         transactions=app.getBean(OrderTransactionExecutor.class);owners=app.getBean(OwnerTestDouble.class);json=app.getBean(JsonMapper.class);
+        contacts=app.getBean(OrderContactService.class);
         mvc=MockMvcBuilders.webAppContextSetup((WebApplicationContext)app).apply(springSecurity()).build();
     }
     @BeforeEach void reset(){
         root.execute("TRUNCATE "+schema+".order_outbox,"+schema+".order_operations,"+schema+".order_send_parts,"
-                +schema+".order_send_batches,"+schema+".order_items,"+schema+".orders,"+schema+".order_table_epochs");
+                +schema+".order_send_batches,"+schema+".order_items,"+schema+".orders,"+schema+".order_table_epochs,"
+                +schema+".order_queue_counters,"+schema+".order_contacts,"+schema+".order_contact_audit");
         owners.unavailable=false;owners.revision="v1";owners.recipeVersion=1;OrderScopeContext.clear();
+        owners.takeawayEnabled=true;owners.contactPublished=false;owners.queueStart=1;owners.queueLimit=9999999999L;owners.tableCalls.set(0);
     }
     @AfterEach void clear(){OrderScopeContext.clear();}
     @AfterAll static void cleanup(){
@@ -111,7 +126,7 @@ class OrderBusinessPostgresTest {
     @Test void realMigrationAndNonOwnerGuardsProtectEveryBusinessTable(){
         assertThat(jdbc.queryForObject("SELECT current_user",String.class)).isEqualTo(role);
         app.getBean(OrderDatabaseRoleGuard.class).verify();app.getBean(OrderSchemaGuard.class).verify();
-        assertThat(root.queryForObject("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relrowsecurity AND c.relforcerowsecurity",Integer.class,schema)).isEqualTo(7);
+        assertThat(root.queryForObject("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relrowsecurity AND c.relforcerowsecurity",Integer.class,schema)).isEqualTo(10);
     }
     @Test void createDraftAtomicallyClaimsTableAndEnqueuesProjection(){
         var result=create(UUID.randomUUID());
@@ -242,5 +257,201 @@ class OrderBusinessPostgresTest {
                     .andExpect(jsonPath("$.errors.errorCode").value("RESOURCE_NOT_FOUND"));
         }
         assertThat(count("order_items")).isEqualTo(1);assertThat(count("order_operations")).isEqualTo(3);
+    }
+    static Result takeaway(UUID shiftId){return as(scope,()->service.create(UUID.randomUUID().toString(),
+            new Create(UUID.randomUUID(),shiftId,null,Order.Source.POS,Order.Type.TAKEAWAY)));}
+    static OrderScope role(OrderScope.Role role){return new OrderScope(tenant,branch,actor,role);}
+
+    @Test void takeawayNumbersContinueAcrossShiftsAndNeverTouchTable(){
+        var first=takeaway(shift);var second=takeaway(UUID.randomUUID());
+        assertThat(first.order().queueNo()).isEqualTo("001");assertThat(second.order().queueNo()).isEqualTo("002");
+        assertThat(first.order().tableId()).isNull();assertThat(first.order().holdsTable()).isFalse();
+        assertThat(count("order_table_epochs")).isZero();assertThat(count("order_outbox")).isZero();assertThat(owners.tableCalls).hasValue(0);
+        var sent=send(add(first));
+        assertThat(sent.order().queueNo()).isEqualTo("001");
+        var operation=as(scope,()->service.operation(first.order().orderId(),sent.operationId()));
+        assertThat(operation.deliveries()).hasSize(1);assertThat(operation.deliveries().getFirst().target()).isEqualTo("KITCHEN");
+        var payload=json.readTree(root.queryForObject("SELECT payload::text FROM "+schema+".order_outbox",String.class));
+        assertThat(payload.path("schemaVersion").asInt()).isEqualTo(2);assertThat(payload.path("queueNo").asText()).isEqualTo("001");
+        assertThat(payload.path("orderType").asText()).isEqualTo("TAKEAWAY");assertThat(owners.tableCalls).hasValue(0);
+    }
+    @Test void manyDevicesAllocateUniqueDailyNumbersAtomically()throws Exception{
+        try(var pool=Executors.newFixedThreadPool(4)){
+            var futures=new ArrayList<Future<Result>>();
+            for(int i=0;i<12;i++)futures.add(pool.submit(()->takeaway(UUID.randomUUID())));
+            var numbers=new HashSet<String>();for(var future:futures)numbers.add(future.get(30,TimeUnit.SECONDS).order().queueNo());
+            assertThat(numbers).hasSize(12).contains("001","012");
+        }
+        assertThat(count("orders")).isEqualTo(12);assertThat(count("order_queue_counters")).isEqualTo(1);
+        assertThat(count("order_table_epochs")).isZero();
+    }
+    @Test void concurrentTakeawayReplayOnlyAllocatesOneNumber()throws Exception{
+        var input=new Create(UUID.randomUUID(),shift,null,Order.Source.POS,Order.Type.TAKEAWAY);var gate=new CountDownLatch(1);
+        try(var pool=Executors.newFixedThreadPool(2)){
+            Callable<Result> task=()->{gate.await();return as(scope,()->service.create("same-takeaway",input));};
+            var a=pool.submit(task);var b=pool.submit(task);gate.countDown();assertThat(a.get(20,TimeUnit.SECONDS)).isEqualTo(b.get(20,TimeUnit.SECONDS));
+        }
+        assertThat(count("orders")).isEqualTo(1);
+        assertThat(root.queryForObject("SELECT last_value FROM "+schema+".order_queue_counters",Long.class)).isEqualTo(1L);
+    }
+    @Test void numberExpandsBeyondThreeDigitsAndExhaustionNeverWraps(){
+        owners.queueStart=999;owners.queueLimit=1000;
+        assertThat(takeaway(shift).order().queueNo()).isEqualTo("999");assertThat(takeaway(shift).order().queueNo()).isEqualTo("1000");
+        assertThatThrownBy(()->takeaway(shift)).hasMessage("QUEUE_NUMBER_EXHAUSTED");
+        assertThat(count("orders")).isEqualTo(2);assertThat(count("order_operations")).isEqualTo(2);
+        assertThat(root.queryForObject("SELECT last_value FROM "+schema+".order_queue_counters",Long.class)).isEqualTo(1000L);
+        owners.queueStart=1;
+        assertThatThrownBy(()->takeaway(shift)).hasMessage("QUEUE_POLICY_CHANGED");
+    }
+    @Test void failedCreateRollsBackQueueAllocationAndDoesNotConsumeANumber(){
+        var first=takeaway(shift);
+        assertThatThrownBy(()->as(scope,()->service.create("duplicate-id",new Create(first.order().orderId(),shift,null,Order.Source.POS,Order.Type.TAKEAWAY))))
+                .hasMessage("ORDER_OR_TABLE_ALREADY_CLAIMED");
+        assertThat(takeaway(shift).order().queueNo()).isEqualTo("002");assertThat(count("order_operations")).isEqualTo(2);
+    }
+    @Test void disabledBranchAndWaiterCannotCreateOrReplayTakeawayMutations(){
+        owners.takeawayEnabled=false;assertThatThrownBy(()->takeaway(shift)).hasMessage("TAKEAWAY_DISABLED");assertThat(count("orders")).isZero();
+        owners.takeawayEnabled=true;var input=new Create(UUID.randomUUID(),shift,null,Order.Source.POS,Order.Type.TAKEAWAY);
+        var created=as(scope,()->service.create("create-takeaway",input));
+        assertThatThrownBy(()->as(role(OrderScope.Role.WAITER),()->service.create("create-takeaway",input))).hasMessage("FORBIDDEN");
+        var added=as(scope,()->service.add(created.order().orderId(),0,"add-takeaway",item()));
+        assertThatThrownBy(()->as(role(OrderScope.Role.WAITER),()->service.add(created.order().orderId(),0,"add-takeaway",item()))).hasMessage("FORBIDDEN");
+        assertThat(added.order().items()).hasSize(1);
+    }
+    @Test void legacyCreateHashAndPersistedReplayRemainCompatibleWithV1()throws Exception{
+        var input=new Create(UUID.randomUUID(),shift,UUID.randomUUID(),Order.Source.POS);
+        String oldPayload="{\"orderId\":\""+input.orderId()+"\",\"shiftId\":\""+shift+"\",\"tableId\":\""+input.tableId()+"\",\"source\":\"POS\"}";
+        assertThat(json.writeValueAsString(input)).isEqualTo(oldPayload);
+        String oldHash=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(("CREATE\n"+oldPayload).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        var created=as(scope,()->service.create("old-key",input));
+        var replay=(tools.jackson.databind.node.ObjectNode)json.readTree(json.writeValueAsString(created));
+        var view=(tools.jackson.databind.node.ObjectNode)replay.get("order");view.remove("orderType");view.remove("queueNo");view.remove("businessDate");
+        root.update("UPDATE "+schema+".order_operations SET request_hash=?,response=?::jsonb",oldHash,json.writeValueAsString(replay));
+        owners.unavailable=true;
+        assertThat(as(scope,()->service.create("old-key",input))).isEqualTo(created);assertThat(count("orders")).isEqualTo(1);
+    }
+    @Test void contactRequiresPublishedPolicyAndARealCleanupRoster(){
+        var created=takeaway(shift);UUID id=created.order().orderId();
+        assertThatThrownBy(()->as(scope,()->contacts.put(id,0,new OrderContactService.Input(null,"0900000000")))).hasMessage("CONTACT_COLLECTION_DISABLED");
+        assertThat(count("order_contacts")).isZero();owners.contactPublished=true;
+        var disabled=new OrderContactService(repository,transactions,owners,new OrderContactAuthorities(new OrderJobExecutor(""),""));
+        assertThatThrownBy(()->as(scope,()->disabled.put(id,0,new OrderContactService.Input(null,"0900000000")))).hasMessage("CONTACT_CLEANUP_NOT_CONFIGURED");
+        assertThat(as(scope,()->contacts.put(id,0,new OrderContactService.Input(null,null)))).isZero();
+    }
+    @Test void contactHasSeparatePermissionsAndNeverLeaksIntoOrderReplayOrKitchen(){
+        owners.contactPublished=true;var created=takeaway(shift);UUID id=created.order().orderId();
+        int version=as(role(OrderScope.Role.MANAGER),()->contacts.put(id,0,new OrderContactService.Input("Khách A","0900000000")));
+        assertThat(as(role(OrderScope.Role.OWNER),()->contacts.get(id).contact().phone())).isEqualTo("0900000000");
+        for(var role:List.of(OrderScope.Role.WAITER,OrderScope.Role.KITCHEN)){
+            assertThatThrownBy(()->as(role(role),()->contacts.get(id))).hasMessage("FORBIDDEN");
+            assertThatThrownBy(()->as(role(role),()->contacts.put(id,version,new OrderContactService.Input(null,"0900000001")))).hasMessage("FORBIDDEN");
+        }
+        assertThatThrownBy(()->as(role(OrderScope.Role.OWNER),()->contacts.put(id,version,new OrderContactService.Input(null,"0900000001")))).hasMessage("FORBIDDEN");
+        var current=new Result(as(scope,()->service.get(id)),null);var sent=send(add(current));
+        assertThat(json.writeValueAsString(sent)).doesNotContain("0900000000","Khách A");
+        assertThat(root.queryForObject("SELECT string_agg(response::text,'') FROM "+schema+".order_operations",String.class)).doesNotContain("0900000000","Khách A");
+        assertThat(root.queryForObject("SELECT string_agg(payload::text,'') FROM "+schema+".order_outbox",String.class)).doesNotContain("0900000000","Khách A");
+        assertThat(root.queryForObject("SELECT string_agg(row_to_json(a)::text,'') FROM "+schema+".order_contact_audit a",String.class)).doesNotContain("0900000000","Khách A");
+        assertThat(new OrderContactService.Input(null,"0900000000").toString()).doesNotContain("0900000000");
+    }
+    @Test void retentionStartsAtCancellationAndBlocksEditsButAllowsEarlyDeletion(){
+        owners.contactPublished=true;var created=takeaway(shift);UUID id=created.order().orderId();
+        int version=as(scope,()->contacts.put(id,0,new OrderContactService.Input("Khách",null)));
+        assertThat(as(scope,()->contacts.get(id).contact().contactExpiresAt())).isNull();
+        as(scope,()->service.discard(id,version,"discard-contact"));
+        Instant completed=root.queryForObject("SELECT completed_at FROM "+schema+".orders",java.sql.Timestamp.class).toInstant();
+        var read=as(scope,()->contacts.get(id));assertThat(read.contact().contactExpiresAt()).isEqualTo(completed.plus(java.time.Duration.ofDays(7)));
+        assertThatThrownBy(()->root.update("UPDATE "+schema+".order_contacts SET contact_expires_at=NULL"))
+                .isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThatThrownBy(()->as(scope,()->contacts.put(id,read.version(),new OrderContactService.Input("Không được sửa",null)))).hasMessage("ORDER_ALREADY_COMPLETED");
+        as(scope,()->contacts.remove(id,read.version()));assertThat(count("orders")).isEqualTo(1);assertThat(count("order_contacts")).isZero();
+        assertThat(as(scope,()->service.get(id).status())).isEqualTo(Order.Status.CANCELLED);
+    }
+    @Test void paidDoesNotStartRetentionButServingDoes(){
+        owners.contactPublished=true;var created=takeaway(shift);UUID id=created.order().orderId();
+        as(scope,()->contacts.put(id,0,new OrderContactService.Input(null,"0900000000")));
+        var withItem=add(new Result(as(scope,()->service.get(id)),null));
+        as(scope,()->{var stored=repository.get(id);stored.order().markPaid(stored.order().totals().gross());return repository.save(stored,stored.version());});
+        assertThat(as(scope,()->contacts.get(id).contact().contactExpiresAt())).isNull();
+        var sent=send(new Result(as(scope,()->service.get(id)),null));UUID itemId=sent.order().items().getFirst().orderItemId();
+        as(scope,()->{var stored=repository.get(id);stored.order().progress(itemId,Order.Progress.IN_PROGRESS);
+            stored.order().progress(itemId,Order.Progress.DONE);stored.order().progress(itemId,Order.Progress.SERVED);return repository.save(stored,stored.version());});
+        assertThat(as(scope,()->contacts.get(id).contact().contactExpiresAt())).isNotNull();
+        var paid=as(scope,()->service.get(id).totals());int version=as(scope,()->service.get(id).version());
+        as(scope,()->contacts.remove(id,version));assertThat(as(scope,()->service.get(id).totals())).isEqualTo(paid);
+    }
+    @Test void expiredContactIsHiddenAndScopedCleanupIsRetrySafe(){
+        owners.contactPublished=true;var created=takeaway(shift);UUID id=created.order().orderId();
+        as(scope,()->contacts.put(id,0,new OrderContactService.Input(null,"0900000000")));
+        root.update("UPDATE "+schema+".order_contacts SET contact_expires_at=CURRENT_TIMESTAMP-interval '1 second'");
+        assertThatThrownBy(()->as(scope,()->contacts.get(id))).hasMessage("RESOURCE_NOT_FOUND");
+        var other=new OrderScope(tenant,UUID.randomUUID(),actor,OrderScope.Role.CASHIER);
+        assertThat(as(other,contacts::purgeExpired)).isZero();assertThat(count("order_contacts")).isEqualTo(1);
+        assertThat(as(scope,contacts::purgeExpired)).isEqualTo(1);assertThat(as(scope,contacts::purgeExpired)).isZero();
+        assertThat(count("order_contacts")).isZero();assertThat(count("orders")).isEqualTo(1);
+        assertThat(root.queryForObject("SELECT count(*) FROM "+schema+".order_contact_audit WHERE action='EXPIRE'",Integer.class)).isEqualTo(1);
+    }
+    @Test void contactHttpEnforcesEtagNoStoreAndCrossScope()throws Exception{
+        owners.contactPublished=true;var created=takeaway(shift);String path="/api/v1/orders/"+created.order().orderId()+"/contact";
+        mvc.perform(put(path).header("X-Internal-Secret","qa-business-gateway").header("X-Tenant-Id",tenant).header("X-Branch-Id",branch)
+                .header("X-User-Id",actor).header("X-User-Role","CASHIER").header("If-Match","\"0\"")
+                .contentType("application/json").content("{\"phone\":\"0900000000\"}"))
+                .andExpect(status().isNoContent()).andExpect(header().string("ETag","\"1\""));
+        mvc.perform(get(path).header("X-Internal-Secret","qa-business-gateway").header("X-Tenant-Id",tenant).header("X-Branch-Id",branch)
+                .header("X-User-Id",actor).header("X-User-Role","CASHIER"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control","no-store"));
+        for(String role:List.of("WAITER","KITCHEN"))mvc.perform(get(path).header("X-Internal-Secret","qa-business-gateway")
+                .header("X-Tenant-Id",tenant).header("X-Branch-Id",branch).header("X-User-Id",actor).header("X-User-Role",role))
+                .andExpect(status().isForbidden());
+        mvc.perform(put(path).header("X-Internal-Secret","qa-business-gateway").header("X-Tenant-Id",tenant).header("X-Branch-Id",branch)
+                .header("X-User-Id",actor).header("X-User-Role","OWNER").header("If-Match","\"1\"")
+                .contentType("application/json").content("{\"phone\":\"0900000000\"}"))
+                .andExpect(status().isForbidden());
+        for(var other:List.of(new OrderScope(tenant,UUID.randomUUID(),actor,OrderScope.Role.CASHIER),new OrderScope(UUID.randomUUID(),branch,actor,OrderScope.Role.CASHIER))){
+            for(var request:List.of(get(path),put(path).content("{\"name\":\"khác\"}"),delete(path)))
+                mvc.perform(request.header("X-Internal-Secret","qa-business-gateway").header("X-Tenant-Id",other.tenantId()).header("X-Branch-Id",other.branchId())
+                        .header("X-User-Id",actor).header("X-User-Role","CASHIER").header("If-Match","\"1\"").contentType("application/json"))
+                        .andExpect(status().isNotFound());
+        }
+        assertThat(count("order_contacts")).isEqualTo(1);
+    }
+    @Test void migrationUpgradePreservesLegacyOrdersAndDoesNotInventQueueNumbers(){
+        String upgrade="order_upgrade_"+UUID.randomUUID().toString().replace("-","");root.execute("CREATE SCHEMA "+upgrade);
+        try{
+            Flyway.configure().dataSource(admin).schemas(upgrade).defaultSchema(upgrade).locations("classpath:db/migration").target("1").load().migrate();
+            UUID id=UUID.randomUUID(),table=UUID.randomUUID();
+            root.update("INSERT INTO "+upgrade+".orders(order_id,tenant_id,branch_id,shift_id,table_id,source,status,holds_table,claim_epoch,version,created_by,created_at) VALUES(?,?,?,?,?,'POS','DRAFT',true,1,0,?,CURRENT_TIMESTAMP)",
+                    id,tenant,branch,shift,table,actor);
+            String financial=json.writeValueAsString(VatCalculator.calculate(List.of(new VatCalculator.Basis(UUID.randomUUID(),new BigDecimal("108000"),new BigDecimal("8")))));
+            for(String status:List.of("PENDING","PAID"))root.update("INSERT INTO "+upgrade+".orders(order_id,tenant_id,branch_id,shift_id,table_id,source,status,holds_table,claim_epoch,version,created_by,created_at,paid_snapshot) VALUES(?,?,?,?,?,'POS',?,true,1,3,?,CURRENT_TIMESTAMP,?::jsonb)",
+                    UUID.randomUUID(),tenant,branch,shift,UUID.randomUUID(),status,actor,status.equals("PAID")?financial:null);
+            String event="{\"eventId\":\""+UUID.randomUUID()+"\",\"legacy\":true}";
+            root.update("INSERT INTO "+upgrade+".order_outbox(event_id,tenant_id,branch_id,order_id,target,payload,actor_id,actor_role,created_at) VALUES(?,?,?,?,'TABLE',?::jsonb,?,'CASHIER',CURRENT_TIMESTAMP)",UUID.randomUUID(),tenant,branch,id,event,actor);
+            Flyway.configure().dataSource(admin).schemas(upgrade).defaultSchema(upgrade).locations("classpath:db/migration").load().migrate();
+            assertThat(root.queryForObject("SELECT count(*) FROM "+upgrade+".orders WHERE order_type='DINE_IN' AND queue_no IS NULL",Integer.class)).isEqualTo(3);
+            assertThat(root.queryForObject("SELECT table_id FROM "+upgrade+".orders WHERE order_id=?",UUID.class,id)).isEqualTo(table);
+            assertThat(json.readTree(root.queryForObject("SELECT paid_snapshot::text FROM "+upgrade+".orders WHERE status='PAID'",String.class))).isEqualTo(json.readTree(financial));
+            assertThat(root.queryForObject("SELECT payload::text FROM "+upgrade+".order_outbox",String.class)).contains("legacy");
+            assertThat(root.queryForObject("SELECT count(*) FROM "+upgrade+".order_queue_counters",Integer.class)).isZero();
+        }finally{root.execute("DROP SCHEMA "+upgrade+" CASCADE");}
+    }
+    @Test void aNewBusinessDateHasItsOwnCounterWithoutResettingEarlierDates(){
+        var date=as(scope,()->owners.takeawayPolicy().queueContext(tenant,branch,Instant.now()).businessDate());
+        root.update("INSERT INTO "+schema+".order_queue_counters VALUES(?,?,?,1,9999999999,50)",tenant,branch,date.minusDays(1));
+        assertThat(takeaway(shift).order().queueNo()).isEqualTo("001");
+        assertThat(root.queryForObject("SELECT last_value FROM "+schema+".order_queue_counters WHERE business_date=?",Long.class,date.minusDays(1))).isEqualTo(50L);
+        assertThat(count("order_queue_counters")).isEqualTo(2);
+    }
+    @Test void theTenDigitBoundaryCannotOverflowTheApprovedQueueNoField(){
+        owners.queueStart=9999999999L;owners.queueLimit=9999999999L;
+        assertThat(takeaway(shift).order().queueNo()).isEqualTo("9999999999");
+        assertThatThrownBy(()->takeaway(shift)).hasMessage("QUEUE_NUMBER_EXHAUSTED");assertThat(count("orders")).isEqualTo(1);
+    }
+    @Test void typeTableAndSourceCombinationsAreValidatedBeforeAllocation(){
+        for(var input:List.of(new Create(UUID.randomUUID(),shift,null,Order.Source.POS),
+                new Create(UUID.randomUUID(),shift,UUID.randomUUID(),Order.Source.POS,Order.Type.TAKEAWAY),
+                new Create(UUID.randomUUID(),shift,null,Order.Source.WAITER_TABLET,Order.Type.TAKEAWAY)))
+            assertThatThrownBy(()->as(scope,()->service.create(UUID.randomUUID().toString(),input))).hasMessage("INVALID_ORDER_TYPE_TABLE");
+        assertThat(count("orders")).isZero();assertThat(count("order_queue_counters")).isZero();assertThat(owners.tableCalls).hasValue(0);
     }
 }

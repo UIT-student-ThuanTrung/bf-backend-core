@@ -71,4 +71,22 @@ class OrderHttpDependenciesTest {
             assertThatThrownBy(()->OrderScopeContext.call(scope,()->client.verifyShift(UUID.randomUUID()))).hasMessage("DEPENDENCY_INVALID_RESPONSE");
         }
     }
+    @Test void takeawayRequiresItsOwnVersionedKitchenReceiver(){
+        env.withProperty("order.dependencies.kitchen.receive-url",url).withProperty("order.dependencies.kitchen.secret","qa-kitchen-only");
+        UUID event=UUID.randomUUID();String payload=json.writeValueAsString(Map.of("eventId",event,"orderType","TAKEAWAY","schemaVersion",2));
+        assertThatThrownBy(()->OrderScopeContext.call(scope,()->{client.deliver("KITCHEN",payload);return null;})).hasMessage("DEPENDENCY_NOT_CONFIGURED");
+        assertThat(calls).hasValue(0);
+        env.withProperty("order.dependencies.kitchen.receive-takeaway-url",url);
+        response.set(json.writeValueAsString(Map.of("success",true,"data",Map.of("eventId",event,"durable",true))));
+        assertThatCode(()->OrderScopeContext.call(scope,()->{client.deliver("KITCHEN",payload);return null;})).doesNotThrowAnyException();
+        assertThat(calls).hasValue(1);
+    }
+    @Test void branchPolicyMustBeScopedAndDoesNotDefaultMissingConfiguration(){
+        assertThatThrownBy(()->OrderScopeContext.call(scope,client::takeawayPolicy)).hasMessage("DEPENDENCY_NOT_CONFIGURED");
+        env.withProperty("order.dependencies.branch.takeaway-policy-url",url).withProperty("order.dependencies.branch.secret","qa-branch-only");
+        var policy=new com.bf.order.domain.TakeawayPolicy(scope.tenantId(),scope.branchId(),true,"Asia/Ho_Chi_Minh",java.time.LocalTime.of(4,0),
+                1,9999999999L,"p1",java.time.Instant.now().minusSeconds(60),java.time.Instant.now().plusSeconds(3600),false,null);
+        response.set(json.writeValueAsString(Map.of("success",true,"data",policy)));
+        assertThat(OrderScopeContext.call(scope,client::takeawayPolicy).timezone()).isEqualTo("Asia/Ho_Chi_Minh");
+    }
 }

@@ -6,6 +6,7 @@ import java.util.*;
 
 /** Order business state. Persistence serializes modifications under an Order version lock. */
 public final class Order {
+    public enum Type { DINE_IN, TAKEAWAY }
     public enum Source { POS, WAITER_TABLET }
     public enum Status { DRAFT, PENDING, PAID, PARTIALLY_REFUNDED, REFUNDED, CANCELLED }
     public enum Progress { DRAFT, QUEUED, IN_PROGRESS, DONE, SERVED, CANCELLED }
@@ -83,6 +84,9 @@ public final class Order {
     private final UUID orderId, tenantId, branchId, shiftId, tableId, createdBy;
     private final Instant createdAt;
     private final Source source;
+    private final Type orderType;
+    private String queueNo;
+    private TakeawayPolicy.QueueContext queueContext;
     private Status status;
     private boolean holdsTable;
     private VatCalculator.Snapshot paidSnapshot;
@@ -91,12 +95,19 @@ public final class Order {
 
     public Order(UUID orderId, UUID tenantId, UUID branchId, OpenShift shift, UUID tableId,
                  UUID actor, Instant now, Source source) {
+        this(orderId, tenantId, branchId, shift, tableId, actor, now, source, Type.DINE_IN);
+    }
+    public Order(UUID orderId, UUID tenantId, UUID branchId, OpenShift shift, UUID tableId,
+                 UUID actor, Instant now, Source source, Type type) {
         this.orderId = Objects.requireNonNull(orderId); this.tenantId = Objects.requireNonNull(tenantId);
         this.branchId = Objects.requireNonNull(branchId); Objects.requireNonNull(shift).require(tenantId, branchId);
-        this.shiftId = shift.shiftId(); this.tableId = Objects.requireNonNull(tableId);
+        this.shiftId = shift.shiftId(); this.orderType = Objects.requireNonNull(type);
+        if (type == Type.DINE_IN && tableId == null || type == Type.TAKEAWAY && (tableId != null || source != Source.POS))
+            throw new OrderFailure(400, "INVALID_ORDER_TYPE_TABLE");
+        this.tableId = tableId;
         this.createdBy = Objects.requireNonNull(actor); this.createdAt = Objects.requireNonNull(now);
         this.source = Objects.requireNonNull(source);
-        status = Status.DRAFT; holdsTable = true;
+        status = Status.DRAFT; holdsTable = type == Type.DINE_IN;
     }
     public UUID orderId() { return orderId; }
     public UUID tenantId() { return tenantId; }
@@ -106,6 +117,18 @@ public final class Order {
     public UUID createdBy() { return createdBy; }
     public Instant createdAt() { return createdAt; }
     public Source source() { return source; }
+    public Type orderType() { return orderType; }
+    public String queueNo() { return queueNo; }
+    public TakeawayPolicy.QueueContext queueContext() { return queueContext; }
+    public void assignQueue(String number, TakeawayPolicy.QueueContext context) {
+        if (orderType != Type.TAKEAWAY || queueNo != null || number == null || !number.matches("[0-9]{3,10}"))
+            throw OrderFailure.conflict("QUEUE_ALREADY_ASSIGNED_OR_INVALID");
+        queueNo = number; queueContext = Objects.requireNonNull(context);
+    }
+    public boolean completed() {
+        return status == Status.CANCELLED || !items.isEmpty() && items.values().stream()
+                .allMatch(i -> i.status() == Progress.SERVED || i.status() == Progress.CANCELLED);
+    }
     public Status status() { return status; }
     public boolean holdsTable() { return holdsTable; }
     public VatCalculator.Snapshot paidSnapshot() { return paidSnapshot; }
@@ -115,11 +138,19 @@ public final class Order {
     public static Order restore(UUID id, UUID tenant, UUID branch, UUID shift, UUID table,
                                 UUID actor, Instant created, Source source, Status status, boolean holds,
                                 List<Item> items, List<Batch> batches, VatCalculator.Snapshot paidSnapshot) {
-        var order = new Order(id, tenant, branch, new OpenShift(shift, tenant, branch, "OPEN"), table, actor, created, source);
+        return restore(id, tenant, branch, shift, table, actor, created, source, status, holds, items, batches,
+                paidSnapshot, Type.DINE_IN, null, null);
+    }
+    public static Order restore(UUID id, UUID tenant, UUID branch, UUID shift, UUID table,
+                                UUID actor, Instant created, Source source, Status status, boolean holds,
+                                List<Item> items, List<Batch> batches, VatCalculator.Snapshot paidSnapshot,
+                                Type type, String queueNo, TakeawayPolicy.QueueContext queueContext) {
+        var order = new Order(id, tenant, branch, new OpenShift(shift, tenant, branch, "OPEN"), table, actor, created, source, type);
         order.status = Objects.requireNonNull(status); order.holdsTable = holds;
         for (var item : items) order.items.put(item.orderItemId(), item);
         order.batches.addAll(batches);
         order.paidSnapshot = paidSnapshot;
+        order.queueNo = queueNo; order.queueContext = queueContext;
         return order;
     }
     public VatCalculator.Snapshot totals() {
