@@ -4,6 +4,9 @@ server:
 spring:
   application:
     name: recipe-service
+  config:
+    import:
+      - optional:classpath:application-local.yml
 
   security:
     oauth2:
