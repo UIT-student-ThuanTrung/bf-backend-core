@@ -15,9 +15,15 @@ dependencies {
     annotationProcessor 'org.mapstruct:mapstruct-processor:1.6.0'
     annotationProcessor 'org.projectlombok:lombok-mapstruct-binding:0.2.0'
 
-    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.8.14'
+    implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.1.1'
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.springframework.security:spring-security-test'
     testRuntimeOnly 'com.h2database:h2'
+}
+
+tasks.named('test') {
+    if (project.hasProperty('tableOpenApiOutput')) {
+        systemProperty 'table.openapi.output', project.property('tableOpenApiOutput')
+    }
 }

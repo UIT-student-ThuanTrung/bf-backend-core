@@ -14,6 +14,13 @@ def document(path, schema_type='string'):
 
 
 class MergeOpenApiTest(unittest.TestCase):
+    def test_order_routes_are_published_without_internal_or_payment_proposals(self):
+        order = document('/api/v1/orders')
+        order['paths']['/internal/orders/paid'] = copy.deepcopy(order['paths']['/api/v1/orders'])
+        result, excluded = merge({'order': order})
+        self.assertEqual(set(result['paths']), {'/api/v1/orders'})
+        self.assertEqual(result['paths']['/api/v1/orders']['get']['operationId'], 'Order_lookup')
+        self.assertEqual(excluded['order'], ['/internal/orders/paid'])
     def test_colliding_schemas_ids_and_security_preserve_service_meaning(self):
         inventory = document('/api/v1/ingredients')
         catalog = document('/api/v1/products', 'integer')
@@ -53,6 +60,15 @@ class MergeOpenApiTest(unittest.TestCase):
         del doc['components']['schemas']['Item']
         with self.assertRaises(KeyError):
             validate(doc)
+
+    def test_table_public_routes_are_included_and_internal_sync_is_excluded(self):
+        table = document('/api/v1/tables/overview')
+        table['paths']['/api/v1/areas'] = copy.deepcopy(table['paths']['/api/v1/tables/overview'])
+        table['paths']['/api/v1/areas']['get']['operationId'] = 'areas'
+        table['paths']['/internal/v1/tables/{id}/sync-status'] = copy.deepcopy(table['paths']['/api/v1/areas'])
+        result, excluded = merge({'table': table})
+        self.assertEqual(set(result['paths']), {'/api/v1/tables/overview', '/api/v1/areas'})
+        self.assertEqual(excluded['table'], ['/internal/v1/tables/{id}/sync-status'])
 
 
 if __name__ == '__main__':

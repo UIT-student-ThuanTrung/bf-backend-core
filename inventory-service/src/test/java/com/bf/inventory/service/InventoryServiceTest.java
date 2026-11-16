@@ -49,14 +49,14 @@ class InventoryServiceTest {
         verifyNoInteractions(jdbc);
     }
     @Test void repeatedOpeningReturnsOriginalReceiptWithoutWriting() {
-        var receipt=new Receipt(UUID.randomUUID(),id,branch,key,new BigDecimal("2.000"),new BigDecimal("5.00"));
+        var receipt=new Receipt(UUID.randomUUID(),id,tenant,branch,key,new BigDecimal("2.000"),new BigDecimal("5.00"));
         when(repo.receipt(tenant,branch,key)).thenReturn(List.of(receipt));
         assertThat(service.opening(owner,id,new Opening(key,new BigDecimal("2"),new BigDecimal("5")))).isEqualTo(receipt);
         verify(jdbc,never()).update(anyString(),any(Object[].class));
         verify(repo,never()).get(any(),any(),anyBoolean());
     }
     @Test void repeatedKeyWithChangedContentConflicts() {
-        when(repo.receipt(tenant,branch,key)).thenReturn(List.of(new Receipt(UUID.randomUUID(),id,branch,key,BigDecimal.ONE,BigDecimal.ONE)));
+        when(repo.receipt(tenant,branch,key)).thenReturn(List.of(new Receipt(UUID.randomUUID(),id,tenant,branch,key,BigDecimal.ONE,BigDecimal.ONE)));
         assertThatThrownBy(()->service.opening(owner,id,new Opening(key,BigDecimal.TEN,BigDecimal.ONE))).isInstanceOf(InventoryException.class).hasMessageContaining("different content");
     }
     @Test void hiddenIngredientCannotReceiveNewOpeningStock() {

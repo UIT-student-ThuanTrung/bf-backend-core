@@ -129,7 +129,7 @@ public class AreaServiceImpl implements AreaService {
         for (DiningTable table : tables) {
             table.setActive(false);
             DiningTableResponse response = tableMapper.toTableResponse(table);
-            tableRealtimePublisher.broadcastTableChange(table.getTenantId(), table.getBranchId(), response);
+            tableRealtimePublisher.broadcastTableChange(response);
         }
         diningTableRepository.saveAll(tables);
 

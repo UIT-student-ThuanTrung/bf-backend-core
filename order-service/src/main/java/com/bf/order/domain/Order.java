@@ -1,0 +1,246 @@
+package com.bf.order.domain;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.*;
+
+/** Order business state. Persistence serializes modifications under an Order version lock. */
+public final class Order {
+    public enum Type { DINE_IN, TAKEAWAY }
+    public enum Source { POS, WAITER_TABLET }
+    public enum Status { DRAFT, PENDING, PAID, PARTIALLY_REFUNDED, REFUNDED, CANCELLED }
+    public enum Progress { DRAFT, QUEUED, IN_PROGRESS, DONE, SERVED, CANCELLED }
+    public record Option(UUID optionItemId, BigDecimal priceDeltaSnapshot) {
+        public Option {
+            Objects.requireNonNull(optionItemId);
+            if (priceDeltaSnapshot == null || priceDeltaSnapshot.scale() > 0
+                    || priceDeltaSnapshot.abs().compareTo(new BigDecimal("999999999999")) > 0)
+                throw new OrderFailure(400, "INVALID_OPTION_PRICE");
+        }
+    }
+    public record Quote(UUID variantId, BigDecimal unitPriceSnapshot, BigDecimal vatRate,
+                        UUID prepAreaId, String revision, Instant verifiedAt, List<Option> options) {
+        public Quote {
+            Objects.requireNonNull(variantId); Objects.requireNonNull(prepAreaId);
+            Objects.requireNonNull(verifiedAt);
+            if (revision == null || revision.isBlank()) throw new OrderFailure(503, "QUOTE_REVISION_REQUIRED");
+            unitPriceSnapshot = VatCalculator.money(unitPriceSnapshot);
+            if (unitPriceSnapshot.precision() > 12) throw new OrderFailure(400, "PRICE_PRECISION_EXCEEDED");
+            // Product.vatRate uses percentage points; supported values come from Analysis v3.0.
+            if (vatRate == null || !Set.of("0", "5", "8", "10").contains(vatRate.stripTrailingZeros().toPlainString()))
+                throw new OrderFailure(503, "VAT_CONFIGURATION_REQUIRED");
+            vatRate = vatRate.stripTrailingZeros();
+            options = List.copyOf(options);
+            if (options.stream().map(Option::optionItemId).distinct().count() != options.size())
+                throw new OrderFailure(400, "DUPLICATE_OPTION");
+            VatCalculator.money(unitPriceSnapshot.add(options.stream().map(Option::priceDeltaSnapshot)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add)));
+        }
+        public BigDecimal gross(int quantity) {
+            return VatCalculator.money(unitPriceSnapshot.add(options.stream().map(Option::priceDeltaSnapshot)
+                    .reduce(BigDecimal.ZERO, BigDecimal::add)).multiply(BigDecimal.valueOf(quantity)));
+        }
+        public boolean sameSale(Quote other) {
+            return other != null && variantId.equals(other.variantId) && revision.equals(other.revision)
+                    && unitPriceSnapshot.compareTo(other.unitPriceSnapshot) == 0
+                    && vatRate.compareTo(other.vatRate) == 0 && prepAreaId.equals(other.prepAreaId)
+                    && new HashSet<>(options).equals(new HashSet<>(other.options));
+        }
+    }
+    public record Item(UUID orderItemId, Quote quote, int quantity, String note,
+                       Progress status, UUID createdBy, Instant createdAt) {
+        public Item {
+            Objects.requireNonNull(orderItemId); Objects.requireNonNull(quote);
+            Objects.requireNonNull(status); Objects.requireNonNull(createdBy); Objects.requireNonNull(createdAt);
+            if (quantity < 1) throw new OrderFailure(400, "INVALID_QUANTITY");
+            if (note != null && note.codePointCount(0, note.length()) > 200)
+                throw new OrderFailure(400, "NOTE_TOO_LONG");
+            quote.gross(quantity);
+        }
+        Item withProgress(Progress next) { return new Item(orderItemId, quote, quantity, note, next, createdBy, createdAt); }
+    }
+    public record Part(UUID partId, UUID orderItemId, UUID ticketId, UUID prepAreaId, int quantity,
+                       RecipeReferenceSet references) {
+        public Part {
+            Objects.requireNonNull(partId); Objects.requireNonNull(orderItemId);
+            Objects.requireNonNull(ticketId); Objects.requireNonNull(prepAreaId); Objects.requireNonNull(references);
+            if (quantity < 1) throw new OrderFailure(400, "INVALID_QUANTITY");
+        }
+    }
+    public record Batch(UUID batchId, Instant committedAt, List<Part> parts, VatCalculator.Snapshot financialSnapshot) {
+        public Batch {
+            Objects.requireNonNull(batchId); Objects.requireNonNull(committedAt);
+            parts = List.copyOf(parts); Objects.requireNonNull(financialSnapshot);
+            if (parts.isEmpty()) throw new OrderFailure(400, "EMPTY_SEND");
+        }
+    }
+    public record OpenShift(UUID shiftId, UUID tenantId, UUID branchId, String status) {
+        public void require(UUID tenant, UUID branch) {
+            if (shiftId == null || !tenant.equals(tenantId) || !branch.equals(branchId) || !"OPEN".equals(status))
+                throw OrderFailure.conflict("INVALID_OPEN_SHIFT");
+        }
+    }
+
+    private final UUID orderId, tenantId, branchId, shiftId, tableId, createdBy;
+    private final Instant createdAt;
+    private final Source source;
+    private final Type orderType;
+    private String queueNo;
+    private TakeawayPolicy.QueueContext queueContext;
+    private Status status;
+    private boolean holdsTable;
+    private VatCalculator.Snapshot paidSnapshot;
+    private final LinkedHashMap<UUID, Item> items = new LinkedHashMap<>();
+    private final List<Batch> batches = new ArrayList<>();
+
+    public Order(UUID orderId, UUID tenantId, UUID branchId, OpenShift shift, UUID tableId,
+                 UUID actor, Instant now, Source source) {
+        this(orderId, tenantId, branchId, shift, tableId, actor, now, source, Type.DINE_IN);
+    }
+    public Order(UUID orderId, UUID tenantId, UUID branchId, OpenShift shift, UUID tableId,
+                 UUID actor, Instant now, Source source, Type type) {
+        this.orderId = Objects.requireNonNull(orderId); this.tenantId = Objects.requireNonNull(tenantId);
+        this.branchId = Objects.requireNonNull(branchId); Objects.requireNonNull(shift).require(tenantId, branchId);
+        this.shiftId = shift.shiftId(); this.orderType = Objects.requireNonNull(type);
+        if (type == Type.DINE_IN && tableId == null || type == Type.TAKEAWAY && (tableId != null || source != Source.POS))
+            throw new OrderFailure(400, "INVALID_ORDER_TYPE_TABLE");
+        this.tableId = tableId;
+        this.createdBy = Objects.requireNonNull(actor); this.createdAt = Objects.requireNonNull(now);
+        this.source = Objects.requireNonNull(source);
+        status = Status.DRAFT; holdsTable = type == Type.DINE_IN;
+    }
+    public UUID orderId() { return orderId; }
+    public UUID tenantId() { return tenantId; }
+    public UUID branchId() { return branchId; }
+    public UUID shiftId() { return shiftId; }
+    public UUID tableId() { return tableId; }
+    public UUID createdBy() { return createdBy; }
+    public Instant createdAt() { return createdAt; }
+    public Source source() { return source; }
+    public Type orderType() { return orderType; }
+    public String queueNo() { return queueNo; }
+    public TakeawayPolicy.QueueContext queueContext() { return queueContext; }
+    public void assignQueue(String number, TakeawayPolicy.QueueContext context) {
+        if (orderType != Type.TAKEAWAY || queueNo != null || number == null || !number.matches("[0-9]{3,10}"))
+            throw OrderFailure.conflict("QUEUE_ALREADY_ASSIGNED_OR_INVALID");
+        queueNo = number; queueContext = Objects.requireNonNull(context);
+    }
+    public boolean completed() {
+        return status == Status.CANCELLED || !items.isEmpty() && items.values().stream()
+                .allMatch(i -> i.status() == Progress.SERVED || i.status() == Progress.CANCELLED);
+    }
+    public Status status() { return status; }
+    public boolean holdsTable() { return holdsTable; }
+    public VatCalculator.Snapshot paidSnapshot() { return paidSnapshot; }
+    public List<Item> items() { return List.copyOf(items.values()); }
+    public List<Batch> batches() { return List.copyOf(batches); }
+    /** Hydration only: the repository has already restricted the row by tenant and branch. */
+    public static Order restore(UUID id, UUID tenant, UUID branch, UUID shift, UUID table,
+                                UUID actor, Instant created, Source source, Status status, boolean holds,
+                                List<Item> items, List<Batch> batches, VatCalculator.Snapshot paidSnapshot) {
+        return restore(id, tenant, branch, shift, table, actor, created, source, status, holds, items, batches,
+                paidSnapshot, Type.DINE_IN, null, null);
+    }
+    public static Order restore(UUID id, UUID tenant, UUID branch, UUID shift, UUID table,
+                                UUID actor, Instant created, Source source, Status status, boolean holds,
+                                List<Item> items, List<Batch> batches, VatCalculator.Snapshot paidSnapshot,
+                                Type type, String queueNo, TakeawayPolicy.QueueContext queueContext) {
+        var order = new Order(id, tenant, branch, new OpenShift(shift, tenant, branch, "OPEN"), table, actor, created, source, type);
+        order.status = Objects.requireNonNull(status); order.holdsTable = holds;
+        for (var item : items) order.items.put(item.orderItemId(), item);
+        order.batches.addAll(batches);
+        order.paidSnapshot = paidSnapshot;
+        order.queueNo = queueNo; order.queueContext = queueContext;
+        return order;
+    }
+    public VatCalculator.Snapshot totals() {
+        if (paidSnapshot != null) return paidSnapshot;
+        return VatCalculator.calculate(items.values().stream().filter(i -> i.status() != Progress.CANCELLED)
+                .map(i -> new VatCalculator.Basis(i.orderItemId(), i.quote().gross(i.quantity()), i.quote().vatRate())).toList());
+    }
+
+    public void add(Item item) {
+        requireFinancialEdit();
+        if (item.status() != Progress.DRAFT || items.containsKey(item.orderItemId()))
+            throw OrderFailure.conflict("INVALID_DRAFT_ITEM");
+        var all = new ArrayList<>(items.values()); all.add(item);
+        VatCalculator.calculate(all.stream().map(i -> new VatCalculator.Basis(i.orderItemId(),
+                i.quote().gross(i.quantity()), i.quote().vatRate())).toList());
+        items.put(item.orderItemId(), item);
+    }
+    public void replace(Item item) {
+        requireFinancialEdit(); var old = requireItem(item.orderItemId());
+        if (old.status() != Progress.DRAFT || item.status() != Progress.DRAFT)
+            throw OrderFailure.conflict("SENT_ITEM_IMMUTABLE");
+        var replacement = new Item(item.orderItemId(), item.quote(), item.quantity(), item.note(),
+                Progress.DRAFT, old.createdBy(), old.createdAt());
+        var bases = items.values().stream().map(i -> i.orderItemId().equals(item.orderItemId()) ? replacement : i)
+                .map(i -> new VatCalculator.Basis(i.orderItemId(), i.quote().gross(i.quantity()), i.quote().vatRate())).toList();
+        VatCalculator.calculate(bases); items.put(item.orderItemId(), replacement);
+    }
+    public void remove(UUID itemId) {
+        requireFinancialEdit();
+        if (requireItem(itemId).status() != Progress.DRAFT) throw OrderFailure.conflict("SENT_ITEM_IMMUTABLE");
+        items.remove(itemId);
+    }
+
+    /** All externally prepared results are checked before any in-memory mutation. */
+    public Batch send(UUID batchId, Set<UUID> selected, Map<UUID, Quote> verified,
+                      Map<UUID, RecipeReferenceSet> references, Instant now) {
+        if (status != Status.DRAFT && status != Status.PENDING && status != Status.PAID)
+            throw OrderFailure.conflict("ORDER_NOT_SENDABLE");
+        if (selected == null || selected.isEmpty()) throw new OrderFailure(400, "EMPTY_SEND");
+        if (batches.stream().anyMatch(b -> b.batchId().equals(batchId)))
+            throw OrderFailure.conflict("DUPLICATE_BATCH");
+        var tickets = new HashMap<UUID, UUID>(); var parts = new ArrayList<Part>();
+        for (UUID itemId : selected.stream().sorted().toList()) {
+            var item = requireItem(itemId);
+            if (item.status() != Progress.DRAFT) throw OrderFailure.conflict("ITEM_ALREADY_SENT");
+            if (!item.quote().sameSale(verified.get(itemId))) throw OrderFailure.conflict("PRICE_CONFIRMATION_REQUIRED");
+            var refs = references.get(itemId);
+            if (refs == null) throw new OrderFailure(503, "RECIPE_REFERENCE_REQUIRED");
+            refs.requireSelection(item.quote().variantId(), item.quote().options().stream().map(Option::optionItemId).toList());
+            parts.add(new Part(UUID.randomUUID(), itemId,
+                    tickets.computeIfAbsent(item.quote().prepAreaId(), ignored -> UUID.randomUUID()),
+                    item.quote().prepAreaId(), item.quantity(), refs));
+        }
+        var snapshot = VatCalculator.calculate(selected.stream().map(items::get)
+                .map(i -> new VatCalculator.Basis(i.orderItemId(), i.quote().gross(i.quantity()), i.quote().vatRate())).toList());
+        var batch = new Batch(batchId, now, parts, snapshot);
+        for (UUID id : selected) {
+            var item = items.get(id);
+            items.put(id, new Item(id, status == Status.PAID ? item.quote() : verified.get(id), item.quantity(),
+                    item.note(), Progress.QUEUED, item.createdBy(), item.createdAt()));
+        }
+        batches.add(batch);
+        if (status == Status.DRAFT) status = Status.PENDING;
+        return batch;
+    }
+    public void progress(UUID itemId, Progress next) {
+        var item = requireItem(itemId);
+        boolean allowed = item.status() == Progress.QUEUED && next == Progress.IN_PROGRESS
+                || item.status() == Progress.IN_PROGRESS && next == Progress.DONE
+                || item.status() == Progress.DONE && next == Progress.SERVED;
+        if (!allowed) throw OrderFailure.conflict("INVALID_KITCHEN_TRANSITION");
+        items.put(itemId, item.withProgress(next));
+    }
+    /** Called only by authenticated Payment integration after durable payment verification. */
+    public void markPaid(BigDecimal verifiedPaidTotal) {
+        if ((status != Status.DRAFT && status != Status.PENDING) || items.isEmpty()
+                || totals().gross().compareTo(VatCalculator.money(verifiedPaidTotal)) != 0)
+            throw OrderFailure.conflict("PAYMENT_TOTAL_MISMATCH");
+        paidSnapshot = totals(); status = Status.PAID;
+    }
+    public void discardDraft() {
+        if (status != Status.DRAFT || !batches.isEmpty()) throw OrderFailure.conflict("ONLY_DRAFT_CAN_BE_DISCARDED");
+        status = Status.CANCELLED; holdsTable = false;
+    }
+    private Item requireItem(UUID id) {
+        var item = items.get(id);
+        if (item == null) throw new OrderFailure(404, "RESOURCE_NOT_FOUND");
+        return item;
+    }
+    private void requireFinancialEdit() {
+        if (status != Status.DRAFT && status != Status.PENDING) throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED");
+    }
+}

@@ -5,6 +5,8 @@ import com.bf.inventory.repository.InventoryRepository;
 import com.bf.inventory.security.InventoryIdentity;
 import com.bf.inventory.production.ProductionService;
 import com.bf.inventory.production.ProductionModels;
+import com.bf.inventory.stocktake.StocktakeModels;
+import com.bf.inventory.stocktake.StocktakeService;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.math.BigDecimal;
@@ -77,6 +79,209 @@ class InventoryPostgresTest {
     }
     BigDecimal balance(Ingredient i){return tx.execute(s->{new InventoryRepository(jdbc).scope(owner);return jdbc.queryForObject("select coalesce((select quantity from stock_balances where tenant_id=? and branch_id=? and ingredient_id=?),0)",BigDecimal.class,owner.tenantId(),owner.branchId(),i.ingredientId());});}
     void opening(Ingredient raw){tx.execute(s->service.opening(owner,raw.ingredientId(),new Opening(UUID.randomUUID(),new BigDecimal("1000"),new BigDecimal("2"))));}
+
+    StocktakeService stocktakes(){return new StocktakeService(new InventoryRepository(jdbc),owner.tenantId()+"/"+owner.branchId(),"test-cutover-reviewed");}
+    StocktakeModels.Stocktake stocktake(){return tx.execute(s->stocktakes().create(owner,UUID.randomUUID(),new StocktakeModels.Create(StocktakeModels.Scope.ALL,null)));}
+
+    @Test void legacyStocktakeRetryRestoresScopeWithoutReloadingHistoricalResult(){
+        create();UUID key=UUID.randomUUID(),legacyKey=UUID.randomUUID();var input=new StocktakeModels.Create(StocktakeModels.Scope.ALL,null);
+        var first=tx.execute(s->stocktakes().create(owner,key,input));
+        count(first,first.details().getFirst().ingredientId(),"0");
+        tx.execute(s->{
+            new InventoryRepository(jdbc).scope(owner);
+            // Seed the shape written before this change without modifying immutable history.
+            jdbc.update("insert into inventory_stocktake_operations(tenant_id,branch_id,operation_key,action,fingerprint,response) select tenant_id,branch_id,?,action,fingerprint,(response::jsonb-'tenantId')::text from inventory_stocktake_operations where tenant_id=? and branch_id=? and operation_key=?",legacyKey,owner.tenantId(),owner.branchId(),key);
+            return null;
+        });
+        var replay=tx.execute(s->stocktakes().create(owner,legacyKey,input));
+        assertThat(replay).isEqualTo(first);
+        assertThat(replay.tenantId()).isEqualTo(owner.tenantId());
+        assertThat(replay.branchId()).isEqualTo(owner.branchId());
+        assertThat(replay.details().getFirst().countedQty()).isNull();
+    }
+
+    @Test void purchaseAndProductionResponsesRetainTheirDatabaseScope(){
+        var raw=create();var out=semi();opening(raw);
+        var p=purchases();var draft=tx.execute(s->p.create(owner,UUID.randomUUID(),input(raw.ingredientId(),"1","2","PAID",null)));
+        var detail=tx.execute(s->p.get(owner,draft.receiptId()));
+        var summary=tx.execute(s->p.list(owner,null,0,20)).content().getFirst();
+        assertThat(detail.tenantId()).isEqualTo(owner.tenantId());assertThat(detail.branchId()).isEqualTo(owner.branchId());
+        assertThat(summary.tenantId()).isEqualTo(owner.tenantId());assertThat(summary.branchId()).isEqualTo(owner.branchId());
+        var batch=draft(raw,out);var document=post(batch,productionInput(raw,"1000",java.time.Instant.now().minusSeconds(1),60,"0"));
+        var lot=tx.execute(s->production().lots(owner,out.ingredientId())).getFirst();
+        assertThat(batch.tenantId()).isEqualTo(owner.tenantId());assertThat(batch.branchId()).isEqualTo(owner.branchId());
+        assertThat(document.tenantId()).isEqualTo(owner.tenantId());assertThat(document.branchId()).isEqualTo(owner.branchId());
+        assertThat(lot.tenantId()).isEqualTo(owner.tenantId());assertThat(lot.branchId()).isEqualTo(owner.branchId());
+    }
+    StocktakeModels.Stocktake count(StocktakeModels.Stocktake st,UUID ingredient,String amount){
+        var d=st.details().stream().filter(x->x.ingredientId().equals(ingredient)).findFirst().orElseThrow();
+        var part=new StocktakeModels.CountPart("shelf",new BigDecimal(amount),d.baseUnit(),java.time.Instant.now(),BigDecimal.ZERO,"physical-count-reviewed");
+        return tx.execute(s->stocktakes().count(owner,st.stocktakeId(),d.detailId(),StocktakeService.etag(st),new StocktakeModels.Count(List.of(part),StocktakeModels.Reason.COUNT_ERROR)));
+    }
+    StocktakeModels.Stocktake submit(StocktakeModels.Stocktake st){return tx.execute(s->stocktakes().transition(owner,st.stocktakeId(),StocktakeService.etag(st),UUID.randomUUID(),"SUBMIT",new StocktakeModels.Action("Count complete")));}
+    StocktakeModels.Review review(StocktakeModels.Stocktake st){return tx.execute(s->stocktakes().review(owner,st.stocktakeId(),StocktakeModels.ReviewInput.defaults()));}
+
+    @Test void rawStocktakePreservesPostSnapshotActivityAndApproveRetryIsExactlyOnce(){
+        var raw=create();opening(raw);var initial=stocktake();var counted=count(initial,raw.ingredientId(),"995");
+        // A local stock writer after S must survive the count adjustment.
+        var output=semi();var b=draft(raw,output);post(b,productionInput(raw,"1000",java.time.Instant.now(),60,"0"));
+        var submitted=submit(counted);var quote=review(submitted);UUID key=UUID.randomUUID();
+        var input=new StocktakeModels.Approve(quote.fingerprint(),"No unresolved physical changes",StocktakeModels.ReviewInput.defaults());
+        var done=tx.execute(s->stocktakes().approve(owner,submitted.stocktakeId(),StocktakeService.etag(submitted),key,input));
+        assertThat(done.status()).isEqualTo("APPROVED");assertThat(balance(raw)).isEqualByComparingTo("895");
+        assertThat(tx.<StocktakeModels.Stocktake>execute(s->stocktakes().approve(owner,submitted.stocktakeId(),"stale",key,input))).isEqualTo(done);
+        tx.execute(s->{new InventoryRepository(jdbc).scope(owner);assertThat(jdbc.queryForObject("select count(*) from stock_movements where reason='STOCKTAKE_ADJUST'",Long.class)).isEqualTo(1);return null;});
+    }
+    @Test void stocktakeMissingCountDiffersFromZeroAndOverlapsAreRejected(){
+        var raw=create();var st=stocktake();
+        assertThat(st.details().getFirst().countedQty()).isNull();
+        assertThatThrownBy(()->submit(st)).hasMessageContaining("All details");
+        assertThatThrownBy(this::stocktake).hasMessageContaining("active stocktake");
+        var counted=count(st,raw.ingredientId(),"0");var submitted=submit(counted);var quote=review(submitted);
+        var done=tx.execute(s->stocktakes().approve(owner,submitted.stocktakeId(),StocktakeService.etag(submitted),UUID.randomUUID(),new StocktakeModels.Approve(quote.fingerprint(),"Zero physically confirmed",StocktakeModels.ReviewInput.defaults())));
+        assertThat(done.status()).isEqualTo("APPROVED");
+        tx.execute(s->{new InventoryRepository(jdbc).scope(owner);assertThat(jdbc.queryForObject("select count(*) from stock_movements",Long.class)).isZero();return null;});
+    }
+    @Test void recountKeepsPriorSnapshotAndClearsCounts(){
+        var raw=create();opening(raw);var first=count(stocktake(),raw.ingredientId(),"990");
+        var next=tx.execute(s->stocktakes().transition(owner,first.stocktakeId(),StocktakeService.etag(first),UUID.randomUUID(),"RECOUNT",new StocktakeModels.Action("Recount shelf")));
+        assertThat(next.roundId()).isNotEqualTo(first.roundId());assertThat(next.details().getFirst().countedQty()).isNull();
+        tx.execute(s->{new InventoryRepository(jdbc).scope(owner);assertThat(jdbc.queryForObject("select counted_qty from inventory_stocktake_details where round_id=?",BigDecimal.class,first.roundId())).isEqualByComparingTo("990");
+            assertThatThrownBy(()->jdbc.update("update inventory_stocktake_details set counted_qty=1 where round_id=?",first.roundId())).isInstanceOf(org.springframework.dao.DataAccessException.class);s.setRollbackOnly();return null;});
+    }
+    @Test void stocktakeBlocksUnknownValuationAndRollsBackAllLines(){
+        // Force the valued line to post first so the failure proves rollback
+        // of already-written stock, revision and history, not just preflight.
+        var pair=java.util.stream.Stream.of(create(),create()).sorted(java.util.Comparator.comparing(i->i.ingredientId().toString())).toList();
+        var raw=pair.getFirst();var unknown=pair.getLast();opening(raw);
+        var st=count(stocktake(),raw.ingredientId(),"995");st=count(st,unknown.ingredientId(),"1");
+        var submitted=submit(st);var quote=review(submitted);
+        assertThatThrownBy(()->tx.execute(s->stocktakes().approve(owner,submitted.stocktakeId(),StocktakeService.etag(submitted),UUID.randomUUID(),new StocktakeModels.Approve(quote.fingerprint(),"Confirmed",StocktakeModels.ReviewInput.defaults())))).hasMessageContaining("known posting cost");
+        assertThat(balance(raw)).isEqualByComparingTo("1000");assertThat(balance(unknown)).isEqualByComparingTo("0");
+        assertThat(tx.execute(s->stocktakes().get(owner,submitted.stocktakeId())).status()).isEqualTo("SUBMITTED");
+        tx.execute(s->{var r=new InventoryRepository(jdbc);r.scope(owner);
+            assertThat(r.localRevision(owner)).isEqualTo(quote.currentRevision());
+            assertThat(jdbc.queryForObject("select count(*) from inventory_stocktake_adjustments",Long.class)).isZero();
+            assertThat(jdbc.queryForObject("select count(*) from stock_movements where reason='STOCKTAKE_ADJUST'",Long.class)).isZero();
+            assertThat(jdbc.queryForObject("select count(*) from inventory_stocktake_audit where action='APPROVE'",Long.class)).isZero();
+            assertThat(jdbc.queryForObject("select count(*) from inventory_stocktake_operations where action='APPROVE'",Long.class)).isZero();return null;});
+    }
+    @Test void participatingManagerCannotSelfApproveButOwnerCan(){
+        var raw=create();opening(raw);var st=stocktake();var manager=new InventoryIdentity(owner.tenantId(),owner.branchId(),UUID.randomUUID(),"MANAGER");
+        var d=st.details().getFirst();var p=new StocktakeModels.CountPart("shelf",new BigDecimal("990"),"g",java.time.Instant.now(),BigDecimal.ZERO,"Confirmed");
+        var counted=tx.execute(s->stocktakes().count(manager,st.stocktakeId(),d.detailId(),StocktakeService.etag(st),new StocktakeModels.Count(List.of(p),StocktakeModels.Reason.COUNT_ERROR)));
+        var submitted=submit(counted);var quote=tx.execute(s->stocktakes().review(manager,submitted.stocktakeId(),StocktakeModels.ReviewInput.defaults()));
+        var input=new StocktakeModels.Approve(quote.fingerprint(),"Confirmed",StocktakeModels.ReviewInput.defaults());
+        assertThatThrownBy(()->tx.execute(s->stocktakes().approve(manager,submitted.stocktakeId(),StocktakeService.etag(submitted),UUID.randomUUID(),input))).hasMessageContaining("participating manager");
+        assertThat(tx.execute(s->stocktakes().approve(owner,submitted.stocktakeId(),StocktakeService.etag(submitted),UUID.randomUUID(),input)).status()).isEqualTo("APPROVED");
+    }
+    @Test void certificationBlocksLegacyConsumptionButNotCommittedRetries(){
+        var raw=create();opening(raw);
+        var order=new InventoryIdentity(owner.tenantId(),owner.branchId(),owner.userId(),"ORDER");
+        var request=new ProductionModels.Consumption(UUID.randomUUID(),UUID.randomUUID(),BigDecimal.ONE,java.time.Instant.now(),List.of(),ProductionModels.Trigger.DONE);
+        var snapshot=new ProductionModels.ConsumptionSnapshot("{\"recipeSnapshot\":true}",List.of(new ProductionModels.Component(raw.ingredientId(),BigDecimal.ONE,raw.baseUnit())));
+        var before=tx.execute(s->production().consume(order,request,snapshot));stocktake();
+        var retry=tx.execute(s->production().consume(order,request,snapshot));
+        assertThat(retry).isEqualTo(before);
+        assertThat(tx.<ProductionModels.Document>execute(s->production().priorConsumption(order,request))).isEqualTo(before);
+        assertThatThrownBy(()->sale(raw,"1",java.time.Instant.now())).hasMessageContaining("Legacy consumption");
+        assertThat(balance(raw)).isEqualByComparingTo("999");
+        tx.execute(s->{new InventoryRepository(jdbc).scope(owner);assertThat(jdbc.queryForObject("select count(*) from inventory_processing_documents where operation='SALE'",Long.class)).isEqualTo(1);return null;});
+    }
+    @Test void stocktakeTenantBranchAndCertificateFailClosed(){
+        var raw=create();var st=stocktake();
+        var other=new InventoryIdentity(owner.tenantId(),UUID.randomUUID(),owner.userId(),"OWNER");
+        assertThatThrownBy(()->tx.execute(s->stocktakes().get(other,st.stocktakeId()))).hasMessageContaining("not found");
+        var stranger=new InventoryIdentity(UUID.randomUUID(),owner.branchId(),owner.userId(),"OWNER");
+        assertThatThrownBy(()->tx.execute(s->stocktakes().get(stranger,st.stocktakeId()))).hasMessageContaining("not found");
+        assertThatThrownBy(()->tx.execute(s->new StocktakeService(new InventoryRepository(jdbc),"","").create(owner,UUID.randomUUID(),new StocktakeModels.Create(StocktakeModels.Scope.ALL,null)))).hasMessageContaining("not been certified");
+        assertThat(balance(raw)).isEqualByComparingTo("0");
+    }
+    @Test void approvalRejectsStaleReviewAfterLocalStockWriter(){
+        var raw=create();opening(raw);var st=submit(count(stocktake(),raw.ingredientId(),"999"));var quote=review(st);
+        var out=semi();var b=draft(raw,out);post(b,productionInput(raw,"1000",java.time.Instant.now(),60,"0"));
+        assertThatThrownBy(()->tx.execute(s->stocktakes().approve(owner,st.stocktakeId(),StocktakeService.etag(st),UUID.randomUUID(),new StocktakeModels.Approve(quote.fingerprint(),"Confirmed",StocktakeModels.ReviewInput.defaults())))).hasMessageContaining("Review changed");
+        assertThat(balance(raw)).isEqualByComparingTo("900");
+    }
+    @Test void branchRevisionRollsBackWithMovementAndDoesNotLeakAcrossScopes(){
+        var raw=create();opening(raw);long initial=tx.execute(s->{var r=new InventoryRepository(jdbc);r.scope(owner);return r.localRevision(owner);});
+        assertThat(initial).isEqualTo(1);
+        tx.execute(s->{service.opening(new InventoryIdentity(owner.tenantId(),UUID.randomUUID(),owner.userId(),"OWNER"),raw.ingredientId(),new Opening(UUID.randomUUID(),BigDecimal.ONE,BigDecimal.ONE));s.setRollbackOnly();return null;});
+        assertThat(tx.<Long>execute(s->{var r=new InventoryRepository(jdbc);r.scope(owner);return r.localRevision(owner);})).isEqualTo(initial);
+        var other=new InventoryIdentity(owner.tenantId(),UUID.randomUUID(),owner.userId(),"OWNER");
+        assertThat(tx.<Long>execute(s->{var r=new InventoryRepository(jdbc);r.scope(other);return r.localRevision(other);})).isZero();
+    }
+    @Test void concurrentStocktakeApprovalHasOneEffectAndOriginalResponse()throws Exception{
+        var raw=create();opening(raw);var submitted=submit(count(stocktake(),raw.ingredientId(),"999"));var quote=review(submitted);
+        UUID key=UUID.randomUUID();var input=new StocktakeModels.Approve(quote.fingerprint(),"Confirmed",StocktakeModels.ReviewInput.defaults());
+        var pool=Executors.newFixedThreadPool(2);
+        try{
+            Callable<StocktakeModels.Stocktake> action=()->tx.execute(s->stocktakes().approve(owner,submitted.stocktakeId(),StocktakeService.etag(submitted),key,input));
+            var futures=pool.invokeAll(List.of(action,action));assertThat(futures.get(0).get()).isEqualTo(futures.get(1).get());
+            assertThat(balance(raw)).isEqualByComparingTo("999");
+        }finally{pool.shutdownNow();}
+    }
+    @Test void excessCountWithExplicitKnownZeroCostCreatesAcquisitionAndReferencesDetail(){
+        var raw=create();var submitted=submit(count(stocktake(),raw.ingredientId(),"5"));
+        var valuation=new StocktakeModels.ReviewInput(java.util.Map.of(submitted.details().getFirst().detailId(),BigDecimal.ZERO),"Confirmed donated goods valuation");
+        var quote=tx.execute(s->stocktakes().review(owner,submitted.stocktakeId(),valuation));
+        var done=tx.execute(s->stocktakes().approve(owner,submitted.stocktakeId(),StocktakeService.etag(submitted),UUID.randomUUID(),new StocktakeModels.Approve(quote.fingerprint(),"Confirmed",valuation)));
+        assertThat(done.status()).isEqualTo("APPROVED");assertThat(balance(raw)).isEqualByComparingTo("5");
+        tx.execute(s->{new InventoryRepository(jdbc).scope(owner);
+            assertThat(jdbc.queryForObject("select cost_quantity from ingredients where ingredient_id=?",BigDecimal.class,raw.ingredientId())).isEqualByComparingTo("5");
+            assertThat(jdbc.queryForObject("select ref_id from stock_movements where ingredient_id=?",UUID.class,raw.ingredientId())).isEqualTo(done.details().getFirst().detailId());return null;});
+    }
+    @Test void finalizedStocktakeAndOldRoundCannotBeMutated(){
+        var raw=create();opening(raw);var submitted=submit(count(stocktake(),raw.ingredientId(),"1000"));var quote=review(submitted);
+        var done=tx.execute(s->stocktakes().approve(owner,submitted.stocktakeId(),StocktakeService.etag(submitted),UUID.randomUUID(),new StocktakeModels.Approve(quote.fingerprint(),"Confirmed",StocktakeModels.ReviewInput.defaults())));
+        assertThatThrownBy(()->tx.execute(s->{new InventoryRepository(jdbc).scope(owner);jdbc.update("update inventory_stocktakes set status='OPEN' where stocktake_id=?",done.stocktakeId());return null;})).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThatThrownBy(()->tx.execute(s->{new InventoryRepository(jdbc).scope(owner);jdbc.update("update inventory_stocktake_details set counted_qty=1 where round_id=?",done.roundId());return null;})).isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+    @Test void historicalProductionCannotCrossActiveStocktakeCut(){
+        var raw=create();opening(raw);var output=semi();var b=draft(raw,output);var historical=java.time.Instant.now().minusSeconds(1);stocktake();
+        assertThatThrownBy(()->post(b,productionInput(raw,"1000",historical,60,"0"))).hasMessageContaining("crosses a stocktake cut");
+        assertThat(balance(raw)).isEqualByComparingTo("1000");assertThat(balance(output)).isEqualByComparingTo("0");
+    }
+    @Test void receiptAndProductionDuringCountNormalizePhysical102ToSnapshot95(){
+        var raw=create();tx.execute(s->service.opening(owner,raw.ingredientId(),new Opening(UUID.randomUUID(),new BigDecimal("100"),new BigDecimal("2"))));
+        var st=stocktake();var p=purchases();
+        confirm(p,tx.execute(s->p.create(owner,UUID.randomUUID(),input(raw.ingredientId(),"10","2","PAID",null))),false);
+        var output=semi();var batch=draft(raw,output);var at=java.time.Instant.now();
+        var actual=new ProductionModels.ConfirmInput(UUID.randomUUID(),new BigDecimal("100"),at,at.plusSeconds(3600),
+            List.of(new ProductionModels.ActualInput(raw.ingredientId(),new BigDecimal("3"),raw.baseUnit())),BigDecimal.ZERO,"Actual production after stocktake snapshot");
+        post(batch,actual);assertThat(balance(raw)).isEqualByComparingTo("107");
+        var d=st.details().getFirst();var part=new StocktakeModels.CountPart("shelf",new BigDecimal("102"),"g",java.time.Instant.now(),new BigDecimal("7"),"Receipt +10 and production -3 physically reconciled");
+        var counted=tx.execute(s->stocktakes().count(owner,st.stocktakeId(),d.detailId(),StocktakeService.etag(st),new StocktakeModels.Count(List.of(part),StocktakeModels.Reason.COUNT_ERROR)));
+        assertThat(counted.details().getFirst().countedQty()).isEqualByComparingTo("95");
+        var submitted=submit(counted);var quote=review(submitted);
+        assertThat(quote.lines().getFirst().projectedQty()).isEqualByComparingTo("102");
+        tx.execute(s->stocktakes().approve(owner,submitted.stocktakeId(),StocktakeService.etag(submitted),UUID.randomUUID(),
+            new StocktakeModels.Approve(quote.fingerprint(),"No unresolved physical movements",StocktakeModels.ReviewInput.defaults())));
+        assertThat(balance(raw)).isEqualByComparingTo("102");
+    }
+    @Test void countUsesSnapshottedConversionAndRejectsStaleEtag(){
+        var raw=create();opening(raw);var st=stocktake();var d=st.details().getFirst();
+        tx.execute(s->{new InventoryRepository(jdbc).scope(owner);jdbc.update("update ingredient_units set factor_to_base=2000 where tenant_id=? and ingredient_id=? and unit_name='kg'",owner.tenantId(),raw.ingredientId());return null;});
+        var part=new StocktakeModels.CountPart("shelf",BigDecimal.ONE,"kg",java.time.Instant.now(),BigDecimal.ZERO,"Physical conversion confirmed against snapshot");
+        var input=new StocktakeModels.Count(List.of(part),null);
+        var counted=tx.execute(s->stocktakes().count(owner,st.stocktakeId(),d.detailId(),StocktakeService.etag(st),input));
+        assertThat(counted.details().getFirst().countedQty()).isEqualByComparingTo("1000");
+        assertThat(counted.details().getFirst().snapshotUnits().get("kg")).isEqualByComparingTo("1000");
+        assertThatThrownBy(()->tx.execute(s->stocktakes().count(owner,st.stocktakeId(),d.detailId(),StocktakeService.etag(st),input)))
+            .isInstanceOfSatisfying(com.bf.inventory.api.InventoryException.class,e->assertThat(e.status()).isEqualTo(412));
+        assertThat(tx.execute(s->stocktakes().get(owner,st.stocktakeId())).version()).isEqualTo(counted.version());
+    }
+    @Test void rawStocktakeTablesEnforceNativeSqlTenantAndBranchRls(){
+        var raw=create();opening(raw);var submitted=submit(count(stocktake(),raw.ingredientId(),"999"));var quote=review(submitted);
+        tx.execute(s->stocktakes().approve(owner,submitted.stocktakeId(),StocktakeService.etag(submitted),UUID.randomUUID(),new StocktakeModels.Approve(quote.fingerprint(),"Confirmed",StocktakeModels.ReviewInput.defaults())));
+        var tables=List.of("inventory_only_certifications","inventory_stocktakes","inventory_stocktake_rounds","inventory_stocktake_details","inventory_stocktake_claims","inventory_stocktake_audit","inventory_stocktake_operations","inventory_stocktake_adjustments","inventory_branch_revisions","inventory_local_changes");
+        tx.execute(s->{new InventoryRepository(jdbc).scope(owner);for(String table:tables)assertThat(jdbc.queryForObject("select count(*) from "+table,Long.class)).as(table).isPositive();return null;});
+        for(var other:List.of(new InventoryIdentity(owner.tenantId(),UUID.randomUUID(),owner.userId(),"OWNER"),new InventoryIdentity(UUID.randomUUID(),owner.branchId(),owner.userId(),"OWNER"))){
+            tx.execute(s->{new InventoryRepository(jdbc).scope(other);for(String table:tables)assertThat(jdbc.queryForObject("select count(*) from "+table,Long.class)).as(table).isZero();return null;});
+        }
+        assertThatThrownBy(()->tx.execute(s->{new InventoryRepository(jdbc).scope(owner);
+            jdbc.update("insert into inventory_only_certifications(tenant_id,branch_id,reference,certified_by) values (?,?,?,?)",UUID.randomUUID(),owner.branchId(),"forged",owner.userId());return null;})).isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
 
     @Test void productionThenSaleConsumesSemiFinishedOnlyAndPreservesCostAndSnapshot(){
         var raw=create();var out=semi();opening(raw);var batch=draft(raw,out);
@@ -240,11 +445,20 @@ class InventoryPostgresTest {
     @Test void stockQueriesAreBranchScopedAndDoNotCreateBalanceRows() {
         var i=create();var query=new StockQueryService(new InventoryRepository(jdbc),new com.bf.inventory.repository.StockQueryRepository(jdbc),10000);
         var empty=tx.execute(s->query.balance(owner,i.ingredientId()));
+        assertThat(empty.tenantId()).isEqualTo(owner.tenantId());assertThat(empty.branchId()).isEqualTo(owner.branchId());
         assertThat(empty.quantity()).isEqualByComparingTo("0");
         tx.execute(s->{new InventoryRepository(jdbc).scope(owner);assertThat(jdbc.queryForObject("select count(*) from stock_balances where ingredient_id=?",Long.class,i.ingredientId())).isZero();return null;});
         var receipt=tx.execute(s->service.opening(owner,i.ingredientId(),new Opening(UUID.randomUUID(),new BigDecimal("3"),new BigDecimal("12.50"))));
+        assertThat(receipt.tenantId()).isEqualTo(owner.tenantId());assertThat(receipt.branchId()).isEqualTo(owner.branchId());
+        var retry=tx.execute(s->service.opening(owner,i.ingredientId(),new Opening(receipt.confirmKey(),new BigDecimal("3"),new BigDecimal("12.50"))));
+        assertThat(retry.receiptId()).isEqualTo(receipt.receiptId());
+        assertThat(retry.tenantId()).isEqualTo(receipt.tenantId());assertThat(retry.branchId()).isEqualTo(receipt.branchId());
+        assertThat(retry.quantity()).isEqualByComparingTo(receipt.quantity());assertThat(retry.unitCost()).isEqualByComparingTo(receipt.unitCost());
         var balance=tx.execute(s->query.balance(owner,i.ingredientId()));assertThat(balance.quantity()).isEqualByComparingTo("3");assertThat(balance.stockValue()).isEqualByComparingTo("38");
         var card=tx.execute(s->query.movements(owner,i.ingredientId(),"RECEIPT",null,null,0,20));
+        assertThat(card.content().getFirst().tenantId()).isEqualTo(owner.tenantId());assertThat(card.content().getFirst().branchId()).isEqualTo(owner.branchId());
+        var listed=tx.execute(s->query.balances(owner,"",null,null,0,20)).content().getFirst();
+        assertThat(listed.tenantId()).isEqualTo(owner.tenantId());assertThat(listed.branchId()).isEqualTo(owner.branchId());
         assertThat(card.totalElements()).isEqualTo(1);assertThat(card.content().getFirst().refId()).isEqualTo(receipt.receiptId());assertThat(card.content().getFirst().balanceAfter()).isEqualByComparingTo("3");
         var otherBranch=new InventoryIdentity(owner.tenantId(),UUID.randomUUID(),owner.userId(),"OWNER");
         assertThat(tx.execute(s->query.balance(otherBranch,i.ingredientId())).quantity()).isEqualByComparingTo("0");

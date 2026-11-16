@@ -40,7 +40,7 @@ public class PurchaseService {
         scope(who);if(page<0||size<1||size>100||status!=null&&!Set.of("DRAFT","CONFIRMED").contains(status))throw new InventoryException(400,"Invalid filter or pagination");
         String filter=" where tenant_id=? and branch_id=? and (cast(? as text) is null or status=?)";
         long count=purchases.jdbc().queryForObject("select count(*) from purchase_receipts"+filter,Long.class,who.tenantId(),who.branchId(),status,status);
-        var rows=purchases.jdbc().query("select r.*,case when exists(select 1 from receipt_adjustments a where a.tenant_id=r.tenant_id and a.original_receipt_id=r.receipt_id) then 'ADJUSTED' when r.status='DRAFT' then 'NONE' when r.total_amount=0 then 'NOT_REQUIRED' when r.payment_mode='DEBT' then 'DEBT_RECORDED' else coalesce((select o.status from inventory_receipt_outbox o where o.tenant_id=r.tenant_id and o.receipt_id=r.receipt_id),'PENDING') end as financial_status from purchase_receipts r"+filter+" order by created_at desc,receipt_id desc limit ? offset ?",(r,n)->new ReceiptSummary(r.getObject("receipt_id",UUID.class),r.getObject("branch_id",UUID.class),r.getObject("supplier_id",UUID.class),"MANUAL",r.getString("status"),r.getString("payment_mode"),r.getBigDecimal("total_amount"),r.getLong("version"),r.getTimestamp("created_at").toInstant(),r.getString("financial_status")),who.tenantId(),who.branchId(),status,status,size,(long)page*size);
+        var rows=purchases.jdbc().query("select r.*,case when exists(select 1 from receipt_adjustments a where a.tenant_id=r.tenant_id and a.original_receipt_id=r.receipt_id) then 'ADJUSTED' when r.status='DRAFT' then 'NONE' when r.total_amount=0 then 'NOT_REQUIRED' when r.payment_mode='DEBT' then 'DEBT_RECORDED' else coalesce((select o.status from inventory_receipt_outbox o where o.tenant_id=r.tenant_id and o.receipt_id=r.receipt_id),'PENDING') end as financial_status from purchase_receipts r"+filter+" order by created_at desc,receipt_id desc limit ? offset ?",(r,n)->new ReceiptSummary(r.getObject("receipt_id",UUID.class),r.getObject("tenant_id",UUID.class),r.getObject("branch_id",UUID.class),r.getObject("supplier_id",UUID.class),"MANUAL",r.getString("status"),r.getString("payment_mode"),r.getBigDecimal("total_amount"),r.getLong("version"),r.getTimestamp("created_at").toInstant(),r.getString("financial_status")),who.tenantId(),who.branchId(),status,status,size,(long)page*size);
         return new Page<>(rows,page,size,count,(count+size-1)/size);
     }
     public Supplier supplier(InventoryIdentity who,SupplierInput input) {
@@ -114,7 +114,7 @@ public class PurchaseService {
     private List<Resolved> resolve(InventoryIdentity who,Receipt receipt,boolean locks) {
         if(receipt.lines().isEmpty())throw new InventoryException(400,"At least one line required to confirm");
         var ingredients=new TreeMap<UUID,com.bf.inventory.api.InventoryModels.Ingredient>();
-        receipt.lines().stream().map(Line::ingredientId).distinct().sorted().forEach(id->ingredients.put(id,inventory.get(who.tenantId(),id,locks)));
+        receipt.lines().stream().map(Line::ingredientId).distinct().sorted(Comparator.comparing(UUID::toString)).forEach(id->ingredients.put(id,inventory.get(who.tenantId(),id,locks)));
         var result=new ArrayList<Resolved>();
         for(var l:receipt.lines()) {
             var ingredient=ingredients.get(l.ingredientId());if(!ingredient.isActive())throw new InventoryException(409,"Inactive ingredient cannot be received");
@@ -150,7 +150,7 @@ public class PurchaseService {
         return confirm(who,id,expected,request,preparedFingerprint,approved,approved?java.time.Instant.MAX:null);
     }
     public Receipt confirm(InventoryIdentity who,UUID id,String expected,Confirm request,String preparedFingerprint,boolean approved,java.time.Instant approvalExpiresAt) {
-        scope(who);var receipt=purchases.get(who.tenantId(),who.branchId(),id,true);
+        scope(who);inventory.lockBranch(who);var receipt=purchases.get(who.tenantId(),who.branchId(),id,true);
         if(receipt.status().equals("CONFIRMED")) {
             if(!request.confirmKey().equals(receipt.confirmKey()))throw new InventoryException(409,"Receipt already confirmed with another key");
             return receipt;

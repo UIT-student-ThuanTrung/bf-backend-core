@@ -1,0 +1,101 @@
+package com.bf.order.integration;
+
+import com.bf.order.api.OrderApi.ItemInput;
+import com.bf.order.domain.*;
+import com.bf.order.security.OrderDownstreamHeaders;
+import java.net.URI;
+import java.net.http.*;
+import java.time.Duration;
+import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.stereotype.Component;
+import tools.jackson.databind.json.JsonMapper;
+
+/** Disabled until each owner accepts the integration contract; no fallback values or ACKs. */
+@Component
+public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
+    private final Environment environment;
+    private final OrderDownstreamHeaders headers;
+    private final JsonMapper json;
+    private final HttpClient client;
+    public OrderHttpDependencies(Environment environment, OrderDownstreamHeaders headers, JsonMapper json,
+                                 @Value("${order.dependencies.timeout-ms:3000}") int timeoutMs) {
+        this.environment = environment; this.headers = headers; this.json = json;
+        if (timeoutMs < 1 || timeoutMs > 30000) throw new IllegalArgumentException("Invalid dependency timeout");
+        client = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(timeoutMs))
+                .followRedirects(HttpClient.Redirect.NEVER).build();
+    }
+    @Override public Order.OpenShift verifyShift(UUID id) {
+        return call("cashflow", "verify-shift", Map.of("shiftId", id), Order.OpenShift.class);
+    }
+    @Override public TakeawayPolicy takeawayPolicy() {
+        var policy = call("branch", "takeaway-policy", Map.of(), TakeawayPolicy.class);
+        var scope = com.bf.order.context.OrderScopeContext.require();
+        policy.requireScope(scope.tenantId(), scope.branchId(), java.time.Instant.now());
+        return policy;
+    }
+    @Override public void verifyTable(UUID id) {
+        var table = call("table", "verify-table", Map.of("tableId", id), TableAuthority.class);
+        var scope = com.bf.order.context.OrderScopeContext.require();
+        if (!id.equals(table.tableId()) || !scope.tenantId().equals(table.tenantId())
+                || !scope.branchId().equals(table.branchId()) || !table.active())
+            throw new OrderFailure(404, "RESOURCE_NOT_FOUND");
+        if (!"AVAILABLE".equals(table.status())) throw OrderFailure.conflict("TABLE_NOT_AVAILABLE");
+    }
+    public record TableAuthority(UUID tableId, UUID tenantId, UUID branchId, boolean active, String status) {}
+    @Override public Order.Quote quote(ItemInput input) {
+        var quote = call("catalog", "sales-quote", input, Order.Quote.class);
+        if (!input.variantId().equals(quote.variantId()) || input.optionItemIds().size() != quote.options().size()
+                || !new HashSet<>(input.optionItemIds()).equals(quote.options().stream().map(Order.Option::optionItemId)
+                    .collect(java.util.stream.Collectors.toSet())))
+            throw new OrderFailure(503, "INVALID_CATALOG_QUOTE");
+        return quote;
+    }
+    @Override public RecipeReferenceSet references(Order.Item item) {
+        var refs = call("recipe", "reference-set", Map.of("variantId", item.quote().variantId(),
+                "optionItemIds", item.quote().options().stream().map(Order.Option::optionItemId).toList()), RecipeReferenceSet.class);
+        refs.requireVariant(item.quote().variantId()); return refs;
+    }
+    public record DurableAck(UUID eventId, boolean durable) {}
+    @Override public void deliver(String target, String storedPayload) {
+        var payload = json.readTree(storedPayload);
+        UUID eventId = UUID.fromString(payload.path("eventId").asText());
+        String action = "KITCHEN".equals(target) && "TAKEAWAY".equals(payload.path("orderType").asText())
+                ? "receive-takeaway" : "receive";
+        var ack = call(target.toLowerCase(Locale.ROOT), action, payload, DurableAck.class);
+        if (!ack.durable() || !eventId.equals(ack.eventId())) throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
+    }
+    private <T> T call(String owner, String action, Object body, Class<T> type) {
+        String prefix = "order.dependencies." + owner;
+        String endpoint = environment.getProperty(prefix + "." + action + "-url", "");
+        String secret = environment.getProperty(prefix + ".secret", "");
+        if (endpoint.isBlank() || secret.isBlank()) throw new OrderFailure(503, "DEPENDENCY_NOT_CONFIGURED");
+        URI uri;
+        try {
+            uri = URI.create(endpoint);
+            if ((!"https".equals(uri.getScheme()) && !"http".equals(uri.getScheme())) || uri.getHost() == null
+                    || uri.getUserInfo() != null || uri.getFragment() != null) throw new IllegalArgumentException();
+        } catch (IllegalArgumentException ex) { throw new OrderFailure(503, "DEPENDENCY_CONFIGURATION_INVALID"); }
+        var request = HttpRequest.newBuilder(uri).timeout(Duration.ofMillis(environment.getProperty(
+                "order.dependencies.timeout-ms", Integer.class, 3000))).header("Content-Type", "application/json");
+        try { headers.forTarget(secret).forEach((name, values) -> values.forEach(value -> request.header(name, value))); }
+        catch (IllegalArgumentException ex) { throw new OrderFailure(503, "DEPENDENCY_CONFIGURATION_INVALID"); }
+        try {
+            var response = client.send(request.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() < 200 || response.statusCode() >= 300)
+                throw new OrderFailure(503, "DEPENDENCY_REJECTED_REQUEST");
+            var envelope = json.readTree(response.body());
+            if (!envelope.path("success").asBoolean() || envelope.path("data").isMissingNode() || envelope.path("data").isNull())
+                throw new OrderFailure(503, "DEPENDENCY_INVALID_RESPONSE");
+            return json.treeToValue(envelope.path("data"), type);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt(); throw new OrderFailure(503, "DEPENDENCY_INTERRUPTED");
+        } catch (java.io.IOException | tools.jackson.core.JacksonException ex) {
+            throw new OrderFailure(503, "DEPENDENCY_UNAVAILABLE");
+        }
+    }
+    @jakarta.annotation.PreDestroy
+    @Override public void close() { client.close(); }
+}

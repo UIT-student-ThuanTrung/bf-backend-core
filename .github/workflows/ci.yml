@@ -80,7 +80,7 @@ jobs:
           echo "Detected changes: $CHANGES"
 
           # Danh sách các module và service đang hoạt động (có mã nguồn và kiểm thử)
-          ACTIVE_SERVICES='["common-library","api-gateway","auth-service","catalog-service","recipe-service"]'
+          ACTIVE_SERVICES='["common-library","api-gateway","auth-service","catalog-service","recipe-service","order-service"]'
 
           # Nếu có thay đổi ở root (build config, Gradle wrapper, CI) hoặc common-library,
           # kích hoạt kiểm thử toàn bộ các active services để đảm bảo không bị regression.
@@ -155,4 +155,29 @@ jobs:
           path: |
             ${{ matrix.service }}/build/reports/tests/
             build/reports/problems/
+          retention-days: 7
+
+  order-tenant-isolation:
+    name: Order US-19 PostgreSQL (required, zero skips)
+    needs: detect-changes
+    if: contains(needs.detect-changes.outputs.matrix, '"order-service"') || contains(needs.detect-changes.outputs.matrix, '"api-gateway"') || needs.detect-changes.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run isolated PostgreSQL foundation suite
+        run: bash infra/test-order-postgres-docker.sh
+      - name: Upload foundation results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: order-us19-results
+          path: |
+            order-service/build/test-results/
+            order-service/build/reports/tests/
+          if-no-files-found: error
           retention-days: 7

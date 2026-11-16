@@ -32,8 +32,20 @@ class InventoryOpenApiTest {
             assertThat(doc.at("/paths/~1api~1v1~1ingredients~1{id}~1opening-stock/post").isMissingNode()).isFalse();
             assertThat(doc.at("/paths/~1api~1v1~1stock-balances/get").isMissingNode()).isFalse();
             assertThat(doc.at("/paths/~1api~1v1~1stock-movements~1export/get").isMissingNode()).isFalse();
+            assertThat(doc.at("/paths/~1api~1v1~1inventory~1stocktakes/post").isMissingNode()).isFalse();
+            assertThat(doc.at("/paths/~1api~1v1~1inventory~1stocktakes~1{id}~1approve/post").isMissingNode()).isFalse();
+            // Adding stocktake controllers must not rename generated client methods.
+            assertThat(doc.at("/paths/~1api~1v1~1ingredients/get/operationId").asText()).isEqualTo("list_1");
+            assertThat(doc.at("/paths/~1api~1v1~1ingredients/post/operationId").asText()).isEqualTo("create_2");
+            assertThat(doc.at("/paths/~1api~1v1~1inventory~1production-batches/post/operationId").asText()).isEqualTo("create_1");
+            assertThat(doc.at("/paths/~1api~1v1~1stock-receipts~1{id}~1quote/get/operationId").asText()).isEqualTo("quote_1");
+            assertThat(doc.at("/paths/~1api~1v1~1inventory~1production-batches~1{id}/delete/operationId").asText()).isEqualTo("cancel");
             assertThat(doc.at("/components/schemas/Receipt/properties/unitCost").isMissingNode()).isFalse();
             assertThat(doc.at("/components/schemas/PurchaseReceipt/properties/lines").isMissingNode()).isFalse();
+            for(String name:new String[]{"Receipt","PurchaseReceipt","ReceiptSummary","Balance","Movement","Stocktake","Batch","Document","Lot"}) {
+                for(String field:new String[]{"tenantId","branchId"})
+                    assertThat(doc.at("/components/schemas/"+name+"/properties/"+field+"/format").asText()).as(name+"."+field).isEqualTo("uuid");
+            }
             String output=System.getProperty("inventory.openapi.output");
             if(output!=null) Files.writeString(Path.of(output),response.body());
             assertThat(client.send(HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/api/v1/ingredients")).GET().build(),HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(401);

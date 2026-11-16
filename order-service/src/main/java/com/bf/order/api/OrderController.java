@@ -1,0 +1,60 @@
+package com.bf.order.api;
+
+import com.bf.common.dto.ApiResponse;
+import com.bf.order.api.OrderApi.*;
+import com.bf.order.domain.OrderFailure;
+import com.bf.order.service.OrderService;
+import jakarta.validation.Valid;
+import java.util.UUID;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+@RestController
+@RequestMapping("/api/v1/orders")
+public class OrderController {
+    private final OrderService service;
+    public OrderController(OrderService service) { this.service = service; }
+    @PostMapping
+    @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
+    public ResponseEntity<ApiResponse<Result>> create(
+            @RequestHeader("Idempotency-Key") String key, @Valid @RequestBody Create input) {
+        return result(201, service.create(key, input));
+    }
+    @GetMapping("/{orderId}") public ResponseEntity<ApiResponse<View>> get(@PathVariable UUID orderId) {
+        var view = service.get(orderId);
+        return ResponseEntity.ok().eTag(etag(view.version())).body(ApiResponse.success(view));
+    }
+    @PostMapping("/{orderId}/items") public ResponseEntity<ApiResponse<Result>> add(@PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version, @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody ItemInput input) { return result(200, service.add(orderId, version(version), key, input)); }
+    @PutMapping("/{orderId}/items/{orderItemId}") public ResponseEntity<ApiResponse<Result>> replace(@PathVariable UUID orderId,
+            @PathVariable UUID orderItemId, @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key, @Valid @RequestBody ItemInput input) {
+        return result(200, service.replace(orderId, orderItemId, version(version), key, input));
+    }
+    @DeleteMapping("/{orderId}/items/{orderItemId}") public ResponseEntity<ApiResponse<Result>> remove(@PathVariable UUID orderId,
+            @PathVariable UUID orderItemId, @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key) { return result(200, service.remove(orderId, orderItemId, version(version), key)); }
+    @PostMapping("/{orderId}/discard") public ResponseEntity<ApiResponse<Result>> discard(@PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version, @RequestHeader("Idempotency-Key") String key) {
+        return result(200, service.discard(orderId, version(version), key));
+    }
+    @PostMapping("/{orderId}/send-to-kitchen")
+    @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
+    public ResponseEntity<ApiResponse<Result>> send(@PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version, @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody Send input) { return result(202, service.send(orderId, version(version), key, input)); }
+    @GetMapping("/{orderId}/operations/{operationId}") public ApiResponse<Operation> operation(@PathVariable UUID orderId,
+            @PathVariable UUID operationId) { return ApiResponse.success(service.operation(orderId, operationId)); }
+    private ResponseEntity<ApiResponse<Result>> result(int code, Result result) {
+        var body = code == 201 ? ApiResponse.created(result, "Order created") : ApiResponse.success(result);
+        return ResponseEntity.status(code).eTag(etag(result.order().version())).body(body);
+    }
+    static String etag(int version) { return "\"" + version + "\""; }
+    static int version(String value) {
+        if (value == null) throw new OrderFailure(428, "IF_MATCH_REQUIRED");
+        if (!value.matches("\"[0-9]+\"")) throw new OrderFailure(400, "INVALID_IF_MATCH");
+        try { return Integer.parseInt(value.substring(1, value.length() - 1)); }
+        catch (NumberFormatException ex) { throw new OrderFailure(400, "INVALID_IF_MATCH"); }
+    }
+}

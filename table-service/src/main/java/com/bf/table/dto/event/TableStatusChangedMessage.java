@@ -13,13 +13,13 @@ public record TableStatusChangedMessage(
         UUID branchId,
         DiningTableResponse data
 ) {
-    public static TableStatusChangedMessage of(UUID tenantId, UUID branchId, DiningTableResponse table) {
+    public static TableStatusChangedMessage of(DiningTableResponse table) {
         return new TableStatusChangedMessage(
                 "TABLE_STATUS_CHANGED",
                 UUID.randomUUID(),
                 Instant.now(),
-                tenantId,
-                branchId,
+                table.tenantId(),
+                table.branchId(),
                 table
         );
     }

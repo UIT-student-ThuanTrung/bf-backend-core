@@ -155,7 +155,7 @@ public class TableServiceImpl implements TableService {
         log.info("Updated table '{}' ({}) for branch {}", savedTable.getTableName(), savedTable.getTableCode(), effectiveBranchId);
 
         DiningTableResponse response = toEnhancedTableResponse(savedTable);
-        tableRealtimePublisher.broadcastTableChange(savedTable.getTenantId(), savedTable.getBranchId(), response);
+        tableRealtimePublisher.broadcastTableChange(response);
 
         return response;
     }
@@ -178,7 +178,7 @@ public class TableServiceImpl implements TableService {
         log.info("Deactivated table '{}' ({}) for branch {}", savedTable.getTableName(), savedTable.getTableCode(), effectiveBranchId);
 
         DiningTableResponse response = toEnhancedTableResponse(savedTable);
-        tableRealtimePublisher.broadcastTableChange(savedTable.getTenantId(), savedTable.getBranchId(), response);
+        tableRealtimePublisher.broadcastTableChange(response);
     }
 
     @Override
@@ -196,7 +196,7 @@ public class TableServiceImpl implements TableService {
             DiningTable savedTable = diningTableRepository.save(table);
 
             DiningTableResponse res = toEnhancedTableResponse(savedTable);
-            tableRealtimePublisher.broadcastTableChange(savedTable.getTenantId(), savedTable.getBranchId(), res);
+            tableRealtimePublisher.broadcastTableChange(res);
             updatedList.add(res);
         }
 
@@ -280,7 +280,7 @@ public class TableServiceImpl implements TableService {
                 effectiveBranchId, updatedTable.getCurrentOrderId(), updatedTable.getCurrentAmount());
 
         DiningTableResponse response = toEnhancedTableResponse(updatedTable);
-        tableRealtimePublisher.broadcastTableChange(updatedTable.getTenantId(), updatedTable.getBranchId(), response);
+        tableRealtimePublisher.broadcastTableChange(response);
 
         return response;
     }

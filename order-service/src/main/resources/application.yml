@@ -1,0 +1,30 @@
+server:
+  port: 8082
+spring:
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  application:
+    name: order-service
+  datasource:
+    url: ${ORDER_DB_URL}
+    username: ${ORDER_DB_USER}
+    password: ${ORDER_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+  flyway:
+    # Apply reviewed domain migrations only with separate migrator credentials.
+    enabled: ${ORDER_MIGRATIONS_ENABLED:false}
+    url: ${ORDER_MIGRATION_DB_URL:}
+    user: ${ORDER_MIGRATION_DB_USER:}
+    password: ${ORDER_MIGRATION_DB_PASSWORD:}
+order:
+  gateway-secret: ${INTERNAL_GATEWAY_SECRET}
+  job-scopes: ${ORDER_JOB_SCOPES:}
+  contact-cleanup:
+    authorities: ${ORDER_CONTACT_CLEANUP_AUTHORITIES:${ORDER_OUTBOX_AUTHORITIES:}}
+    poll-ms: ${ORDER_CONTACT_CLEANUP_POLL_MS:60000}
+  outbox:
+    authorities: ${ORDER_OUTBOX_AUTHORITIES:}
+    poll-ms: ${ORDER_OUTBOX_POLL_MS:1000}
+    max-attempts: ${ORDER_OUTBOX_MAX_ATTEMPTS:8}

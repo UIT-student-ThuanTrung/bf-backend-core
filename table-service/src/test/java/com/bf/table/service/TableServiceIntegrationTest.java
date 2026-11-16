@@ -99,9 +99,33 @@ class TableServiceIntegrationTest {
         TableOverviewResponse overview = tableService.getOverview(branchId);
         assertThat(overview.tenantId()).isEqualTo(tenantId);
         assertThat(overview.branchId()).isEqualTo(branchId);
+        assertThat(overview.areas()).allSatisfy(a -> {
+            assertThat(a.tenantId()).isEqualTo(tenantId);
+            assertThat(a.tables()).allSatisfy(t -> assertThat(t.tenantId()).isEqualTo(tenantId));
+        });
         assertThat(overview.totalTables()).isGreaterThanOrEqualTo(2L);
         assertThat(overview.availableCount()).isGreaterThanOrEqualTo(2L);
         assertThat(overview.occupiedCount()).isEqualTo(0L);
+    }
+
+    @Test void lockedTableCopiesAndJsonRetainTenantAndBranch() throws Exception {
+        var area = areaService.createArea(new CreateAreaRequest("LOCK-SCOPE", "Lock scope", 3), branchId);
+        var table = tableService.createTable(new CreateTableRequest(area.id(), "LOCK-SCOPE", "Lock scope", 2, 0, 0), branchId);
+        @SuppressWarnings("unchecked")
+        var values = (org.springframework.data.redis.core.ValueOperations<String,String>) org.mockito.Mockito.mock(org.springframework.data.redis.core.ValueOperations.class);
+        org.mockito.Mockito.when(stringRedisTemplate.opsForValue()).thenReturn(values);
+        org.mockito.Mockito.when(values.get("table:lock:" + tenantId + ":" + branchId + ":" + table.id())).thenReturn("holder");
+        var detail = tableService.getTableById(table.id(), branchId);
+        var nested = areaService.getAreas(branchId).stream().filter(a -> a.id().equals(area.id())).findFirst().orElseThrow().tables().getFirst();
+        for (var response : java.util.List.of(detail, nested)) {
+            assertThat(response.isLocked()).isTrue();
+            assertThat(response.tenantId()).isEqualTo(tenantId);
+            assertThat(response.branchId()).isEqualTo(branchId);
+            var mapper = tools.jackson.databind.json.JsonMapper.builder().findAndAddModules().build();
+            var json = mapper.readTree(mapper.writeValueAsString(response));
+            assertThat(json.path("tenantId").asText()).isEqualTo(tenantId.toString());
+            assertThat(json.path("branchId").asText()).isEqualTo(branchId.toString());
+        }
     }
 
     @Test

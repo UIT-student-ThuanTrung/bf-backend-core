@@ -22,7 +22,7 @@ public class OpenApiConfig {
         return new OpenAPI()
                 .info(new Info()
                         .title("Table Service API")
-                        .version("1.0.0")
+                        .version("1.1.0")
                         .description("Microservice for managing table layouts, areas, and real-time table status synchronization (US-07).")
                         .contact(new Contact()
                                 .name("Business Platform Engineering Team")
