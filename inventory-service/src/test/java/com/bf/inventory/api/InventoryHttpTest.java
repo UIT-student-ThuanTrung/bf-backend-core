@@ -49,6 +49,15 @@ class InventoryHttpTest {
             .andDo(result -> { if (result.getResolvedException()!=null) throw new AssertionError(result.getResolvedException()); })
             .andExpect(status().isOk());
     }
+    @Test void databaseFailuresKeepInventoryStatusAndSafeMessages() throws Exception {
+        doThrow(new org.springframework.dao.DataIntegrityViolationException("private SQL detail")).when(service).get(isNull(),eq(id));
+        mvc.perform(get("/api/v1/ingredients/"+id)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.message").value("Inventory constraint conflict"));
+        doThrow(new org.springframework.dao.DataAccessResourceFailureException("private connection detail")).when(service).get(isNull(),eq(id));
+        mvc.perform(get("/api/v1/ingredients/"+id)).andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.message").value("Inventory database unavailable"));
+    }
     @Test void patchRejectsExplicitNull() throws Exception {
         mvc.perform(patch("/api/v1/ingredients/"+id).header("If-Match","\"old\"").contentType(MediaType.APPLICATION_JSON).content("{\"name\":null}"))
             .andExpect(status().isBadRequest());

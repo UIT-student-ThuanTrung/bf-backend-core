@@ -89,6 +89,29 @@ class OrderHttpTest {
                     .andExpect(jsonPath("$.errors.errorCode").value(failure.code()));
         }
     }
+    @Test void frameworkValidationFailuresKeepStableOrderErrorCode() throws Exception {
+        var requests=List.of(
+                post("/api/v1/orders").contentType("application/json").content("{}"),
+                post("/api/v1/orders").header("Idempotency-Key","malformed").contentType("application/json").content("{"),
+                get("/api/v1/orders/not-a-uuid"),
+                post("/api/v1/orders/"+id+"/items").header("Idempotency-Key","invalid")
+                        .header("If-Match","\"2\"").contentType("application/json")
+                        .content(json.writeValueAsString(new ItemInput(UUID.randomUUID(),0,List.of(),null))));
+        for (var request:requests) mvc.perform(trusted(request,"CASHIER"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.errors.errorCode").value("INVALID_REQUEST"));
+        verifyNoInteractions(service);
+    }
+    @Test void databaseFailuresKeep503WithoutExposingDriverDetails() throws Exception {
+        for (var failure:List.of(new org.springframework.dao.DataIntegrityViolationException("private SQL detail"),
+                new org.springframework.dao.DataAccessResourceFailureException("private connection detail"))) {
+            doThrow(failure).when(service).get(id);
+            mvc.perform(trusted(get("/api/v1/orders/"+id),"CASHIER"))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.message").value("Order persistence unavailable"))
+                    .andExpect(jsonPath("$.errors.errorCode").value("PERSISTENCE_UNAVAILABLE"));
+        }
+    }
     @Test void waiterCannotInvokePaymentOrInternalKitchenAndUnauthenticatedCannotRead() throws Exception {
         mvc.perform(get("/api/v1/orders/"+id)).andExpect(status().isUnauthorized());
         mvc.perform(trusted(post("/internal/orders/"+id+"/paid"),"WAITER")).andExpect(status().isForbidden());

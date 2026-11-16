@@ -5,11 +5,13 @@ param(
     [string]$JavaHome = $env:JAVA_HOME,
     [string]$GradleUserHome = $env:GRADLE_USER_HOME,
     [ValidatePattern('^[A-Za-z0-9_.*$]+$')][string]$TestFilter,
-    [switch]$AllBackendChecks
+    [switch]$AllBackendChecks,
+    [switch]$IncludeRecipeChecks
 )
 
 $ErrorActionPreference = 'Stop'
 if ($AllBackendChecks -and $TestFilter) { throw 'TestFilter is only supported for Inventory-only checks.' }
+if ($IncludeRecipeChecks -and ($AllBackendChecks -or $TestFilter)) { throw 'IncludeRecipeChecks requires unfiltered Recipe and Inventory checks.' }
 if (-not (Test-Path -LiteralPath (Join-Path $JavaHome 'bin/java.exe'))) { throw 'A Java 21 installation is required.' }
 if ([string]::IsNullOrWhiteSpace($GradleUserHome)) { throw 'A populated Gradle cache is required.' }
 & $DockerPath version --format '{{.Server.Version}}'
@@ -58,6 +60,9 @@ try {
     $env:INVENTORY_TEST_DB_USER = 'inventory_test_admin'
     $env:INVENTORY_TEST_DB_PASSWORD = $password
     $checkTasks = @(':inventory-service:test', ':inventory-service:build')
+    # US-18 consumer prerequisites: both modules use isolated schemas in this
+    # disposable database. Do not export contracts or run Order provisioning.
+    if ($IncludeRecipeChecks) { $checkTasks = @(':recipe-service:test', ':recipe-service:build', ':inventory-service:test', ':inventory-service:build') }
     if ($AllBackendChecks) { $checkTasks = @('test', 'build') }
     $filterArguments = @()
     if ($TestFilter) { $filterArguments = @('--tests', $TestFilter) }
