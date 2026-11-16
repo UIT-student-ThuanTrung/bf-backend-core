@@ -65,3 +65,11 @@ docs/postman/
 postman/
 *.postman_collection.json
 *.postman_environment.json
+
+### Local Application Configs ###
+application-local.yml
+application-local.yaml
+application-local.properties
+*-local.yml
+*-local.yaml
+
