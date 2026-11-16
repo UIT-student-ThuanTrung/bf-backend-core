@@ -8,8 +8,25 @@ import java.util.List;
 
 @Configuration
 public class OrderOpenApi {
+    @Bean org.springdoc.core.customizers.OpenApiCustomizer orderCreateVariants() {
+        return api -> {
+            var create=api.getComponents().getSchemas().get("Create");
+            if(create==null)return;
+            var dine=new io.swagger.v3.oas.models.media.ObjectSchema();
+            var dineType=new io.swagger.v3.oas.models.media.StringSchema();dineType.setEnum(List.of("DINE_IN"));
+            dine.addProperty("orderType",dineType);
+            dine.addProperty("tableId",new io.swagger.v3.oas.models.media.StringSchema().format("uuid"));dine.addRequiredItem("tableId");
+            var takeaway=new io.swagger.v3.oas.models.media.ObjectSchema();
+            var takeawayType=new io.swagger.v3.oas.models.media.StringSchema();takeawayType.setEnum(List.of("TAKEAWAY"));
+            var pos=new io.swagger.v3.oas.models.media.StringSchema();pos.setEnum(List.of("POS"));
+            var noTable=new io.swagger.v3.oas.models.media.Schema<>();noTable.setTypes(java.util.Set.of("null"));
+            takeaway.addProperty("orderType",takeawayType);takeaway.addProperty("source",pos);takeaway.addProperty("tableId",noTable);
+            takeaway.addRequiredItem("orderType");takeaway.addRequiredItem("source");
+            create.setOneOf(List.of(dine,takeaway));
+        };
+    }
     @Bean OpenAPI orderApiDocument() {
-        return new OpenAPI().info(new Info().title("BF Order US-08").version("1.0.0")
+        return new OpenAPI().info(new Info().title("BF Order US-08 / US-27").version("1.1.0")
                 .description("Order API. Owner integrations pending; 202 means locally committed delivery pending, not Kitchen/print completion. Totals cover menu items; payment, fees and invoice issuance are not implemented."))
                 .servers(List.of(new io.swagger.v3.oas.models.servers.Server().url("/")))
                 .components(new io.swagger.v3.oas.models.Components().addSecuritySchemes("bearerAuth",

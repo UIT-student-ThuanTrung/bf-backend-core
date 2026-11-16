@@ -21,6 +21,9 @@ spring:
 order:
   gateway-secret: ${INTERNAL_GATEWAY_SECRET}
   job-scopes: ${ORDER_JOB_SCOPES:}
+  contact-cleanup:
+    authorities: ${ORDER_CONTACT_CLEANUP_AUTHORITIES:${ORDER_OUTBOX_AUTHORITIES:}}
+    poll-ms: ${ORDER_CONTACT_CLEANUP_POLL_MS:60000}
   outbox:
     authorities: ${ORDER_OUTBOX_AUTHORITIES:}
     poll-ms: ${ORDER_OUTBOX_POLL_MS:1000}

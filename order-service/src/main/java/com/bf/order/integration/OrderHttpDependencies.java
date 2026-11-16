@@ -29,6 +29,12 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
     @Override public Order.OpenShift verifyShift(UUID id) {
         return call("cashflow", "verify-shift", Map.of("shiftId", id), Order.OpenShift.class);
     }
+    @Override public TakeawayPolicy takeawayPolicy() {
+        var policy = call("branch", "takeaway-policy", Map.of(), TakeawayPolicy.class);
+        var scope = com.bf.order.context.OrderScopeContext.require();
+        policy.requireScope(scope.tenantId(), scope.branchId(), java.time.Instant.now());
+        return policy;
+    }
     @Override public void verifyTable(UUID id) {
         var table = call("table", "verify-table", Map.of("tableId", id), TableAuthority.class);
         var scope = com.bf.order.context.OrderScopeContext.require();
@@ -55,7 +61,9 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
     @Override public void deliver(String target, String storedPayload) {
         var payload = json.readTree(storedPayload);
         UUID eventId = UUID.fromString(payload.path("eventId").asText());
-        var ack = call(target.toLowerCase(Locale.ROOT), "receive", payload, DurableAck.class);
+        String action = "KITCHEN".equals(target) && "TAKEAWAY".equals(payload.path("orderType").asText())
+                ? "receive-takeaway" : "receive";
+        var ack = call(target.toLowerCase(Locale.ROOT), action, payload, DurableAck.class);
         if (!ack.durable() || !eventId.equals(ack.eventId())) throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
     }
     private <T> T call(String owner, String action, Object body, Class<T> type) {

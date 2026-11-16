@@ -1,9 +1,77 @@
-# Order service — US-08 backend / US-19 foundation
+# Order service — US-08 / US-27 backend / US-19 foundation
 
 Java 21 / Spring Boot 4 / Spring JDBC / PostgreSQL. US-08 adds production Order
 tables and APIs on the scoped US-19 foundation. The foundation fixture remains
 test-only. Owner services are not implemented by this change: missing owner
 configuration returns 503, and a committed send returns 202 pending durable ACK.
+
+## US-27 takeaway and contact handoff
+
+Create supports explicit `orderType: TAKEAWAY`, `source: POS` and null/absent
+`tableId` for CASHIER. The legacy request without orderType remains DINE_IN
+and requires tableId. TAKEAWAY never calls Table or allocates a table epoch,
+claim or Table outbox event. Financial mutations of TAKEAWAY require CASHIER;
+contact permissions are separate. DELIVERY/QR are not implemented.
+
+`order.dependencies.branch.takeaway-policy-url` and a distinct `.secret` must
+be provisioned after the Branch owner accepts the proposed contract. There
+is no default enabled flag, timezone, cutoff, start or number range. The owner
+returns scope, IANA timezone, businessDayStart, queueStart/queueLimit, revision,
+validFrom/validUntil and separately published contact policy. Missing or invalid
+contact policy does not prevent creating an otherwise valid contact-free order.
+
+The queue is unique per tenant/branch/businessDate, shared across shifts and
+devices. The branch-local business day changes at its configured cutoff, not
+necessarily at midnight. A number is allocated atomically with DRAFT and replay
+result, formatted to at least three digits and retained through retries, new
+batches and day/shift changes. Numbers grow beyond 999 without wrapping, up to
+the configured limit within VARCHAR(10). Exhaustion or same-day range changes
+conflict; discarded committed numbers are never reused. Queue metadata is fixed
+in DB and does not replace shiftId for accounting. No reset endpoint exists.
+
+TAKEAWAY Kitchen payload has schemaVersion=2, orderType, queueNo and businessDate.
+It requires `order.dependencies.kitchen.receive-takeaway-url`; no v1 fallback.
+DINE_IN and persisted legacy outbox payloads remain unchanged. No contact is
+included. Read the owner requests before enabling either integration.
+
+`GET/PUT/DELETE /api/v1/orders/{orderId}/contact` stores optional name (120) and
+phone (15) separately from the aggregate, item notes, replay results/hashes and
+outbox. PUT/DELETE use If-Match and return 204 with ETag, without echoing contact.
+They deliberately do not persist request bodies for idempotency. GET is no-store.
+CASHIER/MANAGER may view/edit/delete within the authenticated branch; OWNER
+may view, and manages collection policy at the Branch owner. WAITER/KITCHEN
+are denied before request binding. No CRM record or marketing consent is created.
+
+Collection requires published branch policy with contactRetentionDays in 1..7
+and a provisioned cleanup roster. There is no default collection. Editing stops
+when the order is fulfilled or cancelled. Completion means all lines SERVED/
+CANCELLED, or the Order CANCELLED; PAID alone is not completion. The first
+completion fixes contactExpiresAt to completedAt plus policy days times 24 hours.
+The domain/save path must be used by future Kitchen completion integration.
+Early authorised deletion remains available after completion without changing
+financial data. A blank PUT clears contact while the order remains editable.
+
+Configure `ORDER_CONTACT_CLEANUP_AUTHORITIES` as tenant:branch:actor:role entries
+allowed by `ORDER_JOB_SCOPES`; it can inherit the configured outbox roster.
+The job processes up to 100 expired contacts per branch per poll (default 60s),
+locks Orders with SKIP LOCKED and atomically deletes/audits. Repetition is safe.
+GET hides expired values immediately; physical deletion latency depends on the
+poll/backlog. Audit stores IDs, actor/role, action and timestamp, never values.
+No TTL is invented for orders that remain open. Provision and monitor cleanup
+capacity before enabling collection.
+
+US-27 adds V2; do not edit V1 or run migrations on an operational DB as a test.
+In addition to existing grants, runtime needs SELECT/INSERT/UPDATE on
+order_queue_counters, SELECT/INSERT/UPDATE/DELETE on order_contacts and only
+SELECT/INSERT on order_contact_audit. All three new tables have FORCE RLS.
+Old rows are backfilled DINE_IN without queue numbers; old replay hashes remain
+readable. New response nullability/fields need client verification. Migration
+compatibility is not a promise of mixed-version rolling safety: drain old Order
+readers/writers and coordinate client/Kitchen rollout before enabling TAKEAWAY.
+
+This is Order-only. Branch policy authority, shift/quote contracts, Kitchen v2/
+completion callbacks, Payment, Print/labels, Inventory v2 and UI remain owner
+integration requirements; passing local tests does not close full US-27.
 
 ## US-08 business API
 

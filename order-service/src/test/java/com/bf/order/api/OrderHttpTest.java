@@ -101,6 +101,11 @@ class OrderHttpTest {
         var doc=json.readTree(response.getContentAsString());
         assertThat(doc.at("/paths/~1api~1v1~1orders/post").isMissingNode()).isFalse();
         assertThat(doc.at("/paths/~1api~1v1~1orders~1{orderId}~1send-to-kitchen/post").isMissingNode()).isFalse();
+        assertThat(doc.at("/paths/~1api~1v1~1orders~1{orderId}~1contact/get/operationId").asText()).isEqualTo("getOrderContact");
+        assertThat(doc.at("/paths/~1api~1v1~1orders~1{orderId}~1contact/put/responses/204").isMissingNode()).isFalse();
+        assertThat(doc.at("/components/schemas/Create/oneOf").size()).isEqualTo(2);
+        assertThat(doc.at("/components/schemas/View/properties/tableId/type").toString()).contains("null");
+        assertThat(doc.at("/components/schemas/View/properties").properties()).noneMatch(e->e.getKey().equals("phone")||e.getKey().equals("name"));
         assertThat(doc.path("paths").properties()).noneMatch(e -> e.getKey().startsWith("/internal"));
         String output=System.getProperty("order.openapi.output");
         if(output!=null) Files.writeString(Path.of(output),response.getContentAsString());
