@@ -5,6 +5,46 @@ tables and APIs on the scoped US-19 foundation. The foundation fixture remains
 test-only. Owner services are not implemented by this change: missing owner
 configuration returns 503, and a committed send returns 202 pending durable ACK.
 
+## US-30 milestone A — detached arithmetic
+
+`ManualDiscountCalculator` implements the approved M30-A1..A4 mapping without
+wiring into Order, API, persistence or billing. Supply immutable snapshot lines,
+explicit size/option eligibility, line adjustments and an optional Order adjustment.
+Both discount levels share the eligible components; Order eligibility selects lines.
+One adjustment per line and one per Order are representable. Duplicate IDs/targets,
+unknown targets and an eligible basis outside 0..original gross are rejected.
+Negative option deltas remain included and must satisfy those basis invariants.
+
+Line discounts precede the Order discount on the remaining eligible basis.
+BigDecimal HALF_UP rounds VND at each discount target; the Order amount is computed
+once and allocated by largest remainder, tied by canonical UUID string ascending.
+Requested value/reason, pre-clamp amount, basis, applied amount and clamp flag survive
+in the result. A percent above 100 is flagged even on zero basis. This does not
+grant approval or bypass limits. An absent adjustment differs from an explicit zero.
+
+Inputs use integral 12-digit size/option amounts, quantity >=1, percent up to 10
+integer/2 fractional digits and amount up to 14 integer/2 fractional digits.
+Insignificant trailing zeroes are accepted. Calculated money is bounded to 14
+integer digits; pre-clamp intermediates may exceed that bound. Failures have a
+`PricingCalculationFailure.Code`, with no caller values echoed in the message.
+Result lists and input lists are defensively copied. Outputs are sorted by line ID.
+The new result precision does not widen the legacy lineDiscount persistence field.
+
+`ServiceFeeCalculator` only multiplies an explicitly labelled post-discount basis
+by a supplied percentage, HALF_UP to VND. ENABLED requires basis/rate/policy version;
+DISABLED requires explicit policy version and returns zero; UNAVAILABLE returns
+an empty Optional amount. Order type never invents a fee policy, including TAKEAWAY.
+The result retains its input and rule ID for comparison. It makes no net/gross,
+VAT, fee-tax allocation or final-billing decision.
+
+There is no new endpoint, migration, runtime approval stub, audit replacement or
+change to Order.totals()/paidSnapshot/VatCalculator. Milestone B needs authoritative
+Payment history, versioned tenant/branch/role limit policy, replay-safe approval,
+reapproval on content/version changes, audit and a separately approved tax/fee basis.
+The calculator cannot authorize an adjustment to a PENDING or PAID Order.
+See `bf-product-docs/planning/backend/MAP-ORDER-US30-A-01.md` and
+`bf-product-docs/reports/2026-11-16-order-us30-a.md`. Milestone A is not full US-30 Done.
+
 ## US-27 takeaway and contact handoff
 
 Create supports explicit `orderType: TAKEAWAY`, `source: POS` and null/absent
