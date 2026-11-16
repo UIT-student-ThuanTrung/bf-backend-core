@@ -27,7 +27,7 @@ public class InventoryRestClient implements InventoryIntegrationClient {
 
     public InventoryRestClient(RestClient.Builder restClientBuilder,
                                @Value("${services.inventory.url:http://localhost:8086}") String inventoryServiceUrl,
-                               @Value("${RECIPE_INVENTORY_SECRET:test-recipe-inventory-only}") String inventorySecret) {
+                               @Value("${RECIPE_INVENTORY_SECRET}") String inventorySecret) {
         if (inventorySecret == null || inventorySecret.isBlank()) throw new IllegalArgumentException("Recipe Inventory secret required");
         this.inventorySecret = inventorySecret;
         this.inventoryServiceUrl = inventoryServiceUrl;

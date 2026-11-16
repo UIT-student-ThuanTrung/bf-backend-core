@@ -36,7 +36,8 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/swagger-ui.html",
                                 "/actuator/**",
-                                "/internal/**"
+                                "/internal/**",
+                                "/error"
                         ).permitAll()
                         .anyRequest().authenticated()
                 )

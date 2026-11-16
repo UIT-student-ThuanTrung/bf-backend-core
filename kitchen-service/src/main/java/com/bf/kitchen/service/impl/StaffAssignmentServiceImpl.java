@@ -42,9 +42,14 @@ public class StaffAssignmentServiceImpl implements StaffAssignmentService {
 
         // Clear existing assignments for this staff in this branch
         staffPrepAreaAssignmentRepository.deleteByBranchIdAndUserId(effectiveBranchId, request.userId());
+        staffPrepAreaAssignmentRepository.flush();
+
+        List<UUID> distinctAreaIds = request.prepAreaIds() != null
+                ? request.prepAreaIds().stream().distinct().toList()
+                : List.of();
 
         List<StaffPrepAreaAssignment> assignments = new ArrayList<>();
-        for (UUID prepAreaId : request.prepAreaIds()) {
+        for (UUID prepAreaId : distinctAreaIds) {
             PrepArea prepArea = prepAreaRepository.findByIdAndBranchId(prepAreaId, effectiveBranchId)
                     .orElseThrow(() -> new ResourceNotFoundException("Prep area not found with ID: " + prepAreaId));
 
@@ -53,13 +58,15 @@ public class StaffAssignmentServiceImpl implements StaffAssignmentService {
                     .userId(request.userId())
                     .prepArea(prepArea)
                     .build();
-            assignments.add(staffPrepAreaAssignmentRepository.save(assignment));
+            assignments.add(assignment);
         }
 
-        log.info("Assigned user {} to {} prep area(s) in branch {}",
-                request.userId(), assignments.size(), effectiveBranchId);
+        List<StaffPrepAreaAssignment> savedAssignments = staffPrepAreaAssignmentRepository.saveAllAndFlush(assignments);
 
-        return staffAssignmentMapper.toResponseList(assignments);
+        log.info("Assigned user {} to {} prep area(s) in branch {}",
+                request.userId(), savedAssignments.size(), effectiveBranchId);
+
+        return staffAssignmentMapper.toResponseList(savedAssignments);
     }
 
     @Override

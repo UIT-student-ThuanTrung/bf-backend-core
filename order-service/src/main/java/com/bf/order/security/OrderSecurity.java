@@ -39,6 +39,7 @@ public class OrderSecurity {
             .requestCache(c -> c.disable())
             .authorizeHttpRequests(a -> a
                 .requestMatchers(org.springframework.http.HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**").permitAll()
+                .requestMatchers("/error").permitAll()
                 .requestMatchers("/internal", "/internal/**").denyAll()
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/v1/orders/*/contact").hasAnyRole("CASHIER","MANAGER","OWNER")
                 .requestMatchers("/api/v1/orders/*/contact").hasAnyRole("CASHIER","MANAGER")

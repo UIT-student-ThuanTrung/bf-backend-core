@@ -2,6 +2,9 @@ package com.bf.kitchen.repository;
 
 import com.bf.kitchen.entity.StaffPrepAreaAssignment;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -14,9 +17,13 @@ public interface StaffPrepAreaAssignmentRepository extends JpaRepository<StaffPr
 
     List<StaffPrepAreaAssignment> findByBranchIdAndPrepAreaId(UUID branchId, UUID prepAreaId);
 
-    void deleteByBranchIdAndUserId(UUID branchId, UUID userId);
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("DELETE FROM StaffPrepAreaAssignment s WHERE s.branchId = :branchId AND s.userId = :userId")
+    void deleteByBranchIdAndUserId(@Param("branchId") UUID branchId, @Param("userId") UUID userId);
 
-    void deleteByBranchIdAndPrepAreaId(UUID branchId, UUID prepAreaId);
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("DELETE FROM StaffPrepAreaAssignment s WHERE s.branchId = :branchId AND s.prepArea.id = :prepAreaId")
+    void deleteByBranchIdAndPrepAreaId(@Param("branchId") UUID branchId, @Param("prepAreaId") UUID prepAreaId);
 
     boolean existsByBranchIdAndUserIdAndPrepAreaId(UUID branchId, UUID userId, UUID prepAreaId);
 }
