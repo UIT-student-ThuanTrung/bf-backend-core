@@ -1,5 +1,29 @@
 # Inventory service
 
+## US-18 P1 quantity policy management
+
+V10 adds explicit RAW/current-stock-unit policy proposals and immutable approved
+definitions. POST/GET `/api/v1/inventory/consumption-policies`, POST `/{id}/submissions`
+and `/{id}/approvals` support scoped identities, ETags and persisted idempotency.
+OWNER/MANAGER may propose; only OWNER approves. An OWNER may approve their own
+first policy only if no committed stock movement exists anywhere in the tenant
+for that ingredient and no policy was previously approved. Otherwise an independent
+OWNER is required. Delegated MANAGER approval is not implemented.
+
+A tenant-only sticky history marker is backfilled from real movements and updated
+in the movement transaction. Approval and the movement trigger acquire the same
+ingredient row lock, including movements from another branch hidden by branch RLS.
+The marker stores no quantities or PII; no policy data is seeded. Migration locking
+and all existing writers need the PostgreSQL regression before deployment.
+
+Quantum is explicit canonical rational, positive and exactly representable by
+DECIMAL(12,3); the only rounding mode is HALF_UP. WHOLE requires an integral
+quantum. Checking recipe exact quantities against WHOLE is still a binding/consumer
+integration task: this management API never resolves or posts an effect. Approval
+does not assign/activate a policy, change stock/residuals, certify a source or enable
+SALE/external stocktake. There are no activation/assignment/transition endpoints.
+See the approved product-docs addendum3.9 and P1 report for actual QA evidence.
+
 ## Combined PostgreSQL regression
 
 The existing `infra/test-inventory-postgres-docker.ps1` runner accepts
