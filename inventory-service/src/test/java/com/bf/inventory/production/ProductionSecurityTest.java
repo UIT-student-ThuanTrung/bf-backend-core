@@ -58,6 +58,24 @@ class ProductionSecurityTest {
         mvc.perform(post("/internal/inventory/consumptions").header("X-Internal-Secret","test-order-writer").header("X-Tenant-Id",tenant)
                 .header("X-Branch-Id",branch).header("X-User-Id",user).contentType(MediaType.APPLICATION_JSON).content(body.replace("DONE","PAID"))).andExpect(status().isBadRequest());
     }
+    @Test void quantityPolicyHttpDeniesUnauthorizedRolesAndForgedApproverFields()throws Exception{
+        String root="/api/v1/inventory/consumption-policies";
+        String body="{\"ingredientId\":\""+UUID.randomUUID()+"\",\"stockUnit\":\"g\",\"quantum\":{\"numerator\":\"1\",\"denominator\":\"1000\"},\"roundingMode\":\"HALF_UP\",\"usageRule\":\"DIVISIBLE\",\"effectiveFrom\":\"2035-01-01T00:00:00Z\",\"reason\":\"Explicit fixture\"}";
+        mvc.perform(post(root).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isUnauthorized());
+        for(String role:List.of("CASHIER","WAITER","KITCHEN","STOREKEEPER"))
+            mvc.perform(post(root).header("X-Internal-Secret","test-production-gateway").header("X-Tenant-Id",tenant).header("X-Branch-Id",branch)
+                    .header("X-User-Id",user).header("X-User-Role",role).header("Idempotency-Key","denied")
+                    .contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isForbidden());
+        String approval="{\"contentHash\":\""+"0".repeat(64)+"\",\"reason\":\"No delegation\"}";
+        mvc.perform(post(root+"/"+UUID.randomUUID()+"/approvals").header("X-Internal-Secret","test-production-gateway").header("X-Tenant-Id",tenant).header("X-Branch-Id",branch)
+                .header("X-User-Id",user).header("X-User-Role","MANAGER").header("If-Match","\"1\"").header("Idempotency-Key","denied")
+                .contentType(MediaType.APPLICATION_JSON).content(approval)).andExpect(status().isForbidden());
+        mvc.perform(post(root+"/"+UUID.randomUUID()+"/approvals").header("X-Internal-Secret","test-production-gateway").header("X-Tenant-Id",tenant).header("X-Branch-Id",branch)
+                .header("X-User-Id",user).header("X-User-Role","OWNER").header("If-Match","\"1\"").header("Idempotency-Key","forged")
+                .contentType(MediaType.APPLICATION_JSON).content(approval.substring(0,approval.length()-1)+",\"approvedBy\":\""+user+"\"}"))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(repository);
+    }
     @Test void storekeeperCannotStartProductionOrCallRecipeTransport()throws Exception{
         mvc.perform(post("/api/v1/inventory/production-batches").header("X-Internal-Secret","test-production-gateway").header("X-Tenant-Id",tenant)
                 .header("X-Branch-Id",branch).header("X-User-Id",user).header("X-User-Role","STOREKEEPER")

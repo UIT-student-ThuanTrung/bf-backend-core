@@ -22,7 +22,7 @@ public class OpenApiConfig {
         return new OpenAPI()
                 .info(new Info()
                         .title("Catalog Service API")
-                        .version("1.0.0")
+                        .version("1.1.0")
                         .description("Microservice quản lý danh mục món ăn, giá và thực đơn trong nền tảng Business Platform.")
                         .contact(new Contact()
                                 .name("Business Platform Engineering Team")

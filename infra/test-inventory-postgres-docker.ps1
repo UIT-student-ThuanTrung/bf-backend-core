@@ -71,7 +71,8 @@ try {
         # Redirect inside cmd: Windows PowerShell otherwise turns javac/JVM
         # warnings on stderr into terminating NativeCommandError exceptions.
         # Every argument is fixed here, or constrained by TestFilter's pattern.
-        $gradleArguments = @($checkTasks) + @($filterArguments) + @('--rerun-tasks', '--offline', '--console=plain', '--continue', '--max-workers=2', '--no-parallel')
+        # --tests is an option of the test task, not of the following build task.
+        $gradleArguments = @($checkTasks[0]) + @($filterArguments) + @($checkTasks | Select-Object -Skip 1) + @('--rerun-tasks', '--offline', '--console=plain', '--continue', '--max-workers=2', '--no-parallel')
         $commandLine = '.\gradlew.bat ' + ($gradleArguments -join ' ') + ' 2>&1'
         & $env:ComSpec /d /c $commandLine
         $result = $LASTEXITCODE
