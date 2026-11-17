@@ -17,6 +17,8 @@ import java.util.UUID;
 public class KitchenReceiveItemDto {
 
     private UUID orderItemId;
+    private UUID productId;
+    private UUID categoryId;
     private UUID variantId;
     private String productName;
     private String variantName;

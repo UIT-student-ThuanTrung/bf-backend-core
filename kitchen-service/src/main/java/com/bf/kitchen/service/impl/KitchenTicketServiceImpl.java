@@ -128,6 +128,9 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
                 }
 
                 UUID variantId = itemDto.getVariantId();
+                if (variantId == null && itemDto.getProductId() != null) {
+                    variantId = itemDto.getProductId();
+                }
                 if (variantId == null && itemDto.getQuote() != null && itemDto.getQuote().has("variantId")) {
                     try {
                         variantId = UUID.fromString(itemDto.getQuote().get("variantId").asText());
@@ -135,6 +138,11 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
                 }
                 if (variantId == null) {
                     variantId = UUID.randomUUID();
+                }
+
+                String optionsSummary = itemDto.getOptionsSummary();
+                if (optionsSummary == null && itemDto.getOptions() != null && itemDto.getOptions().isTextual()) {
+                    optionsSummary = itemDto.getOptions().asText();
                 }
 
                 String displayProductName = itemDto.getProductName();
@@ -152,7 +160,7 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
                         .variantId(variantId)
                         .variantName(itemDto.getVariantName())
                         .quantity(Math.max(1, itemDto.getQuantity()))
-                        .optionsSummary(itemDto.getOptionsSummary())
+                        .optionsSummary(optionsSummary)
                         .optionsJson(optionsJson)
                         .note(itemDto.getNote())
                         .status(KitchenItemStatus.QUEUED)
