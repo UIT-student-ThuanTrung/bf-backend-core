@@ -157,4 +157,40 @@ class ProductSecurityIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
     }
+
+    @Test
+    @DisplayName("US-12: Cho phép KITCHEN cập nhật trạng thái món theo chi nhánh -> HTTP 200 OK")
+    void updateBranchAvailability_KitchenRole_Returns200() throws Exception {
+        com.bf.catalog.dto.request.UpdateBranchAvailabilityRequest request =
+                new com.bf.catalog.dto.request.UpdateBranchAvailabilityRequest(
+                        UUID.randomUUID(), false, com.bf.catalog.entity.enums.UnavailableReason.OUT_OF_STOCK,
+                        "Hết trứng", null, true
+                );
+
+        mockMvc.perform(patch("/api/v1/products/" + productId + "/branch-availability")
+                        .header("X-Tenant-Id", tenantId.toString())
+                        .header("X-Branch-Id", UUID.randomUUID().toString())
+                        .header(InternalAuthFilter.USER_ID_HEADER, UUID.randomUUID().toString())
+                        .header(InternalAuthFilter.USER_ROLE_HEADER, "KITCHEN")
+                        .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, "bf-internal-secret-token-2026")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+    }
+
+    @Test
+    @DisplayName("US-12: Chặn người dùng chưa xác thực cập nhật trạng thái món theo chi nhánh -> HTTP 401")
+    void updateBranchAvailability_Unauthenticated_Returns401() throws Exception {
+        com.bf.catalog.dto.request.UpdateBranchAvailabilityRequest request =
+                new com.bf.catalog.dto.request.UpdateBranchAvailabilityRequest(
+                        UUID.randomUUID(), false, com.bf.catalog.entity.enums.UnavailableReason.OUT_OF_STOCK,
+                        "Hết trứng", null, true
+                );
+
+        mockMvc.perform(patch("/api/v1/products/" + productId + "/branch-availability")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(request)))
+                .andExpect(status().isUnauthorized());
+    }
 }

@@ -22,6 +22,8 @@ public class KitchenRealtimeEvent {
     private UUID ticketItemId;
     private UUID orderItemId;
     private UUID prepAreaId;
+    private UUID productId;
+    private String productCode;
     private String productName;
     private Integer quantity;
     private String status;
@@ -29,6 +31,11 @@ public class KitchenRealtimeEvent {
     private String orderType;
     private String tableName;
     private String queueNo;
+    private Boolean isAvailable;
+    private String unavailableReason;
+    private String reasonDetail;
+    private Instant availableAgainAt;
+    private Integer affectedDraftOrdersCount;
     private boolean hasSoundAlert;
     private boolean callCustomer;
     private String message;
