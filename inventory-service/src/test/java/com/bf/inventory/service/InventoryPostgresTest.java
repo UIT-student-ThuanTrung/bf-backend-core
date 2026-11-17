@@ -38,18 +38,24 @@ class InventoryPostgresTest {
         admin=new HikariDataSource(config);adminJdbc=new JdbcTemplate(admin);
         String suffix=UUID.randomUUID().toString().replace("-","");schema="inv_test_"+suffix;role="inv_role_"+suffix;
         Flyway.configure().dataSource(admin).schemas(schema).defaultSchema(schema).locations("classpath:db/migration").load().migrate();
-        adminJdbc.execute("CREATE ROLE "+role+" NOLOGIN NOSUPERUSER NOBYPASSRLS");
+        String runtimePassword=UUID.randomUUID().toString().replace("-","");
+        adminJdbc.execute("CREATE ROLE "+role+" LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD '"+runtimePassword+"'");
         adminJdbc.execute("GRANT USAGE ON SCHEMA "+schema+" TO "+role);
         adminJdbc.execute("GRANT SELECT,INSERT,UPDATE ON ALL TABLES IN SCHEMA "+schema+" TO "+role);
         adminJdbc.execute("GRANT DELETE ON "+schema+".purchase_receipt_lines,"+schema+".inventory_last_purchase_prices TO "+role);
         adminJdbc.execute("GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA "+schema+" TO "+role);
-        // Use SET ROLE on every physical runtime connection, never a bypass-RLS role.
-        adminJdbc.execute("GRANT "+role+" TO "+user);
-        var r=new HikariConfig();r.setJdbcUrl(url);r.setUsername(user);r.setPassword(password);r.setMaximumPoolSize(4);
-        r.setConnectionInitSql("SET ROLE "+role);r.setSchema(schema);
+        // Connect directly as the non-owner login: RESET ROLE must not recover
+        // bootstrap administrator privileges on any pooled runtime connection.
+        var r=new HikariConfig();r.setJdbcUrl(url);r.setUsername(role);r.setPassword(runtimePassword);r.setMaximumPoolSize(4);
+        r.setSchema(schema);
         runtime=new HikariDataSource(r);jdbc=new JdbcTemplate(runtime);tx=new TransactionTemplate(new DataSourceTransactionManager(runtime));
         service=new InventoryService(new InventoryRepository(jdbc));
         assertThat(jdbc.queryForObject("select rolbypassrls or rolsuper from pg_roles where rolname=current_user",Boolean.class)).isFalse();
+        assertThat(jdbc.queryForObject("select session_user::text",String.class)).isEqualTo(role);
+        assertThat(jdbc.queryForObject("select current_user::text",String.class)).isEqualTo(role);
+        assertThat(jdbc.queryForObject("select nspowner=(select oid from pg_roles where rolname=current_user) from pg_namespace where nspname=?",Boolean.class,schema)).isFalse();
+        jdbc.execute("RESET ROLE");
+        assertThat(jdbc.queryForObject("select current_user::text",String.class)).isEqualTo(role);
     }
     @AfterAll static void stop() {
         if(runtime!=null)runtime.close();

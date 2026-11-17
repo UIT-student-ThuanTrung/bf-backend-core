@@ -99,8 +99,15 @@ class OrderSecurityHttpTest {
     }
 
     @Test void exceptionAndInvalidEarlyRequestDoNotLeakPreviousThreadIdentity() throws Exception {
-        assertThatThrownBy(()->mvc.perform(trusted(ROOT+"/fail"))).hasCauseInstanceOf(IllegalStateException.class);
+        // The shared advice now resolves controller failures into an envelope;
+        // identity cleanup must still run on this handled exception path.
+        mvc.perform(trusted(ROOT+"/fail")).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(result -> assertThat(result.getResolvedException()).isInstanceOf(IllegalStateException.class));
         assertThat(OrderScopeContext.current()).isNull();
+        assertThat(TenantContextHolder.getTenantId()).isNull();
+        assertThat(TenantContextHolder.getBranchId()).isNull();
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
         TenantContextHolder.setTenantId(tenant);
         mvc.perform(trusted(ROOT).with(q->{q.removeHeader("X-Branch-Id");return q;})).andExpect(status().isUnauthorized());
         assertThat(TenantContextHolder.getTenantId()).isNull();

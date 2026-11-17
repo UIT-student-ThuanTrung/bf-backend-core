@@ -13,16 +13,37 @@ public class OrderExceptionHandler extends BaseGlobalExceptionHandler {
     ResponseEntity<ApiResponse<Void>> business(com.bf.order.domain.OrderFailure ex) {
         return ResponseEntity.status(ex.status()).body(ApiResponse.error(ex.status(), "Order request rejected", Map.of("errorCode", ex.code())));
     }
-    @ExceptionHandler({org.springframework.web.bind.MethodArgumentNotValidException.class,
-        org.springframework.web.bind.MissingRequestHeaderException.class,
-        org.springframework.http.converter.HttpMessageNotReadableException.class,
-        org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class})
-    ResponseEntity<ApiResponse<Void>> invalid(Exception ex) {
+    @Override
+    @ExceptionHandler(org.springframework.web.bind.MethodArgumentNotValidException.class)
+    public ResponseEntity<ApiResponse<Void>> handleValidationExceptions(org.springframework.web.bind.MethodArgumentNotValidException ex) {
+        return invalid();
+    }
+    @Override
+    @ExceptionHandler(org.springframework.web.bind.MissingRequestHeaderException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMissingRequestHeader(org.springframework.web.bind.MissingRequestHeaderException ex) {
+        return invalid();
+    }
+    @Override
+    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleHttpMessageNotReadable(org.springframework.http.converter.HttpMessageNotReadableException ex) {
+        return invalid();
+    }
+    @Override
+    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiResponse<Void>> handleTypeMismatch(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException ex) {
+        return invalid();
+    }
+    private ResponseEntity<ApiResponse<Void>> invalid() {
         return ResponseEntity.badRequest().body(ApiResponse.error(400, "Invalid request", Map.of("errorCode", "INVALID_REQUEST")));
     }
     @ExceptionHandler(org.springframework.dao.DataAccessException.class)
     ResponseEntity<ApiResponse<Void>> persistence() {
         return ResponseEntity.status(503).body(ApiResponse.error(503, "Order persistence unavailable", Map.of("errorCode", "PERSISTENCE_UNAVAILABLE")));
+    }
+    @Override
+    @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
+    public ResponseEntity<ApiResponse<Void>> handleDataIntegrityViolation(org.springframework.dao.DataIntegrityViolationException ex) {
+        return persistence();
     }
     @ExceptionHandler(OrderResourceAccess.OrderResourceMissing.class)
     ResponseEntity<ApiResponse<Void>> missing() {
