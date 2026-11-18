@@ -41,6 +41,7 @@ import java.util.*;
 public class KitchenTicketServiceImpl implements KitchenTicketService {
 
     private static final int UNDO_WINDOW_SECONDS = 30;
+    private static final UUID SYSTEM_ACTOR_ID = UUID.fromString("00000000-0000-0000-0000-000000000000");
 
     private final KitchenTicketRepository kitchenTicketRepository;
     private final KitchenTicketItemRepository kitchenTicketItemRepository;
@@ -53,8 +54,11 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
     @Override
     @Transactional
     public KitchenDurableAck receiveTicket(UUID branchId, KitchenReceiveRequest request) {
-        if (request == null || request.getEventId() == null || request.getTicketId() == null) {
-            throw new BadRequestException("Invalid ticket ingestion request: eventId and ticketId are required");
+        if (request == null || request.getEventId() == null || request.getTicketId() == null || request.getOrderId() == null) {
+            throw new BadRequestException("Invalid ticket ingestion request: eventId, ticketId, and orderId are required");
+        }
+        if (request.getItems() == null || request.getItems().isEmpty()) {
+            throw new BadRequestException("Ticket must contain at least one item");
         }
 
         UUID tenantId = TenantContextHolder.getTenantId();
@@ -82,8 +86,14 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
 
         // 3. Resolve Order Type and format Ticket Number
         KitchenOrderType orderType = KitchenOrderType.DINE_IN;
-        if (request.getOrderType() != null && "TAKEAWAY".equalsIgnoreCase(request.getOrderType())) {
-            orderType = KitchenOrderType.TAKEAWAY;
+        if (request.getOrderType() != null && !request.getOrderType().isBlank()) {
+            if ("TAKEAWAY".equalsIgnoreCase(request.getOrderType())) {
+                orderType = KitchenOrderType.TAKEAWAY;
+            } else if ("DINE_IN".equalsIgnoreCase(request.getOrderType())) {
+                orderType = KitchenOrderType.DINE_IN;
+            } else {
+                throw new BadRequestException("Unsupported order type: " + request.getOrderType());
+            }
         }
 
         String shortId = request.getTicketId().toString().substring(0, 6).toUpperCase();
@@ -93,13 +103,14 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
 
         Instant now = Instant.now();
         Instant receivedAt = request.getCommittedAt() != null ? request.getCommittedAt() : now;
+        UUID batchId = request.getBatchId() != null ? request.getBatchId() : request.getOrderId();
 
         KitchenTicket ticket = KitchenTicket.builder()
                 .id(request.getTicketId())
                 .tenantId(tenantId)
                 .branchId(branchId)
                 .orderId(request.getOrderId())
-                .batchId(request.getBatchId() != null ? request.getBatchId() : UUID.randomUUID())
+                .batchId(batchId)
                 .prepArea(prepArea)
                 .eventId(request.getEventId())
                 .ticketNumber(ticketNumber)
@@ -112,62 +123,70 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
                 .receivedAt(receivedAt)
                 .build();
 
-        // 4. Build ticket items
+        // 4. Build ticket items strictly
         List<KitchenTicketItem> items = new ArrayList<>();
-        if (request.getItems() != null) {
-            for (KitchenReceiveItemDto itemDto : request.getItems()) {
-                String optionsJson = null;
-                if (itemDto.getOptions() != null) {
-                    try {
-                        optionsJson = objectMapper.writeValueAsString(itemDto.getOptions());
-                    } catch (Exception ignored) {}
-                } else if (itemDto.getQuote() != null && itemDto.getQuote().has("options")) {
-                    try {
-                        optionsJson = objectMapper.writeValueAsString(itemDto.getQuote().get("options"));
-                    } catch (Exception ignored) {}
-                }
-
-                UUID variantId = itemDto.getVariantId();
-                if (variantId == null && itemDto.getProductId() != null) {
-                    variantId = itemDto.getProductId();
-                }
-                if (variantId == null && itemDto.getQuote() != null && itemDto.getQuote().has("variantId")) {
-                    try {
-                        variantId = UUID.fromString(itemDto.getQuote().get("variantId").asText());
-                    } catch (Exception ignored) {}
-                }
-                if (variantId == null) {
-                    variantId = UUID.randomUUID();
-                }
-
-                String optionsSummary = itemDto.getOptionsSummary();
-                if (optionsSummary == null && itemDto.getOptions() != null && itemDto.getOptions().isTextual()) {
-                    optionsSummary = itemDto.getOptions().asText();
-                }
-
-                String displayProductName = itemDto.getProductName();
-                if (displayProductName == null || displayProductName.isBlank()) {
-                    displayProductName = "Món " + variantId.toString().substring(0, 6).toUpperCase();
-                }
-
-                KitchenTicketItem item = KitchenTicketItem.builder()
-                        .ticket(ticket)
-                        .tenantId(tenantId)
-                        .branchId(branchId)
-                        .orderId(request.getOrderId())
-                        .orderItemId(itemDto.getOrderItemId() != null ? itemDto.getOrderItemId() : UUID.randomUUID())
-                        .productName(displayProductName)
-                        .variantId(variantId)
-                        .variantName(itemDto.getVariantName())
-                        .quantity(Math.max(1, itemDto.getQuantity()))
-                        .optionsSummary(optionsSummary)
-                        .optionsJson(optionsJson)
-                        .note(itemDto.getNote())
-                        .status(KitchenItemStatus.QUEUED)
-                        .receivedAt(receivedAt)
-                        .build();
-                items.add(item);
+        for (KitchenReceiveItemDto itemDto : request.getItems()) {
+            if (itemDto.getOrderItemId() == null) {
+                throw new BadRequestException("Item orderItemId is required");
             }
+            if (itemDto.getQuantity() < 1) {
+                throw new BadRequestException("Item quantity must be at least 1 for orderItemId: " + itemDto.getOrderItemId());
+            }
+
+            String optionsJson = null;
+            if (itemDto.getOptions() != null) {
+                try {
+                    optionsJson = objectMapper.writeValueAsString(itemDto.getOptions());
+                } catch (Exception ignored) {}
+            } else if (itemDto.getQuote() != null && itemDto.getQuote().has("options")) {
+                try {
+                    optionsJson = objectMapper.writeValueAsString(itemDto.getQuote().get("options"));
+                } catch (Exception ignored) {}
+            }
+
+            // Strictly resolve variantId: check variantId first, then quote.variantId.
+            // Never fallback to productId and never generate random UUIDs.
+            UUID variantId = itemDto.getVariantId();
+            if (variantId == null && itemDto.getQuote() != null && itemDto.getQuote().has("variantId")) {
+                try {
+                    variantId = UUID.fromString(itemDto.getQuote().get("variantId").asText());
+                } catch (Exception ignored) {}
+            }
+            if (variantId == null) {
+                throw new BadRequestException("Valid variantId is required for item orderItemId: " + itemDto.getOrderItemId());
+            }
+
+            String optionsSummary = itemDto.getOptionsSummary();
+            if (optionsSummary == null && itemDto.getOptions() != null && itemDto.getOptions().isTextual()) {
+                optionsSummary = itemDto.getOptions().asText();
+            }
+
+            String displayProductName = itemDto.getProductName();
+            if (displayProductName == null || displayProductName.isBlank()) {
+                if (itemDto.getVariantName() != null && !itemDto.getVariantName().isBlank()) {
+                    displayProductName = itemDto.getVariantName();
+                } else {
+                    throw new BadRequestException("Product name is required for item orderItemId: " + itemDto.getOrderItemId());
+                }
+            }
+
+            KitchenTicketItem item = KitchenTicketItem.builder()
+                    .ticket(ticket)
+                    .tenantId(tenantId)
+                    .branchId(branchId)
+                    .orderId(request.getOrderId())
+                    .orderItemId(itemDto.getOrderItemId())
+                    .productName(displayProductName)
+                    .variantId(variantId)
+                    .variantName(itemDto.getVariantName())
+                    .quantity(itemDto.getQuantity())
+                    .optionsSummary(optionsSummary)
+                    .optionsJson(optionsJson)
+                    .note(itemDto.getNote())
+                    .status(KitchenItemStatus.QUEUED)
+                    .receivedAt(receivedAt)
+                    .build();
+            items.add(item);
         }
         ticket.setItems(items);
 
@@ -219,6 +238,10 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
                 .orElseThrow(() -> new ResourceNotFoundException("Kitchen ticket item not found: " + ticketItemId));
 
         KitchenItemStatus currentStatus = item.getStatus();
+        if (currentStatus == KitchenItemStatus.SERVED || currentStatus == KitchenItemStatus.CANCELLED) {
+            throw new BadRequestException("Cannot update status of item that is already " + currentStatus);
+        }
+
         KitchenItemStatus nextStatus;
 
         // One-touch progression determination
@@ -262,7 +285,7 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
                 .ticketItem(savedItem)
                 .fromStatus(currentStatus)
                 .toStatus(nextStatus)
-                .actorId(actorId != null ? actorId : UUID.randomUUID())
+                .actorId(actorId != null ? actorId : SYSTEM_ACTOR_ID)
                 .actorName(actorName != null ? actorName : "Kitchen Staff")
                 .isUndo(false)
                 .build();
@@ -270,20 +293,17 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
 
         // Evaluate overall ticket status
         KitchenTicket ticket = item.getTicket();
-        boolean allItemsDone = true;
-        boolean hasInProgress = false;
-
         List<KitchenTicketItem> siblingItems = kitchenTicketItemRepository.findByBranchIdAndTicketId(branchId, ticket.getId());
-        for (KitchenTicketItem sib : siblingItems) {
-            if (sib.getStatus() != KitchenItemStatus.DONE
-                    && sib.getStatus() != KitchenItemStatus.SERVED
-                    && sib.getStatus() != KitchenItemStatus.CANCELLED) {
-                allItemsDone = false;
-            }
-            if (sib.getStatus() == KitchenItemStatus.IN_PROGRESS) {
-                hasInProgress = true;
-            }
-        }
+
+        boolean allItemsDone = siblingItems.stream().allMatch(sib ->
+                sib.getStatus() == KitchenItemStatus.DONE
+                || sib.getStatus() == KitchenItemStatus.SERVED
+                || sib.getStatus() == KitchenItemStatus.CANCELLED);
+
+        boolean hasStarted = siblingItems.stream().anyMatch(sib ->
+                sib.getStatus() == KitchenItemStatus.IN_PROGRESS
+                || sib.getStatus() == KitchenItemStatus.DONE
+                || sib.getStatus() == KitchenItemStatus.SERVED);
 
         boolean ticketReady = false;
         if (allItemsDone && ticket.getStatus() != KitchenTicketStatus.READY && ticket.getStatus() != KitchenTicketStatus.SERVED) {
@@ -291,7 +311,7 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
             ticket.setCompletedAt(now);
             kitchenTicketRepository.save(ticket);
             ticketReady = true;
-        } else if (hasInProgress && ticket.getStatus() == KitchenTicketStatus.QUEUED) {
+        } else if (hasStarted && ticket.getStatus() == KitchenTicketStatus.QUEUED) {
             ticket.setStatus(KitchenTicketStatus.IN_PROGRESS);
             if (ticket.getStartedAt() == null) {
                 ticket.setStartedAt(now);
@@ -385,17 +405,43 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
                 .ticketItem(savedItem)
                 .fromStatus(currentStatus)
                 .toStatus(previousStatus)
-                .actorId(actorId != null ? actorId : UUID.randomUUID())
+                .actorId(actorId != null ? actorId : SYSTEM_ACTOR_ID)
                 .actorName(actorName != null ? actorName : "Kitchen Staff")
                 .isUndo(true)
                 .build();
         kitchenStatusHistoryRepository.save(history);
 
-        // Roll back ticket status if it was READY
+        // Roll back ticket status accurately based on sibling items
         KitchenTicket ticket = item.getTicket();
-        if (ticket.getStatus() == KitchenTicketStatus.READY) {
+        List<KitchenTicketItem> siblings = kitchenTicketItemRepository.findByBranchIdAndTicketId(branchId, ticket.getId());
+
+        boolean allQueued = siblings.stream().allMatch(s ->
+                s.getStatus() == KitchenItemStatus.QUEUED || s.getStatus() == KitchenItemStatus.CANCELLED);
+        boolean allServed = siblings.stream().allMatch(s ->
+                s.getStatus() == KitchenItemStatus.SERVED || s.getStatus() == KitchenItemStatus.CANCELLED);
+        boolean allDoneOrServed = siblings.stream().allMatch(s ->
+                s.getStatus() == KitchenItemStatus.DONE || s.getStatus() == KitchenItemStatus.SERVED || s.getStatus() == KitchenItemStatus.CANCELLED);
+
+        if (allQueued) {
+            ticket.setStatus(KitchenTicketStatus.QUEUED);
+            ticket.setStartedAt(null);
+            ticket.setCompletedAt(null);
+            ticket.setServedAt(null);
+            kitchenTicketRepository.save(ticket);
+        } else if (allServed) {
+            ticket.setStatus(KitchenTicketStatus.SERVED);
+            kitchenTicketRepository.save(ticket);
+        } else if (allDoneOrServed) {
+            ticket.setStatus(KitchenTicketStatus.READY);
+            ticket.setServedAt(null);
+            if (ticket.getCompletedAt() == null) {
+                ticket.setCompletedAt(Instant.now());
+            }
+            kitchenTicketRepository.save(ticket);
+        } else {
             ticket.setStatus(KitchenTicketStatus.IN_PROGRESS);
             ticket.setCompletedAt(null);
+            ticket.setServedAt(null);
             kitchenTicketRepository.save(ticket);
         }
 
@@ -453,7 +499,7 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
                 .ticketItem(savedItem)
                 .fromStatus(previousStatus)
                 .toStatus(KitchenItemStatus.SERVED)
-                .actorId(actorId != null ? actorId : UUID.randomUUID())
+                .actorId(actorId != null ? actorId : SYSTEM_ACTOR_ID)
                 .actorName(actorName != null ? actorName : "Cashier Staff")
                 .isUndo(false)
                 .build();
@@ -513,7 +559,7 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
                         .ticketItem(item)
                         .fromStatus(item.getPreviousStatus())
                         .toStatus(KitchenItemStatus.SERVED)
-                        .actorId(actorId != null ? actorId : UUID.randomUUID())
+                        .actorId(actorId != null ? actorId : SYSTEM_ACTOR_ID)
                         .actorName(actorName != null ? actorName : "Cashier Staff")
                         .isUndo(false)
                         .build();
@@ -564,7 +610,14 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
             else if (t.getStatus() == KitchenTicketStatus.IN_PROGRESS) inProgress++;
             else if (t.getStatus() == KitchenTicketStatus.READY) ready++;
 
-            Instant endInstant = (t.getCompletedAt() != null) ? t.getCompletedAt() : now;
+            Instant endInstant;
+            if (t.getServedAt() != null) {
+                endInstant = t.getServedAt();
+            } else if (t.getCompletedAt() != null) {
+                endInstant = t.getCompletedAt();
+            } else {
+                endInstant = now;
+            }
             long waitingSec = Duration.between(t.getReceivedAt(), endInstant).getSeconds();
             int threshold = t.getWarningThresholdMinutes() != null ? t.getWarningThresholdMinutes() : 15;
             if (t.getStatus() != KitchenTicketStatus.SERVED && t.getStatus() != KitchenTicketStatus.CANCELLED

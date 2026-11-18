@@ -24,7 +24,17 @@ public class KitchenTicketMapper {
         }
 
         Instant now = Instant.now();
-        Instant endInstant = (ticket.getCompletedAt() != null) ? ticket.getCompletedAt() : now;
+        Instant endInstant;
+        if (ticket.getServedAt() != null) {
+            endInstant = ticket.getServedAt();
+        } else if (ticket.getCompletedAt() != null) {
+            endInstant = ticket.getCompletedAt();
+        } else if (ticket.getStatus() == KitchenTicketStatus.CANCELLED && ticket.getUpdatedAt() != null) {
+            endInstant = ticket.getUpdatedAt();
+        } else {
+            endInstant = now;
+        }
+
         long waitingSeconds = Duration.between(ticket.getReceivedAt(), endInstant).getSeconds();
         if (waitingSeconds < 0) {
             waitingSeconds = 0;
