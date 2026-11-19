@@ -3,6 +3,7 @@ package com.bf.kitchen.internal.dto;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -24,7 +25,10 @@ public class KitchenReceiveItemDto {
     private UUID productId;
     private UUID categoryId;
     private UUID variantId;
+
+    @NotBlank(message = "productName is required")
     private String productName;
+
     private String variantName;
 
     @Min(value = 1, message = "Quantity must be at least 1")

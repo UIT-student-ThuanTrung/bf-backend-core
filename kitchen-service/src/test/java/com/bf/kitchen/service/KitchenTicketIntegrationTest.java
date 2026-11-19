@@ -494,4 +494,25 @@ class KitchenTicketIntegrationTest {
         assertThat(revertedTicket.getItems().get(0).getStatus()).isEqualTo(KitchenItemStatus.DONE);
         assertThat(revertedTicket.getStatus()).isEqualTo(KitchenTicketStatus.READY);
     }
+
+    @Test
+    @DisplayName("TC-13: Từ chối tiếp nhận món khi thiếu productName (không fallback sang variantName)")
+    void shouldRejectWhenMissingProductName() {
+        KitchenReceiveRequest request = KitchenReceiveRequest.builder()
+                .eventId(UUID.randomUUID())
+                .orderId(UUID.randomUUID())
+                .ticketId(UUID.randomUUID())
+                .prepAreaId(prepAreaId)
+                .items(List.of(KitchenReceiveItemDto.builder()
+                        .orderItemId(UUID.randomUUID())
+                        .variantId(UUID.randomUUID())
+                        .variantName("Size L")
+                        .quantity(1)
+                        .build()))
+                .build();
+
+        assertThatThrownBy(() -> kitchenTicketService.receiveTicket(branchId, request))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Product name is required");
+    }
 }

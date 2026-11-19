@@ -163,11 +163,7 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
 
             String displayProductName = itemDto.getProductName();
             if (displayProductName == null || displayProductName.isBlank()) {
-                if (itemDto.getVariantName() != null && !itemDto.getVariantName().isBlank()) {
-                    displayProductName = itemDto.getVariantName();
-                } else {
-                    throw new BadRequestException("Product name is required for item orderItemId: " + itemDto.getOrderItemId());
-                }
+                throw new BadRequestException("Product name is required for item orderItemId: " + itemDto.getOrderItemId());
             }
 
             KitchenTicketItem item = KitchenTicketItem.builder()
