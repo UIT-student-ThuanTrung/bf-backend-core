@@ -240,7 +240,7 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
 
         KitchenItemStatus nextStatus;
 
-        // One-touch progression determination
+        // One-touch progression determination - thực hiện cho các món ăn làm sẵn chỉ cần lấy ra và phục vụ
         if (targetStatus != null) {
             nextStatus = targetStatus;
         } else {
@@ -304,6 +304,9 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
         boolean ticketReady = false;
         if (allItemsDone && ticket.getStatus() != KitchenTicketStatus.READY && ticket.getStatus() != KitchenTicketStatus.SERVED) {
             ticket.setStatus(KitchenTicketStatus.READY);
+            if (ticket.getStartedAt() == null) {
+                ticket.setStartedAt(now);
+            }
             ticket.setCompletedAt(now);
             kitchenTicketRepository.save(ticket);
             ticketReady = true;
@@ -436,6 +439,14 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
             kitchenTicketRepository.save(ticket);
         } else {
             ticket.setStatus(KitchenTicketStatus.IN_PROGRESS);
+            if (ticket.getStartedAt() == null) {
+                Instant earliestStart = siblings.stream()
+                        .map(KitchenTicketItem::getStartedAt)
+                        .filter(Objects::nonNull)
+                        .min(Instant::compareTo)
+                        .orElse(Instant.now());
+                ticket.setStartedAt(earliestStart);
+            }
             ticket.setCompletedAt(null);
             ticket.setServedAt(null);
             kitchenTicketRepository.save(ticket);

@@ -515,4 +515,45 @@ class KitchenTicketIntegrationTest {
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("Product name is required");
     }
+
+    @Test
+    @DisplayName("TC-14: Khi vé chuyển IN_PROGRESS từ Undo, đảm bảo startedAt được gán nếu trước đó null")
+    void shouldEnsureTicketStartedAtIsNotNullWhenUndoneToInProgress() {
+        UUID ticketId = UUID.randomUUID();
+        UUID item1Id = UUID.randomUUID();
+        UUID item2Id = UUID.randomUUID();
+
+        KitchenReceiveRequest request = KitchenReceiveRequest.builder()
+                .eventId(UUID.randomUUID())
+                .orderId(UUID.randomUUID())
+                .ticketId(ticketId)
+                .prepAreaId(prepAreaId)
+                .items(List.of(
+                        KitchenReceiveItemDto.builder().orderItemId(item1Id).variantId(UUID.randomUUID()).productName("Bánh 1").quantity(1).build(),
+                        KitchenReceiveItemDto.builder().orderItemId(item2Id).variantId(UUID.randomUUID()).productName("Bánh 2").quantity(1).build()
+                ))
+                .build();
+
+        kitchenTicketService.receiveTicket(branchId, request);
+        KitchenTicketResponse ticket = kitchenTicketService.getTicketById(branchId, ticketId);
+        UUID ticketItem1Id = ticket.getItems().get(0).getId();
+        UUID ticketItem2Id = ticket.getItems().get(1).getId();
+
+        // 1. Chuyển Item 1 sang IN_PROGRESS rồi sang DONE
+        kitchenTicketService.transitionItemStatus(branchId, ticketItem1Id, KitchenItemStatus.IN_PROGRESS, null, null);
+        kitchenTicketService.transitionItemStatus(branchId, ticketItem1Id, KitchenItemStatus.DONE, null, null);
+
+        // 2. Chuyển Item 2 sang DONE -> Vé chuyển sang READY
+        kitchenTicketService.transitionItemStatus(branchId, ticketItem2Id, KitchenItemStatus.IN_PROGRESS, null, null);
+        kitchenTicketService.transitionItemStatus(branchId, ticketItem2Id, KitchenItemStatus.DONE, null, null);
+        assertThat(kitchenTicketService.getTicketById(branchId, ticketId).getStatus()).isEqualTo(KitchenTicketStatus.READY);
+
+        // 3. Hoàn tác Item 2 từ DONE về IN_PROGRESS -> Vé quay về IN_PROGRESS
+        kitchenTicketService.undoItemStatus(branchId, ticketItem2Id, null, null);
+        KitchenTicketResponse revertedTicket = kitchenTicketService.getTicketById(branchId, ticketId);
+
+        assertThat(revertedTicket.getStatus()).isEqualTo(KitchenTicketStatus.IN_PROGRESS);
+        assertThat(revertedTicket.getStartedAt()).isNotNull();
+        assertThat(revertedTicket.getCompletedAt()).isNull();
+    }
 }
