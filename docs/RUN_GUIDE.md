@@ -13,11 +13,15 @@ Tài liệu này hướng dẫn chi tiết quy trình khởi động toàn bộ 
 | **`order-service`** | Spring Boot Web | `8082` | Quản lý đơn hàng (Đã cấu hình routing & DB `order_db`) |
 | **`auth-service`** | Spring Boot Web (JPA + Security) | `8083` | Đăng ký gian hàng, nhân viên PIN, cấp RSA-256 JWT, JWKS, cô lập tenant |
 | **`recipe-service`** | Spring Boot Web (JPA + Security) | `8084` | Quản lý định lượng & công thức BOM sản phẩm (`recipe_db`), UoM conversion, deduction preview |
+| **`table-service`** | Spring Boot Web (JPA + Redis) | `8085` | Quản lý khu vực, sơ đồ bàn ăn (`table_db`) & WebSocket bàn |
+| **`kitchen-service`** | Spring Boot Web | `8086` | Quản lý trạm bếp, chế biến KDS (`kitchen_db`) & WebSocket bếp |
+| **`cashflow-service`** | Spring Boot Web | `8087` | Quản lý dòng tiền, sổ quỹ và ca làm việc (`cashflow_db`) |
+| **`inventory-service`** | Spring Boot Web (JDBC) | `8089` | Quản lý kho hàng, nhập xuất, kiểm kê (`inventory_db`) |
 | **`common-library`** | Java Library (Gradle module) | - | Module dùng chung: `TenantContextHolder` quản lý context ThreadLocal |
-| **`bf-postgres`** | PostgreSQL 15 | `5432` | Cơ sở dữ liệu quan hệ (`auth_db`, `catalog_db`, `order_db`, `recipe_db`) |
-| **`bf-redis`** | Redis 7 | `6379` | Token Bucket Rate Limiting & Cache |
+| **`bf-postgres`** | PostgreSQL 15 | `5432` | Cơ sở dữ liệu quan hệ (Database-per-Service) |
+| **`bf-redis`** | Redis 7 | `6379` | Token Bucket Rate Limiting, Cache & WebSocket Pub/Sub |
 | **`bf-rabbitmq`** | RabbitMQ 3.12 | `5672` / `15672` | AMQP Message Broker & Dashboard quản trị UI |
-| **`bf-adminer`** | Adminer Web UI | `8085` | Giao diện quản lý Database qua trình duyệt |
+| **`bf-adminer`** | Adminer Web UI | `8088` | Giao diện quản lý Database qua trình duyệt |
 
 ---
 
