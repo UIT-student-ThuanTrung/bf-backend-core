@@ -322,4 +322,47 @@ public class TableServiceImpl implements TableService {
         java.util.Optional<String> lockHolder = tableLockService.getLockHolder(table.getId(), table.getTenantId(), table.getBranchId());
         return tableMapper.toTableResponse(table, lockHolder.isPresent(), lockHolder.orElse(null));
     }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TableAuthority verifyTable(UUID tableId, UUID tenantId, UUID branchId) {
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
+        DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Dining table not found: " + tableId));
+        return new TableAuthority(table.getId(), table.getTenantId(), table.getBranchId(), table.isActive(), table.getStatus().name());
+    }
+
+    @Override
+    @Transactional
+    public DurableAck receiveTableEvent(TableEventRequest request, UUID tenantId, UUID branchId) {
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
+        DiningTable table = diningTableRepository.findByIdAndBranchId(request.tableId(), effectiveBranchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Dining table not found: " + request.tableId()));
+
+        long currentEpoch = table.getClaimEpoch() != null ? table.getClaimEpoch() : 0L;
+        int currentVersion = table.getOrderVersion() != null ? table.getOrderVersion() : 0;
+
+        if (request.claimEpoch() > currentEpoch || (request.claimEpoch() == currentEpoch && request.orderVersion() >= currentVersion)) {
+            table.setClaimEpoch(request.claimEpoch());
+            table.setOrderVersion(request.orderVersion());
+            TableStatus newStatus = TableStatus.valueOf(request.status());
+            table.setStatus(newStatus);
+            if (newStatus == TableStatus.OCCUPIED) {
+                table.setCurrentOrderId(request.orderId());
+                table.setOccupiedAt(request.occurredAt());
+            } else if (newStatus == TableStatus.AVAILABLE) {
+                table.setCurrentOrderId(null);
+                table.setCurrentOrderCode(null);
+                table.setCurrentAmount(BigDecimal.ZERO);
+                table.setOccupiedAt(null);
+            }
+            DiningTable saved = diningTableRepository.save(table);
+            tableRealtimePublisher.broadcastTableChange(toEnhancedTableResponse(saved));
+        } else {
+            log.warn("[FENCE STALE] Ignored stale TableEvent eventId={} for tableId={}, current epoch={}, version={}, incoming epoch={}, version={}",
+                    request.eventId(), table.getId(), currentEpoch, currentVersion, request.claimEpoch(), request.orderVersion());
+        }
+
+        return new DurableAck(request.eventId(), true);
+    }
 }

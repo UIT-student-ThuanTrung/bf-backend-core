@@ -61,8 +61,25 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
     @Override public void deliver(String target, String storedPayload) {
         var payload = json.readTree(storedPayload);
         UUID eventId = UUID.fromString(payload.path("eventId").asText());
-        String action = "KITCHEN".equals(target) && "TAKEAWAY".equals(payload.path("orderType").asText())
-                ? "receive-takeaway" : "receive";
+        if ("CASHFLOW".equals(target)) {
+            var ack = call("cashflow", "receive", payload, DurableAck.class);
+            if (!ack.durable() || !eventId.equals(ack.eventId())) throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
+            return;
+        }
+        String action;
+        if ("KITCHEN".equals(target)) {
+            if ("ITEM_CANCELLED".equals(payload.path("action").asText())) {
+                action = "cancel-item";
+            } else if ("TABLE_MOVED".equals(payload.path("action").asText())) {
+                action = "move-table";
+            } else if ("TAKEAWAY".equals(payload.path("orderType").asText())) {
+                action = "receive-takeaway";
+            } else {
+                action = "receive";
+            }
+        } else {
+            action = "receive";
+        }
         var ack = call(target.toLowerCase(Locale.ROOT), action, payload, DurableAck.class);
         if (!ack.durable() || !eventId.equals(ack.eventId())) throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
     }

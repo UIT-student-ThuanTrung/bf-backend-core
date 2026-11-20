@@ -129,6 +129,63 @@ public class OrderRepository {
                 sql.update("INSERT INTO order_send_parts VALUES(?,?,?,?,?,?,?,?,?,?::jsonb)", part.partId(), scope.tenantId(), scope.branchId(),
                         order.orderId(), batch.batchId(), part.orderItemId(), part.ticketId(), part.prepAreaId(), part.quantity(), encode(part.references()));
         }
+
+        if (order.orderDiscount() != null) {
+            var od = order.orderDiscount();
+            sql.update("""
+                INSERT INTO order_discounts(order_id, tenant_id, branch_id, discount_type, requested_value, reason, basis,
+                    amount_before_clamp, applied_amount, clamped, created_by, created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT (tenant_id, branch_id, order_id) DO UPDATE SET
+                    discount_type=excluded.discount_type, requested_value=excluded.requested_value,
+                    reason=excluded.reason, basis=excluded.basis, amount_before_clamp=excluded.amount_before_clamp,
+                    applied_amount=excluded.applied_amount, clamped=excluded.clamped
+                """, order.orderId(), scope.tenantId(), scope.branchId(), od.type().name(), od.requestedValue(),
+                od.reason(), od.basis(), od.amountBeforeClamp(), od.appliedAmount(), od.clamped(),
+                od.createdBy(), java.sql.Timestamp.from(od.createdAt()));
+        } else {
+            sql.update("DELETE FROM order_discounts WHERE tenant_id=? AND branch_id=? AND order_id=?",
+                    scope.tenantId(), scope.branchId(), order.orderId());
+        }
+
+        sql.update("DELETE FROM order_line_discounts WHERE tenant_id=? AND branch_id=? AND order_id=?",
+                scope.tenantId(), scope.branchId(), order.orderId());
+        for (var ld : order.lineDiscounts()) {
+            sql.update("""
+                INSERT INTO order_line_discounts(order_item_id, order_id, tenant_id, branch_id, discount_type, requested_value,
+                    reason, basis, amount_before_clamp, applied_amount, allocated_order_discount, total_discount,
+                    remaining_gross, clamped, created_by, created_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """, ld.orderItemId(), order.orderId(), scope.tenantId(), scope.branchId(), ld.type().name(),
+                ld.requestedValue(), ld.reason(), ld.basis(), ld.amountBeforeClamp(), ld.appliedAmount(),
+                ld.allocatedOrderDiscount(), ld.totalDiscount(), ld.remainingGross(), ld.clamped(),
+                ld.createdBy(), java.sql.Timestamp.from(ld.createdAt()));
+        }
+
+        if (order.serviceFee() != null) {
+            var sf = order.serviceFee();
+            sql.update("""
+                INSERT INTO order_service_fees(order_id, tenant_id, branch_id, mode, policy_version, rate, basis,
+                    basis_label, amount, applied_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT (tenant_id, branch_id, order_id) DO UPDATE SET
+                    mode=excluded.mode, policy_version=excluded.policy_version, rate=excluded.rate,
+                    basis=excluded.basis, basis_label=excluded.basis_label, amount=excluded.amount,
+                    applied_at=excluded.applied_at
+                """, order.orderId(), scope.tenantId(), scope.branchId(), sf.mode().name(), sf.policyVersion(),
+                sf.rate(), sf.basis(), sf.basisLabel(), sf.amount(), java.sql.Timestamp.from(sf.appliedAt()));
+        }
+
+        for (var p : order.payments()) {
+            sql.update("""
+                INSERT INTO order_payments(payment_id, tenant_id, branch_id, order_id, payment_method, amount, status,
+                    transaction_reference, paid_by, paid_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT (payment_id) DO UPDATE SET status=excluded.status
+                """, p.paymentId(), scope.tenantId(), scope.branchId(), order.orderId(), p.paymentMethod(),
+                p.amount(), p.status(), p.transactionReference(), p.paidBy(), java.sql.Timestamp.from(p.paidAt()));
+        }
+
         return new Stored(order, expectedVersion + 1, epoch);
     }
 
@@ -152,10 +209,43 @@ public class OrderRepository {
                     return new Order.Batch(batchId, rs.getTimestamp("committed_at").toInstant(), parts,
                             decode(rs.getString("financial_snapshot"), VatCalculator.Snapshot.class));
                 }, scope.tenantId(), scope.branchId(), id);
+
+        var orderDiscountRows = sql.query("SELECT * FROM order_discounts WHERE tenant_id=? AND branch_id=? AND order_id=?",
+                (rs, n) -> new Order.OrderDiscount(ManualDiscountCalculator.AdjustmentType.valueOf(rs.getString("discount_type")),
+                        rs.getBigDecimal("requested_value"), rs.getString("reason"), rs.getBigDecimal("basis"),
+                        rs.getBigDecimal("amount_before_clamp"), rs.getBigDecimal("applied_amount"),
+                        rs.getBoolean("clamped"), rs.getObject("created_by", UUID.class),
+                        rs.getTimestamp("created_at").toInstant()), scope.tenantId(), scope.branchId(), id);
+        var orderDiscount = orderDiscountRows.isEmpty() ? null : orderDiscountRows.getFirst();
+
+        var lineDiscounts = sql.query("SELECT * FROM order_line_discounts WHERE tenant_id=? AND branch_id=? AND order_id=?",
+                (rs, n) -> new Order.LineDiscount(rs.getObject("order_item_id", UUID.class),
+                        ManualDiscountCalculator.AdjustmentType.valueOf(rs.getString("discount_type")),
+                        rs.getBigDecimal("requested_value"), rs.getString("reason"), rs.getBigDecimal("basis"),
+                        rs.getBigDecimal("amount_before_clamp"), rs.getBigDecimal("applied_amount"),
+                        rs.getBigDecimal("allocated_order_discount"), rs.getBigDecimal("total_discount"),
+                        rs.getBigDecimal("remaining_gross"), rs.getBoolean("clamped"),
+                        rs.getObject("created_by", UUID.class), rs.getTimestamp("created_at").toInstant()),
+                scope.tenantId(), scope.branchId(), id);
+
+        var feeRows = sql.query("SELECT * FROM order_service_fees WHERE tenant_id=? AND branch_id=? AND order_id=?",
+                (rs, n) -> new Order.ServiceFee(ServiceFeeCalculator.Mode.valueOf(rs.getString("mode")),
+                        rs.getString("policy_version"), rs.getBigDecimal("rate"), rs.getBigDecimal("basis"),
+                        rs.getString("basis_label"), rs.getBigDecimal("amount"),
+                        rs.getTimestamp("applied_at").toInstant()), scope.tenantId(), scope.branchId(), id);
+        var serviceFee = feeRows.isEmpty() ? null : feeRows.getFirst();
+
+        var payments = sql.query("SELECT * FROM order_payments WHERE tenant_id=? AND branch_id=? AND order_id=? ORDER BY paid_at,payment_id",
+                (rs, n) -> new Order.Payment(rs.getObject("payment_id", UUID.class), rs.getString("payment_method"),
+                        rs.getBigDecimal("amount"), rs.getString("status"), rs.getString("transaction_reference"),
+                        rs.getObject("paid_by", UUID.class), rs.getTimestamp("paid_at").toInstant()),
+                scope.tenantId(), scope.branchId(), id);
+
         var order = header.order();
         return new Stored(Order.restore(id, scope.tenantId(), scope.branchId(), order.shiftId(), order.tableId(), order.createdBy(),
                 order.createdAt(), order.source(), order.status(), order.holdsTable(), items, batches, order.paidSnapshot(),
-                order.orderType(), order.queueNo(), order.queueContext()), header.version(), header.claimEpoch());
+                order.orderType(), order.queueNo(), order.queueContext(), orderDiscount, lineDiscounts, serviceFee, payments),
+                header.version(), header.claimEpoch());
     }
     private Stored header(ResultSet rs) throws SQLException {
         var order = Order.restore(rs.getObject("order_id", UUID.class), rs.getObject("tenant_id", UUID.class), rs.getObject("branch_id", UUID.class),

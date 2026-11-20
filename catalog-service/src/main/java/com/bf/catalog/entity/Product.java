@@ -54,6 +54,13 @@ public class Product extends BaseTenantEntity {
     private boolean isTopping = false;
 
     @Builder.Default
+    @Column(name = "vat_rate", nullable = false, precision = 5, scale = 2)
+    private BigDecimal vatRate = new BigDecimal("8.00");
+
+    @Column(name = "prep_area_id")
+    private UUID prepAreaId;
+
+    @Builder.Default
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 30)
     private ProductStatus status = ProductStatus.ACTIVE;

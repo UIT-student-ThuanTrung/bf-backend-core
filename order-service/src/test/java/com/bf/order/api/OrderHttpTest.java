@@ -33,6 +33,7 @@ class OrderHttpTest {
     @Autowired WebApplicationContext context;
     @Autowired JsonMapper json;
     @MockitoBean OrderService service;
+    @MockitoBean com.bf.order.print.ReceiptPrintService printService;
     @MockitoBean OrderDatabaseRoleGuard guard;
     @MockitoBean OrderSchemaGuard schemaGuard;
     MockMvc mvc;
@@ -115,7 +116,7 @@ class OrderHttpTest {
     @Test void waiterCannotInvokePaymentOrInternalKitchenAndUnauthenticatedCannotRead() throws Exception {
         mvc.perform(get("/api/v1/orders/"+id)).andExpect(status().isUnauthorized());
         mvc.perform(trusted(post("/internal/orders/"+id+"/paid"),"WAITER")).andExpect(status().isForbidden());
-        mvc.perform(trusted(post("/api/v1/orders/"+id+"/pay"),"WAITER")).andExpect(status().isNotFound());
+        mvc.perform(trusted(post("/api/v1/orders/"+id+"/pay"),"WAITER")).andExpect(status().isForbidden());
         mvc.perform(trusted(get("/api/v1/orders/"+id),"KITCHEN")).andExpect(status().isForbidden());
         verifyNoInteractions(service);
     }

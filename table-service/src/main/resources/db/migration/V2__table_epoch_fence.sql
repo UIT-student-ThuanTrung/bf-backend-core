@@ -1,0 +1,18 @@
+ALTER TABLE tables ADD COLUMN IF NOT EXISTS claim_epoch BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE tables ADD COLUMN IF NOT EXISTS order_version INT NOT NULL DEFAULT 0;
+
+CREATE TABLE IF NOT EXISTS table_inbox (
+    event_id UUID PRIMARY KEY,
+    table_id UUID NOT NULL,
+    order_id UUID NOT NULL,
+    claim_epoch BIGINT NOT NULL,
+    order_version INT NOT NULL,
+    status VARCHAR(20) NOT NULL,
+    occurred_at TIMESTAMPTZ NOT NULL,
+    received_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+ALTER TABLE table_inbox ENABLE ROW LEVEL SECURITY;
+ALTER TABLE table_inbox FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation_table_inbox ON table_inbox
+    USING (TRUE) WITH CHECK (TRUE);

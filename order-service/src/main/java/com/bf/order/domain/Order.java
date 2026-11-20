@@ -81,7 +81,23 @@ public final class Order {
         }
     }
 
-    private final UUID orderId, tenantId, branchId, shiftId, tableId, createdBy;
+    public record OrderDiscount(ManualDiscountCalculator.AdjustmentType type, BigDecimal requestedValue,
+                                String reason, BigDecimal basis, BigDecimal amountBeforeClamp,
+                                BigDecimal appliedAmount, boolean clamped, UUID createdBy, Instant createdAt) {}
+
+    public record LineDiscount(UUID orderItemId, ManualDiscountCalculator.AdjustmentType type, BigDecimal requestedValue,
+                               String reason, BigDecimal basis, BigDecimal amountBeforeClamp,
+                               BigDecimal appliedAmount, BigDecimal allocatedOrderDiscount, BigDecimal totalDiscount,
+                               BigDecimal remainingGross, boolean clamped, UUID createdBy, Instant createdAt) {}
+
+    public record ServiceFee(ServiceFeeCalculator.Mode mode, String policyVersion, BigDecimal rate,
+                             BigDecimal basis, String basisLabel, BigDecimal amount, Instant appliedAt) {}
+
+    public record Payment(UUID paymentId, String paymentMethod, BigDecimal amount, String status,
+                          String transactionReference, UUID paidBy, Instant paidAt) {}
+
+    private final UUID orderId, tenantId, branchId, shiftId, createdBy;
+    private UUID tableId;
     private final Instant createdAt;
     private final Source source;
     private final Type orderType;
@@ -92,6 +108,10 @@ public final class Order {
     private VatCalculator.Snapshot paidSnapshot;
     private final LinkedHashMap<UUID, Item> items = new LinkedHashMap<>();
     private final List<Batch> batches = new ArrayList<>();
+    private OrderDiscount orderDiscount;
+    private final LinkedHashMap<UUID, LineDiscount> lineDiscounts = new LinkedHashMap<>();
+    private ServiceFee serviceFee;
+    private final List<Payment> payments = new ArrayList<>();
 
     public Order(UUID orderId, UUID tenantId, UUID branchId, OpenShift shift, UUID tableId,
                  UUID actor, Instant now, Source source) {
@@ -153,10 +173,51 @@ public final class Order {
         order.queueNo = queueNo; order.queueContext = queueContext;
         return order;
     }
+    public static Order restore(UUID id, UUID tenant, UUID branch, UUID shift, UUID table,
+                                UUID actor, Instant created, Source source, Status status, boolean holds,
+                                List<Item> items, List<Batch> batches, VatCalculator.Snapshot paidSnapshot,
+                                Type type, String queueNo, TakeawayPolicy.QueueContext queueContext,
+                                OrderDiscount orderDiscount, List<LineDiscount> lineDiscounts,
+                                ServiceFee serviceFee, List<Payment> payments) {
+        var order = restore(id, tenant, branch, shift, table, actor, created, source, status, holds, items, batches,
+                paidSnapshot, type, queueNo, queueContext);
+        order.orderDiscount = orderDiscount;
+        if (lineDiscounts != null) {
+            for (var ld : lineDiscounts) order.lineDiscounts.put(ld.orderItemId(), ld);
+        }
+        order.serviceFee = serviceFee;
+        if (payments != null) {
+            order.payments.addAll(payments);
+        }
+        return order;
+    }
+    public OrderDiscount orderDiscount() { return orderDiscount; }
+    public List<LineDiscount> lineDiscounts() { return List.copyOf(lineDiscounts.values()); }
+    public ServiceFee serviceFee() { return serviceFee; }
+    public List<Payment> payments() { return List.copyOf(payments); }
+    public BigDecimal finalPayable() {
+        return totals().gross().add(serviceFee != null ? serviceFee.amount() : BigDecimal.ZERO);
+    }
+    public BigDecimal paidTotal() {
+        return payments.stream().filter(p -> "COMPLETED".equals(p.status()))
+                .map(Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
+    public BigDecimal balanceDue() {
+        return finalPayable().subtract(paidTotal()).max(BigDecimal.ZERO);
+    }
     public VatCalculator.Snapshot totals() {
         if (paidSnapshot != null) return paidSnapshot;
-        return VatCalculator.calculate(items.values().stream().filter(i -> i.status() != Progress.CANCELLED)
-                .map(i -> new VatCalculator.Basis(i.orderItemId(), i.quote().gross(i.quantity()), i.quote().vatRate())).toList());
+        var activeItems = items.values().stream().filter(i -> i.status() != Progress.CANCELLED).toList();
+        if (lineDiscounts.isEmpty() && orderDiscount == null) {
+            return VatCalculator.calculate(activeItems.stream()
+                    .map(i -> new VatCalculator.Basis(i.orderItemId(), i.quote().gross(i.quantity()), i.quote().vatRate())).toList());
+        }
+        return VatCalculator.calculate(activeItems.stream()
+                .map(i -> {
+                    var ld = lineDiscounts.get(i.orderItemId());
+                    BigDecimal remaining = ld != null ? ld.remainingGross() : i.quote().gross(i.quantity());
+                    return new VatCalculator.Basis(i.orderItemId(), remaining, i.quote().vatRate());
+                }).toList());
     }
 
     public void add(Item item) {
@@ -231,6 +292,128 @@ public final class Order {
             throw OrderFailure.conflict("PAYMENT_TOTAL_MISMATCH");
         paidSnapshot = totals(); status = Status.PAID;
     }
+    public void applyDiscounts(ManualDiscountCalculator.AdjustmentInput orderAdj,
+                               List<ManualDiscountCalculator.LineAdjustment> lineAdjs,
+                               UUID actor, Instant now) {
+        requireFinancialEdit();
+        if (!payments.isEmpty()) throw OrderFailure.conflict("CANNOT_MODIFY_DISCOUNT_AFTER_PAYMENT");
+
+        var lines = items.values().stream().filter(i -> i.status() != Progress.CANCELLED).map(i -> {
+            var options = i.quote().options().stream()
+                    .map(o -> new ManualDiscountCalculator.OptionInput(o.optionItemId(), o.priceDeltaSnapshot(), true))
+                    .toList();
+            return new ManualDiscountCalculator.LineInput(i.orderItemId(), i.quantity(), i.quote().unitPriceSnapshot(),
+                    true, options, true);
+        }).toList();
+
+        var input = new ManualDiscountCalculator.CalculationInput(lines, lineAdjs != null ? lineAdjs : List.of(),
+                orderAdj != null ? new ManualDiscountCalculator.OrderAdjustment(orderAdj) : null);
+        var breakdown = ManualDiscountCalculator.calculate(input);
+
+        lineDiscounts.clear();
+        for (var lr : breakdown.lines()) {
+            if (lr.lineAdjustment() != null || lr.allocatedOrderDiscount().signum() > 0) {
+                var adjReq = lr.lineAdjustment() != null ? lr.lineAdjustment().request() : null;
+                var type = adjReq != null ? adjReq.type() : ManualDiscountCalculator.AdjustmentType.AMOUNT;
+                var reqVal = adjReq != null ? adjReq.requestedValue() : BigDecimal.ZERO;
+                var reason = adjReq != null ? adjReq.reason() : (orderAdj != null ? orderAdj.reason() : "ORDER_DISCOUNT");
+                var basis = lr.lineAdjustment() != null ? lr.lineAdjustment().basis() : lr.eligibleGross();
+                var beforeClamp = lr.lineAdjustment() != null ? lr.lineAdjustment().amountBeforeClamp() : BigDecimal.ZERO;
+                var applied = lr.lineAdjustment() != null ? lr.lineAdjustment().applied() : BigDecimal.ZERO;
+                boolean clamped = lr.lineAdjustment() != null && lr.lineAdjustment().clamped();
+                lineDiscounts.put(lr.orderItemId(), new LineDiscount(lr.orderItemId(), type, reqVal, reason, basis,
+                        beforeClamp, applied, lr.allocatedOrderDiscount(), lr.totalDiscount(), lr.remainingGross(),
+                        clamped, actor, now));
+            }
+        }
+
+        if (breakdown.orderDiscountEvaluation() != null) {
+            var oe = breakdown.orderDiscountEvaluation();
+            orderDiscount = new OrderDiscount(oe.request().type(), oe.request().requestedValue(), oe.request().reason(),
+                    oe.basis(), oe.amountBeforeClamp(), oe.applied(), oe.clamped(), actor, now);
+        } else {
+            orderDiscount = null;
+        }
+
+        if (serviceFee != null && serviceFee.mode() == ServiceFeeCalculator.Mode.ENABLED) {
+            var feeResult = ServiceFeeCalculator.calculate(new ServiceFeeCalculator.FeeInput(
+                    orderType == Type.DINE_IN ? ServiceFeeCalculator.OrderType.DINE_IN : ServiceFeeCalculator.OrderType.TAKEAWAY,
+                    ServiceFeeCalculator.Mode.ENABLED, serviceFee.policyVersion(), serviceFee.rate(),
+                    breakdown.merchandiseGrossAfterDiscount(), serviceFee.basisLabel()));
+            serviceFee = new ServiceFee(serviceFee.mode(), serviceFee.policyVersion(), serviceFee.rate(),
+                    breakdown.merchandiseGrossAfterDiscount(), serviceFee.basisLabel(), feeResult.amount().orElse(BigDecimal.ZERO), now);
+        }
+    }
+
+    public void applyServiceFee(ServiceFeeCalculator.Mode mode, String policyVersion, BigDecimal rate, String basisLabel, Instant now) {
+        requireFinancialEdit();
+        if (!payments.isEmpty()) throw OrderFailure.conflict("CANNOT_MODIFY_FEE_AFTER_PAYMENT");
+        BigDecimal basis = totals().gross();
+        var feeResult = ServiceFeeCalculator.calculate(new ServiceFeeCalculator.FeeInput(
+                orderType == Type.DINE_IN ? ServiceFeeCalculator.OrderType.DINE_IN : ServiceFeeCalculator.OrderType.TAKEAWAY,
+                mode, policyVersion, rate, basis, basisLabel));
+        serviceFee = new ServiceFee(mode, policyVersion, rate, basis, basisLabel, feeResult.amount().orElse(BigDecimal.ZERO), now);
+    }
+
+    public Payment recordPayment(UUID paymentId, String paymentMethod, BigDecimal amount, String reference, UUID actor, Instant now) {
+        if (status != Status.DRAFT && status != Status.PENDING)
+            throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED");
+        if (items.isEmpty()) throw OrderFailure.conflict("EMPTY_ORDER_CANNOT_BE_PAID");
+        if (amount == null || amount.signum() <= 0) throw new OrderFailure(400, "INVALID_PAYMENT_AMOUNT");
+
+        BigDecimal totalPayable = finalPayable();
+        BigDecimal priorPaid = paidTotal();
+        BigDecimal remaining = totalPayable.subtract(priorPaid);
+
+        if (amount.compareTo(remaining) > 0) throw OrderFailure.conflict("PAYMENT_EXCEEDS_REMAINING_TOTAL");
+
+        var payment = new Payment(paymentId, paymentMethod, amount, "COMPLETED", reference, actor, now);
+        payments.add(payment);
+
+        BigDecimal newPaid = priorPaid.add(amount);
+        if (newPaid.compareTo(totalPayable) >= 0) {
+            paidSnapshot = totals();
+            status = Status.PAID;
+            holdsTable = false;
+        }
+        return payment;
+    }
+
+    public void cancelItem(UUID itemId, String reason, UUID actor, boolean isManager) {
+        requireFinancialEdit();
+        var item = requireItem(itemId);
+        if (item.status() == Progress.CANCELLED) throw OrderFailure.conflict("ITEM_ALREADY_CANCELLED");
+        if (item.status() == Progress.SERVED) throw OrderFailure.conflict("SERVED_ITEM_CANNOT_BE_CANCELLED");
+        if ((item.status() == Progress.IN_PROGRESS || item.status() == Progress.DONE) && !isManager) {
+            throw OrderFailure.conflict("MANAGER_APPROVAL_REQUIRED_FOR_COOKED_ITEM");
+        }
+        items.put(itemId, item.withProgress(Progress.CANCELLED));
+
+        if (orderDiscount != null || !lineDiscounts.isEmpty()) {
+            lineDiscounts.remove(itemId);
+            applyDiscounts(orderDiscount != null ? new ManualDiscountCalculator.AdjustmentInput(orderDiscount.type(), orderDiscount.requestedValue(), orderDiscount.reason()) : null,
+                    lineDiscounts.values().stream().map(ld -> new ManualDiscountCalculator.LineAdjustment(ld.orderItemId(),
+                            new ManualDiscountCalculator.AdjustmentInput(ld.type(), ld.requestedValue(), ld.reason()))).toList(),
+                    actor, Instant.now());
+        }
+    }
+
+    public void moveTable(UUID newTableId) {
+        if (orderType != Type.DINE_IN || !holdsTable) {
+            throw OrderFailure.conflict("CANNOT_MOVE_NON_DINE_IN_OR_RELEASED_ORDER");
+        }
+        if (tableId != null && tableId.equals(newTableId)) {
+            throw OrderFailure.conflict("TARGET_TABLE_SAME_AS_CURRENT");
+        }
+        requireFinancialEdit();
+        this.tableId = newTableId;
+    }
+
+    public void releaseTable() {
+        if (!holdsTable) return;
+        holdsTable = false;
+    }
+
     public void discardDraft() {
         if (status != Status.DRAFT || !batches.isEmpty()) throw OrderFailure.conflict("ONLY_DRAFT_CAN_BE_DISCARDED");
         status = Status.CANCELLED; holdsTable = false;

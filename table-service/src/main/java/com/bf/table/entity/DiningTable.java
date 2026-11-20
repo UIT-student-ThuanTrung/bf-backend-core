@@ -78,6 +78,14 @@ public class DiningTable extends BaseBranchEntity {
     private Integer version = 0;
 
     @Builder.Default
+    @Column(name = "claim_epoch", nullable = false)
+    private Long claimEpoch = 0L;
+
+    @Builder.Default
+    @Column(name = "order_version", nullable = false)
+    private Integer orderVersion = 0;
+
+    @Builder.Default
     @Column(name = "is_active", nullable = false)
     private boolean isActive = true;
 

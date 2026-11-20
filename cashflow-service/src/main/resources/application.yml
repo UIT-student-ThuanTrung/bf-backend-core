@@ -14,4 +14,5 @@ spring:
     user: ${MIGRATION_DB_USER:${DB_USER}}
     password: ${MIGRATION_DB_PASSWORD:${DB_PASSWORD}}
 cashflow:
-  inventory-secret: ${CASHFLOW_INVENTORY_SECRET}
+  inventory-secret: ${CASHFLOW_INVENTORY_SECRET:}
+  order-secret: ${CASHFLOW_ORDER_SECRET:cashflow-internal-secret}

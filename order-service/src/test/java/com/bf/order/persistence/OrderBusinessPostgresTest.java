@@ -90,6 +90,7 @@ class OrderBusinessPostgresTest {
         root.execute("GRANT SELECT,INSERT,UPDATE ON "+schema+".order_queue_counters TO "+role);
         root.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON "+schema+".order_contacts TO "+role);
         root.execute("GRANT SELECT,INSERT ON "+schema+".order_contact_audit TO "+role);
+        root.execute("GRANT SELECT,INSERT,UPDATE,DELETE ON "+schema+".order_discounts,"+schema+".order_line_discounts,"+schema+".order_service_fees,"+schema+".order_payments TO "+role);
         app=new SpringApplicationBuilder(OrderServiceApplication.class,OwnerConfiguration.class).run(
                 "--server.port=0","--spring.datasource.url="+url+"?currentSchema="+schema,
                 "--spring.datasource.username="+role,"--spring.datasource.password="+runtimePassword,
@@ -104,8 +105,10 @@ class OrderBusinessPostgresTest {
     }
     @BeforeEach void reset(){
         root.execute("TRUNCATE "+schema+".order_outbox,"+schema+".order_operations,"+schema+".order_send_parts,"
-                +schema+".order_send_batches,"+schema+".order_items,"+schema+".orders,"+schema+".order_table_epochs,"
-                +schema+".order_queue_counters,"+schema+".order_contacts,"+schema+".order_contact_audit");
+                +schema+".order_send_batches,"+schema+".order_line_discounts,"+schema+".order_discounts,"
+                +schema+".order_service_fees,"+schema+".order_payments,"+schema+".order_items,"+schema+".orders,"
+                +schema+".order_table_epochs,"+schema+".order_queue_counters,"+schema+".order_contacts,"
+                +schema+".order_contact_audit");
         owners.unavailable=false;owners.revision="v1";owners.recipeVersion=1;OrderScopeContext.clear();
         owners.takeawayEnabled=true;owners.contactPublished=false;owners.queueStart=1;owners.queueLimit=9999999999L;owners.tableCalls.set(0);
     }
@@ -126,7 +129,7 @@ class OrderBusinessPostgresTest {
     @Test void realMigrationAndNonOwnerGuardsProtectEveryBusinessTable(){
         assertThat(jdbc.queryForObject("SELECT current_user",String.class)).isEqualTo(role);
         app.getBean(OrderDatabaseRoleGuard.class).verify();app.getBean(OrderSchemaGuard.class).verify();
-        assertThat(root.queryForObject("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relrowsecurity AND c.relforcerowsecurity",Integer.class,schema)).isEqualTo(10);
+        assertThat(root.queryForObject("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=? AND c.relrowsecurity AND c.relforcerowsecurity",Integer.class,schema)).isEqualTo(14);
     }
     @Test void createDraftAtomicallyClaimsTableAndEnqueuesProjection(){
         var result=create(UUID.randomUUID());
