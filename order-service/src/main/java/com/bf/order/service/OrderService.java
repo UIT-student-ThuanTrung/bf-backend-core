@@ -7,6 +7,8 @@ import com.bf.order.integration.OrderDependencies;
 import com.bf.order.persistence.OrderRepository;
 import com.bf.order.persistence.OrderRepository.Stored;
 import com.bf.order.persistence.OrderTransactionExecutor;
+import com.bf.order.security.OrderScope;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.time.Instant;
@@ -131,6 +133,240 @@ public class OrderService {
         var batch = stored.order().send(UUID.randomUUID(), new HashSet<>(input.orderItemIds()), quotes, references, now());
         return commit(stored, version, key, hash, batch);
     }
+
+    public Result applyDiscounts(UUID id, int version, String key, ApplyDiscountInput input) {
+        authorizeMutation(id);
+        return concurrentReplay(key, hash("DISCOUNT:" + id, input), () -> applyDiscountsOnce(id, version, key, input));
+    }
+    private Result applyDiscountsOnce(UUID id, int version, String key, ApplyDiscountInput input) {
+        String hash = hash("DISCOUNT:" + id, input); var replay = replay(key, hash);
+        if (replay != null) return replay;
+        var stored = prepare(id, version);
+        stored.order().applyDiscounts(input.orderDiscount(), input.lineDiscounts(),
+                OrderScopeContext.require().userId(), now());
+        return commit(stored, version, key, hash, null);
+    }
+
+    public Result applyServiceFee(UUID id, int version, String key, ApplyServiceFeeInput input) {
+        authorizeMutation(id);
+        return concurrentReplay(key, hash("FEE:" + id, input), () -> applyServiceFeeOnce(id, version, key, input));
+    }
+    private Result applyServiceFeeOnce(UUID id, int version, String key, ApplyServiceFeeInput input) {
+        String hash = hash("FEE:" + id, input); var replay = replay(key, hash);
+        if (replay != null) return replay;
+        var stored = prepare(id, version);
+        stored.order().applyServiceFee(input.mode(), input.policyVersion(), input.rate(),
+                input.basisLabel(), now());
+        return commit(stored, version, key, hash, null);
+    }
+
+    public Result pay(UUID id, int version, String key, PaymentInput input) {
+        authorizeMutation(id);
+        return concurrentReplay(key, hash("PAY:" + id, input), () -> payOnce(id, version, key, input));
+    }
+    private Result payOnce(UUID id, int version, String key, PaymentInput input) {
+        String hash = hash("PAY:" + id, input); var replay = replay(key, hash);
+        if (replay != null) return replay;
+        var stored = prepare(id, version);
+        UUID paymentId = UUID.randomUUID();
+        var scope = OrderScopeContext.require();
+        var payment = stored.order().recordPayment(paymentId, input.paymentMethod(), input.amount(),
+                input.transactionReference(), scope.userId(), now());
+
+        return transactions.write(sql -> {
+            lockKey(sql, key); var repeated = replay(sql, key, hash);
+            if (repeated != null) return repeated;
+            var saved = repository.save(sql, stored, version);
+            tableEvent(sql, saved, paymentId);
+
+            if (saved.order().status() == Order.Status.PAID) {
+                UUID eventId = UUID.randomUUID();
+                var paidEvent = new OrderPaidEvent(eventId, scope.tenantId(), scope.branchId(),
+                        saved.order().shiftId(), saved.order().orderId(), payment.paymentId(),
+                        payment.paymentMethod(), payment.amount(), now());
+                enqueue(sql, saved.order().orderId(), paymentId, eventId, "CASHFLOW", paidEvent);
+            }
+            return remember(sql, key, hash, new Result(View.of(saved), paymentId));
+        });
+    }
+
+    public Result releaseTable(UUID id, int version, String key) {
+        authorizeMutation(id);
+        return concurrentReplay(key, hash("RELEASE_TABLE:" + id, version), () -> releaseTableOnce(id, version, key));
+    }
+    private Result releaseTableOnce(UUID id, int version, String key) {
+        String hash = hash("RELEASE_TABLE:" + id, version); var replay = replay(key, hash);
+        if (replay != null) return replay;
+        var stored = prepare(id, version);
+        stored.order().releaseTable();
+        return commit(stored, version, key, hash, null);
+    }
+
+    public Result cancelItem(UUID id, UUID itemId, int version, String key, CancelItemInput input) {
+        authorizeMutation(id);
+        return concurrentReplay(key, hash("CANCEL_ITEM:" + id + ":" + itemId, input), () -> cancelItemOnce(id, itemId, version, key, input));
+    }
+    private Result cancelItemOnce(UUID id, UUID itemId, int version, String key, CancelItemInput input) {
+        String hash = hash("CANCEL_ITEM:" + id + ":" + itemId, input); var replay = replay(key, hash);
+        if (replay != null) return replay;
+        var stored = prepare(id, version);
+        var scope = OrderScopeContext.require();
+        boolean isManager = scope.role() == OrderScope.Role.MANAGER || scope.role() == OrderScope.Role.OWNER;
+        stored.order().cancelItem(itemId, input.reason(), scope.userId(), isManager);
+
+        return transactions.write(sql -> {
+            lockKey(sql, key); var repeated = replay(sql, key, hash);
+            if (repeated != null) return repeated;
+            var saved = repository.save(sql, stored, version);
+
+            UUID eventId = UUID.randomUUID();
+            var cancelEvent = Map.of(
+                    "action", "ITEM_CANCELLED",
+                    "eventId", eventId,
+                    "orderId", saved.order().orderId(),
+                    "orderItemId", itemId,
+                    "reason", input.reason()
+            );
+            enqueue(sql, saved.order().orderId(), null, eventId, "KITCHEN", cancelEvent);
+            return remember(sql, key, hash, new Result(View.of(saved), null));
+        });
+    }
+
+    public Result moveTable(UUID id, int version, String key, MoveTableInput input) {
+        authorizeMutation(id);
+        return concurrentReplay(key, hash("MOVE_TABLE:" + id, input), () -> moveTableOnce(id, version, key, input));
+    }
+    private Result moveTableOnce(UUID id, int version, String key, MoveTableInput input) {
+        String hash = hash("MOVE_TABLE:" + id, input); var replay = replay(key, hash);
+        if (replay != null) return replay;
+        var stored = prepare(id, version);
+        UUID oldTableId = stored.order().tableId();
+        dependencies.verifyTable(input.targetTableId());
+        stored.order().moveTable(input.targetTableId());
+
+        return transactions.write(sql -> {
+            lockKey(sql, key); var repeated = replay(sql, key, hash);
+            if (repeated != null) return repeated;
+            var scope = OrderScopeContext.require();
+
+            long oldEpoch = sql.queryForObject("UPDATE order_table_epochs SET epoch=epoch+1 WHERE tenant_id=? AND branch_id=? AND table_id=? RETURNING epoch",
+                    Long.class, scope.tenantId(), scope.branchId(), oldTableId);
+            UUID freeOldTableEvent = UUID.randomUUID();
+            enqueue(sql, stored.order().orderId(), null, freeOldTableEvent, "TABLE",
+                    new TableEvent(freeOldTableEvent, oldTableId, stored.order().orderId(), oldEpoch, version, "AVAILABLE", Instant.now()));
+
+            sql.update("INSERT INTO order_table_epochs(tenant_id,branch_id,table_id,epoch) VALUES(?,?,?,0) ON CONFLICT DO NOTHING",
+                    scope.tenantId(), scope.branchId(), input.targetTableId());
+            long newEpoch = sql.queryForObject("UPDATE order_table_epochs SET epoch=epoch+1 WHERE tenant_id=? AND branch_id=? AND table_id=? RETURNING epoch",
+                    Long.class, scope.tenantId(), scope.branchId(), input.targetTableId());
+
+            sql.update("UPDATE orders SET table_id=?, claim_epoch=? WHERE tenant_id=? AND branch_id=? AND order_id=?",
+                    input.targetTableId(), newEpoch, scope.tenantId(), scope.branchId(), id);
+
+            var saved = repository.save(sql, stored, version);
+
+            UUID occupyNewTableEvent = UUID.randomUUID();
+            enqueue(sql, saved.order().orderId(), null, occupyNewTableEvent, "TABLE",
+                    new TableEvent(occupyNewTableEvent, input.targetTableId(), saved.order().orderId(), newEpoch, saved.version(), "OCCUPIED", Instant.now()));
+
+            UUID kitchenEventId = UUID.randomUUID();
+            var moveEvent = Map.of(
+                    "action", "TABLE_MOVED",
+                    "eventId", kitchenEventId,
+                    "orderId", saved.order().orderId(),
+                    "oldTableId", oldTableId,
+                    "newTableId", input.targetTableId()
+            );
+            enqueue(sql, saved.order().orderId(), null, kitchenEventId, "KITCHEN", moveEvent);
+
+            return remember(sql, key, hash, new Result(View.of(saved), null));
+        });
+    }
+
+    public Result merge(UUID sourceOrderId, int version, String key, MergeOrderInput input) {
+        authorizeMutation(sourceOrderId);
+        return concurrentReplay(key, hash("MERGE:" + sourceOrderId, input), () -> mergeOnce(sourceOrderId, version, key, input));
+    }
+    private Result mergeOnce(UUID sourceOrderId, int version, String key, MergeOrderInput input) {
+        String hash = hash("MERGE:" + sourceOrderId, input); var replay = replay(key, hash);
+        if (replay != null) return replay;
+        if (sourceOrderId.equals(input.targetOrderId())) throw OrderFailure.conflict("CANNOT_MERGE_SAME_ORDER");
+
+        var sourceStored = prepare(sourceOrderId, version);
+        var targetStored = repository.get(input.targetOrderId());
+
+        if (sourceStored.order().status() != Order.Status.DRAFT && sourceStored.order().status() != Order.Status.PENDING)
+            throw OrderFailure.conflict("SOURCE_ORDER_NOT_MERGEABLE");
+        if (targetStored.order().status() != Order.Status.DRAFT && targetStored.order().status() != Order.Status.PENDING)
+            throw OrderFailure.conflict("TARGET_ORDER_NOT_MERGEABLE");
+
+        return transactions.write(sql -> {
+            lockKey(sql, key); var repeated = replay(sql, key, hash);
+            if (repeated != null) return repeated;
+
+            var scope = OrderScopeContext.require();
+            for (var item : sourceStored.order().items()) {
+                if (item.status() != Order.Progress.CANCELLED) {
+                    targetStored.order().add(new Order.Item(UUID.randomUUID(), item.quote(), item.quantity(),
+                            item.note(), Order.Progress.DRAFT, scope.userId(), now()));
+                }
+            }
+
+            sourceStored.order().discardDraft();
+            repository.save(sql, sourceStored, version);
+            tableEvent(sql, sourceStored, null);
+
+            var savedTarget = repository.save(sql, targetStored, targetStored.version());
+            return remember(sql, key, hash, new Result(View.of(savedTarget), null));
+        });
+    }
+
+    public Result split(UUID sourceOrderId, int version, String key, SplitOrderInput input) {
+        authorizeMutation(sourceOrderId);
+        return concurrentReplay(key, hash("SPLIT:" + sourceOrderId, input), () -> splitOnce(sourceOrderId, version, key, input));
+    }
+    private Result splitOnce(UUID sourceOrderId, int version, String key, SplitOrderInput input) {
+        String hash = hash("SPLIT:" + sourceOrderId, input); var replay = replay(key, hash);
+        if (replay != null) return replay;
+
+        var sourceStored = prepare(sourceOrderId, version);
+        if (sourceStored.order().items().size() <= input.orderItemIds().size()) {
+            throw OrderFailure.conflict("CANNOT_SPLIT_ALL_ITEMS");
+        }
+
+        var splitItemIds = new HashSet<>(input.orderItemIds());
+        var splitItems = sourceStored.order().items().stream().filter(i -> splitItemIds.contains(i.orderItemId())).toList();
+        if (splitItems.size() != input.orderItemIds().size()) throw new OrderFailure(404, "RESOURCE_NOT_FOUND");
+
+        return transactions.write(sql -> {
+            lockKey(sql, key); var repeated = replay(sql, key, hash);
+            if (repeated != null) return repeated;
+
+            var scope = OrderScopeContext.require();
+            var shift = dependencies.verifyShift(sourceStored.order().shiftId());
+
+            UUID targetTable = input.newTableId() != null ? input.newTableId() : sourceStored.order().tableId();
+            if (input.newTableId() != null) dependencies.verifyTable(input.newTableId());
+
+            var newOrder = new Order(input.newOrderId(), scope.tenantId(), scope.branchId(), shift,
+                    targetTable, scope.userId(), now(), sourceStored.order().source(), sourceStored.order().orderType());
+            var createdStored = repository.create(newOrder);
+
+            for (var item : splitItems) {
+                createdStored.order().add(new Order.Item(UUID.randomUUID(), item.quote(), item.quantity(),
+                        item.note(), Order.Progress.DRAFT, scope.userId(), now()));
+                sourceStored.order().remove(item.orderItemId());
+            }
+
+            repository.save(sql, createdStored, 0);
+            var savedSource = repository.save(sql, sourceStored, version);
+
+            return remember(sql, key, hash, new Result(View.of(savedSource), null));
+        });
+    }
+
+    public record OrderPaidEvent(UUID eventId, UUID tenantId, UUID branchId, UUID shiftId, UUID orderId,
+                                 UUID paymentId, String paymentMethod, BigDecimal amount, Instant occurredAt) {}
     public Operation operation(UUID id, UUID operationId) {
         return transactions.read(sql -> {
             repository.load(sql, id, false);

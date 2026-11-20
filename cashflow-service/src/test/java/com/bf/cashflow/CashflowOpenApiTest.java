@@ -15,6 +15,7 @@ import static org.assertj.core.api.Assertions.*;
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration","spring.flyway.enabled=false","cashflow.inventory-secret=test-cashflow-export-only"})
 class CashflowOpenApiTest {
     @MockitoBean ReceiptExpenseService service;
+    @MockitoBean CashShiftService shiftService;
     @Value("${local.server.port}") int port;
     @Test void exportsActualCashflowConsumerContract()throws Exception{
         try(var client=HttpClient.newHttpClient()){

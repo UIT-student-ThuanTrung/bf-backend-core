@@ -22,7 +22,7 @@ spring:
     user: ${ORDER_MIGRATION_DB_USER:}
     password: ${ORDER_MIGRATION_DB_PASSWORD:}
 order:
-  gateway-secret: ${INTERNAL_GATEWAY_SECRET}
+  gateway-secret: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}
   job-scopes: ${ORDER_JOB_SCOPES:}
   contact-cleanup:
     authorities: ${ORDER_CONTACT_CLEANUP_AUTHORITIES:${ORDER_OUTBOX_AUTHORITIES:}}
@@ -31,3 +31,28 @@ order:
     authorities: ${ORDER_OUTBOX_AUTHORITIES:}
     poll-ms: ${ORDER_OUTBOX_POLL_MS:1000}
     max-attempts: ${ORDER_OUTBOX_MAX_ATTEMPTS:8}
+  dependencies:
+    timeout-ms: ${ORDER_DEPENDENCIES_TIMEOUT_MS:3000}
+    cashflow:
+      verify-shift-url: ${ORDER_DEP_CASHFLOW_VERIFY_SHIFT_URL:http://localhost:8087/internal/cashflow/verify-shift}
+      receive-url: ${ORDER_DEP_CASHFLOW_RECEIVE_URL:http://localhost:8087/internal/cashflow/receive}
+      secret: ${ORDER_DEP_CASHFLOW_SECRET:cashflow-internal-secret}
+    table:
+      verify-table-url: ${ORDER_DEP_TABLE_VERIFY_TABLE_URL:http://localhost:8085/internal/v1/tables/verify-table}
+      receive-url: ${ORDER_DEP_TABLE_RECEIVE_URL:http://localhost:8085/internal/v1/tables/receive}
+      secret: ${ORDER_DEP_TABLE_SECRET:table-internal-secret}
+    catalog:
+      sales-quote-url: ${ORDER_DEP_CATALOG_SALES_QUOTE_URL:http://localhost:8081/internal/catalog/sales-quote}
+      secret: ${ORDER_DEP_CATALOG_SECRET:catalog-internal-secret}
+    recipe:
+      reference-set-url: ${ORDER_DEP_RECIPE_REFERENCE_SET_URL:http://localhost:8084/internal/recipes/reference-set}
+      secret: ${ORDER_DEP_RECIPE_SECRET:recipe-internal-secret}
+    kitchen:
+      receive-url: ${ORDER_DEP_KITCHEN_RECEIVE_URL:http://localhost:8086/internal/kitchen/receive}
+      receive-takeaway-url: ${ORDER_DEP_KITCHEN_RECEIVE_TAKEAWAY_URL:http://localhost:8086/internal/kitchen/receive-takeaway}
+      cancel-item-url: ${ORDER_DEP_KITCHEN_CANCEL_ITEM_URL:http://localhost:8086/internal/kitchen/cancel-item}
+      move-table-url: ${ORDER_DEP_KITCHEN_MOVE_TABLE_URL:http://localhost:8086/internal/kitchen/move-table}
+      secret: ${ORDER_DEP_KITCHEN_SECRET:kitchen-internal-secret}
+    branch:
+      takeaway-policy-url: ${ORDER_DEP_BRANCH_TAKEAWAY_POLICY_URL:}
+      secret: ${ORDER_DEP_BRANCH_SECRET:}

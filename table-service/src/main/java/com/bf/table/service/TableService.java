@@ -26,4 +26,11 @@ public interface TableService {
     TableLockResponse lockTable(UUID tableId, TableLockRequest request, UUID branchId);
     void unlockTable(UUID tableId, String lockedBy, UUID branchId);
     TableQrResponse getTableQr(UUID tableId, UUID branchId);
+
+    record TableAuthority(UUID tableId, UUID tenantId, UUID branchId, boolean active, String status) {}
+    record TableEventRequest(UUID eventId, UUID tableId, UUID orderId, long claimEpoch, int orderVersion, String status, java.time.Instant occurredAt) {}
+    record DurableAck(UUID eventId, boolean durable) {}
+
+    TableAuthority verifyTable(UUID tableId, UUID tenantId, UUID branchId);
+    DurableAck receiveTableEvent(TableEventRequest request, UUID tenantId, UUID branchId);
 }

@@ -19,4 +19,6 @@ public interface OptionItemRepository extends JpaRepository<OptionItem, UUID> {
     List<OptionItem> findByTenantIdAndItemCode(UUID tenantId, String itemCode);
 
     boolean existsByTenantIdAndItemCode(UUID tenantId, String itemCode);
+
+    List<OptionItem> findByIdInAndTenantId(java.util.Collection<UUID> ids, UUID tenantId);
 }

@@ -39,7 +39,7 @@ public class EvidenceSecurity {
                ||!Set.of("RECIPE_CATALOG_CAPTURE","RECIPE_CATALOG_CLAIM","RECIPE_CATALOG_READ","RECONCILE_READ").containsAll(g.actions()))
                 throw new IllegalStateException("Invalid Catalog evidence service grant configuration");
         }
-        http.securityMatcher("/internal/catalog/**").csrf(c->c.disable()).sessionManagement(s->s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+        http.securityMatcher(ROOT, ROOT + "/**").csrf(c->c.disable()).sessionManagement(s->s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .authorizeHttpRequests(a->a.anyRequest().authenticated())
             .addFilterBefore(new OncePerRequestFilter(){
                 @Override protected void doFilterInternal(HttpServletRequest q,HttpServletResponse r,FilterChain chain)throws ServletException,IOException{
@@ -62,7 +62,7 @@ public class EvidenceSecurity {
     }
     @Bean @Order(1) SecurityFilterChain catalogLegacyChain(HttpSecurity http,InternalAuthFilter filter)throws Exception{
         http.csrf(c->c.disable()).sessionManagement(s->s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-            .authorizeHttpRequests(a->a.requestMatchers("/v3/api-docs/**","/swagger-ui/**","/swagger-ui.html","/actuator/**","/ws/**","/error").permitAll().anyRequest().authenticated())
+            .authorizeHttpRequests(a->a.requestMatchers("/v3/api-docs/**","/swagger-ui/**","/swagger-ui.html","/actuator/**","/ws/**","/internal/**","/error").permitAll().anyRequest().authenticated())
             .exceptionHandling(e->e.authenticationEntryPoint((q,r,x)->writeLegacyError(r,401,"Unauthorized: Authentication token is missing, invalid or expired"))
                 .accessDeniedHandler((q,r,x)->writeLegacyError(r,403,"Access denied: You do not have permission to perform this action")))
             .addFilterBefore(filter,UsernamePasswordAuthenticationFilter.class);

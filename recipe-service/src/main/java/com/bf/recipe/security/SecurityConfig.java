@@ -57,7 +57,8 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
-            @Value("${INVENTORY_RECIPE_SECRET:}") String inventoryRecipeSecret) throws Exception {
+            @Value("${INVENTORY_RECIPE_SECRET:}") String inventoryRecipeSecret,
+            @Value("${recipe.order-secret:${security.internal.secret-key:recipe-internal-secret}}") String orderSecret) throws Exception {
         http
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -76,7 +77,7 @@ public class SecurityConfig {
                         .authenticationEntryPoint(authenticationEntryPoint())
                         .accessDeniedHandler(accessDeniedHandler())
                 )
-                .addFilterBefore(new com.bf.recipe.versioned.ProductionAccessFilter(inventoryRecipeSecret), BearerTokenAuthenticationFilter.class)
+                .addFilterBefore(new com.bf.recipe.versioned.ProductionAccessFilter(inventoryRecipeSecret, orderSecret), BearerTokenAuthenticationFilter.class)
                 .addFilterAfter(tenantContextFilter, BearerTokenAuthenticationFilter.class);
 
         return http.build();
