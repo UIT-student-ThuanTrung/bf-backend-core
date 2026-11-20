@@ -6,6 +6,9 @@ spring:
       fail-on-unknown-properties: true
   application:
     name: order-service
+  config:
+    import:
+      - optional:classpath:application-local.yml
   datasource:
     url: ${ORDER_DB_URL}
     username: ${ORDER_DB_USER}
