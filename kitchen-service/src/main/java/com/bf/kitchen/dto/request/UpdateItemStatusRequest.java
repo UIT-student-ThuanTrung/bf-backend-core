@@ -15,8 +15,4 @@ public class UpdateItemStatusRequest {
 
     @Schema(description = "Target status to transition to. If omitted, performs 1-touch auto-progression: QUEUED -> IN_PROGRESS -> DONE")
     private KitchenItemStatus targetStatus;
-
-    @Builder.Default
-    @Schema(description = "Direct 1-touch progression flag. If true, advances to next logical status.")
-    private boolean oneTouch = true;
 }

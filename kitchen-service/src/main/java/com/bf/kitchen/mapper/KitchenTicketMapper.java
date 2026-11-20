@@ -40,6 +40,14 @@ public class KitchenTicketMapper {
             waitingSeconds = 0;
         }
 
+        Long ticketPrepDuration = null;
+        if (ticket.getCompletedAt() != null && ticket.getStartedAt() != null) {
+            ticketPrepDuration = Duration.between(ticket.getStartedAt(), ticket.getCompletedAt()).getSeconds();
+            if (ticketPrepDuration < 0) {
+                ticketPrepDuration = 0L;
+            }
+        }
+
         int thresholdMinutes = ticket.getWarningThresholdMinutes() != null ? ticket.getWarningThresholdMinutes() : 15;
         boolean isOverdue = ticket.getStatus() != KitchenTicketStatus.SERVED
                 && ticket.getStatus() != KitchenTicketStatus.CANCELLED
@@ -69,6 +77,7 @@ public class KitchenTicketMapper {
                 .completedAt(ticket.getCompletedAt())
                 .servedAt(ticket.getServedAt())
                 .waitingDurationSeconds(waitingSeconds)
+                .prepDurationSeconds(ticketPrepDuration)
                 .isOverdue(isOverdue)
                 .createdAt(ticket.getCreatedAt())
                 .items(itemResponses)
@@ -90,10 +99,15 @@ public class KitchenTicketMapper {
         Long prepDurationSeconds = null;
         if (item.getCompletedAt() != null && item.getStartedAt() != null) {
             prepDurationSeconds = Duration.between(item.getStartedAt(), item.getCompletedAt()).getSeconds();
+            if (prepDurationSeconds < 0) {
+                prepDurationSeconds = 0L;
+            }
         }
 
         boolean canUndo = item.getLastStatusChangedAt() != null
                 && item.getStatus() != KitchenItemStatus.QUEUED
+                && item.getStatus() != KitchenItemStatus.SERVED
+                && item.getStatus() != KitchenItemStatus.CANCELLED
                 && Duration.between(item.getLastStatusChangedAt(), Instant.now()).getSeconds() <= UNDO_WINDOW_SECONDS;
 
         return KitchenTicketItemResponse.builder()
