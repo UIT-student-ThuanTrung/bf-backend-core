@@ -144,20 +144,23 @@ public class KitchenWebSocketAuthChannelInterceptor implements ChannelIntercepto
         }
 
         Matcher matcher = TOPIC_PATTERN.matcher(destination);
-        if (matcher.matches()) {
-            try {
-                UUID topicTenantId = UUID.fromString(matcher.group(1));
-                UUID topicBranchId = UUID.fromString(matcher.group(2));
+        if (!matcher.matches()) {
+            log.warn("[KITCHEN WS AUTH] Rejected subscription to non-whitelisted destination: {}", destination);
+            throw new AccessDeniedException("Access denied: Invalid or unauthorized subscription destination");
+        }
 
-                if (!sessionTenantId.equals(topicTenantId) || !sessionBranchId.equals(topicBranchId)) {
-                    log.error("[KITCHEN WS SECURITY BREACH] Cross-tenant/branch eavesdropping blocked! Session=[{}/{}], Topic=[{}/{}]",
-                            sessionTenantId, sessionBranchId, topicTenantId, topicBranchId);
-                    throw new AccessDeniedException("Access denied: You are not permitted to subscribe to this tenant/branch channel");
-                }
-            } catch (IllegalArgumentException e) {
-                log.error("[KITCHEN WS AUTH] Malformed UUID in subscription topic: {}", destination);
-                throw new AccessDeniedException("Invalid destination format");
+        try {
+            UUID topicTenantId = UUID.fromString(matcher.group(1));
+            UUID topicBranchId = UUID.fromString(matcher.group(2));
+
+            if (!sessionTenantId.equals(topicTenantId) || !sessionBranchId.equals(topicBranchId)) {
+                log.error("[KITCHEN WS SECURITY BREACH] Cross-tenant/branch eavesdropping blocked! Session=[{}/{}], Topic=[{}/{}]",
+                        sessionTenantId, sessionBranchId, topicTenantId, topicBranchId);
+                throw new AccessDeniedException("Access denied: You are not permitted to subscribe to this tenant/branch channel");
             }
+        } catch (IllegalArgumentException e) {
+            log.error("[KITCHEN WS AUTH] Malformed UUID in subscription topic: {}", destination);
+            throw new AccessDeniedException("Invalid destination format");
         }
     }
 }

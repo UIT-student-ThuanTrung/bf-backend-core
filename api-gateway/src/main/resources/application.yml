@@ -89,7 +89,7 @@ spring:
             - id: table-service-ws
               uri: ${TABLE_SERVICE_WS_URL:ws://localhost:8085}
               predicates:
-                - Path=/ws/pos/**
+                - Path=/ws/tables/**, /ws/pos/**
 
             # Route 12: Chuyển tiếp OpenAPI Docs của Kitchen Service
             - id: kitchen-service-docs

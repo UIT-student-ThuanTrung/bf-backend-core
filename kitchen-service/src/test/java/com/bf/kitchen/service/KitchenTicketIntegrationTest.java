@@ -247,11 +247,12 @@ class KitchenTicketIntegrationTest {
         assertThat(undoResult.getCurrentStatus()).isEqualTo(KitchenItemStatus.QUEUED);
         assertThat(undoResult.getPreviousStatus()).isEqualTo(KitchenItemStatus.DONE);
 
-        // Kiểm tra sau khi hoàn tác: completedAt bị xóa và ticket không còn READY
+        // Kiểm tra sau khi hoàn tác: completedAt bị xóa và ticket quay về QUEUED (vì tất cả món đều là QUEUED)
         KitchenTicketResponse revertedTicket = kitchenTicketService.getTicketById(branchId, ticketId);
         assertThat(revertedTicket.getItems().get(0).getStatus()).isEqualTo(KitchenItemStatus.QUEUED);
         assertThat(revertedTicket.getItems().get(0).getCompletedAt()).isNull();
-        assertThat(revertedTicket.getStatus()).isEqualTo(KitchenTicketStatus.IN_PROGRESS);
+        assertThat(revertedTicket.getStatus()).isEqualTo(KitchenTicketStatus.QUEUED);
+        assertThat(revertedTicket.getStartedAt()).isNull();
     }
 
     @Test
@@ -341,7 +342,12 @@ class KitchenTicketIntegrationTest {
                 .orderId(UUID.randomUUID())
                 .ticketId(UUID.randomUUID())
                 .prepAreaId(prepAreaId)
-                .items(List.of(KitchenReceiveItemDto.builder().productName("Món 1").build()))
+                .items(List.of(KitchenReceiveItemDto.builder()
+                        .orderItemId(UUID.randomUUID())
+                        .variantId(UUID.randomUUID())
+                        .productName("Món 1")
+                        .quantity(1)
+                        .build()))
                 .build());
 
         // Tạo vé 2: DONE / READY
@@ -351,7 +357,12 @@ class KitchenTicketIntegrationTest {
                 .orderId(UUID.randomUUID())
                 .ticketId(ticket2Id)
                 .prepAreaId(prepAreaId)
-                .items(List.of(KitchenReceiveItemDto.builder().productName("Món 2").build()))
+                .items(List.of(KitchenReceiveItemDto.builder()
+                        .orderItemId(UUID.randomUUID())
+                        .variantId(UUID.randomUUID())
+                        .productName("Món 2")
+                        .quantity(1)
+                        .build()))
                 .build());
         KitchenTicketResponse ticket2 = kitchenTicketService.getTicketById(branchId, ticket2Id);
         kitchenTicketService.transitionItemStatus(branchId, ticket2.getItems().get(0).getId(), KitchenItemStatus.DONE, null, null);
@@ -360,5 +371,189 @@ class KitchenTicketIntegrationTest {
         assertThat(summary).isNotNull();
         assertThat(summary.getTotalQueuedTickets()).isEqualTo(1);
         assertThat(summary.getTotalReadyTickets()).isEqualTo(1);
+    }
+
+    @Test
+    @DisplayName("TC-08: Từ chối tiếp nhận phiếu khi danh sách món (items) rỗng hoặc null")
+    void shouldRejectWhenItemsListIsEmpty() {
+        UUID eventId = UUID.randomUUID();
+        UUID ticketId = UUID.randomUUID();
+
+        KitchenReceiveRequest request = KitchenReceiveRequest.builder()
+                .eventId(eventId)
+                .orderId(UUID.randomUUID())
+                .ticketId(ticketId)
+                .prepAreaId(prepAreaId)
+                .items(List.of())
+                .build();
+
+        assertThatThrownBy(() -> kitchenTicketService.receiveTicket(branchId, request))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Ticket must contain at least one item");
+    }
+
+    @Test
+    @DisplayName("TC-09: Từ chối tiếp nhận món khi thiếu variantId")
+    void shouldRejectWhenMissingVariantId() {
+        KitchenReceiveRequest request = KitchenReceiveRequest.builder()
+                .eventId(UUID.randomUUID())
+                .orderId(UUID.randomUUID())
+                .ticketId(UUID.randomUUID())
+                .prepAreaId(prepAreaId)
+                .items(List.of(KitchenReceiveItemDto.builder()
+                        .orderItemId(UUID.randomUUID())
+                        .productName("Trà sữa")
+                        .quantity(1)
+                        .build()))
+                .build();
+
+        assertThatThrownBy(() -> kitchenTicketService.receiveTicket(branchId, request))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Valid variantId is required");
+    }
+
+    @Test
+    @DisplayName("TC-10: Từ chối tiếp nhận món khi thiếu orderItemId")
+    void shouldRejectWhenMissingOrderItemId() {
+        KitchenReceiveRequest request = KitchenReceiveRequest.builder()
+                .eventId(UUID.randomUUID())
+                .orderId(UUID.randomUUID())
+                .ticketId(UUID.randomUUID())
+                .prepAreaId(prepAreaId)
+                .items(List.of(KitchenReceiveItemDto.builder()
+                        .variantId(UUID.randomUUID())
+                        .productName("Trà sữa")
+                        .quantity(1)
+                        .build()))
+                .build();
+
+        assertThatThrownBy(() -> kitchenTicketService.receiveTicket(branchId, request))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Item orderItemId is required");
+    }
+
+    @Test
+    @DisplayName("TC-11: Chuyển trạng thái vé sang IN_PROGRESS khi 1 món DONE và món còn lại QUEUED")
+    void shouldSetTicketInProgressWhenOneItemIsDone() {
+        UUID ticketId = UUID.randomUUID();
+        UUID item1Id = UUID.randomUUID();
+        UUID item2Id = UUID.randomUUID();
+
+        KitchenReceiveRequest request = KitchenReceiveRequest.builder()
+                .eventId(UUID.randomUUID())
+                .orderId(UUID.randomUUID())
+                .ticketId(ticketId)
+                .prepAreaId(prepAreaId)
+                .items(List.of(
+                        KitchenReceiveItemDto.builder().orderItemId(item1Id).variantId(UUID.randomUUID()).productName("Món Nguội").quantity(1).build(),
+                        KitchenReceiveItemDto.builder().orderItemId(item2Id).variantId(UUID.randomUUID()).productName("Món Nấu").quantity(1).build()
+                ))
+                .build();
+
+        kitchenTicketService.receiveTicket(branchId, request);
+        KitchenTicketResponse ticket = kitchenTicketService.getTicketById(branchId, ticketId);
+        UUID ticketItem1Id = ticket.getItems().get(0).getId();
+
+        // 1 món hoàn tất trực tiếp (DONE), món kia vẫn QUEUED
+        kitchenTicketService.transitionItemStatus(branchId, ticketItem1Id, KitchenItemStatus.DONE, null, null);
+
+        KitchenTicketResponse updatedTicket = kitchenTicketService.getTicketById(branchId, ticketId);
+        assertThat(updatedTicket.getStatus()).isEqualTo(KitchenTicketStatus.IN_PROGRESS);
+        assertThat(updatedTicket.getStartedAt()).isNotNull();
+    }
+
+    @Test
+    @DisplayName("TC-12: Hoàn tác trạng thái món từ SERVED về DONE cập nhật lại vé từ SERVED về READY")
+    void shouldRevertTicketFromServedToReadyWhenUndoingServedItem() {
+        UUID ticketId = UUID.randomUUID();
+        UUID item1Id = UUID.randomUUID();
+
+        KitchenReceiveRequest request = KitchenReceiveRequest.builder()
+                .eventId(UUID.randomUUID())
+                .orderId(UUID.randomUUID())
+                .ticketId(ticketId)
+                .prepAreaId(prepAreaId)
+                .items(List.of(
+                        KitchenReceiveItemDto.builder().orderItemId(item1Id).variantId(UUID.randomUUID()).productName("Món Ăn").quantity(1).build()
+                ))
+                .build();
+
+        kitchenTicketService.receiveTicket(branchId, request);
+        KitchenTicketResponse ticket = kitchenTicketService.getTicketById(branchId, ticketId);
+        UUID ticketItemId = ticket.getItems().get(0).getId();
+
+        // Chuyển sang DONE -> READY
+        kitchenTicketService.transitionItemStatus(branchId, ticketItemId, KitchenItemStatus.DONE, null, null);
+        // Chuyển sang SERVED -> Ticket SERVED
+        kitchenTicketService.markItemServed(branchId, ticketItemId, null, null);
+        assertThat(kitchenTicketService.getTicketById(branchId, ticketId).getStatus()).isEqualTo(KitchenTicketStatus.SERVED);
+
+        // Undo lại từ SERVED về DONE
+        kitchenTicketService.undoItemStatus(branchId, ticketItemId, null, null);
+        KitchenTicketResponse revertedTicket = kitchenTicketService.getTicketById(branchId, ticketId);
+        assertThat(revertedTicket.getItems().get(0).getStatus()).isEqualTo(KitchenItemStatus.DONE);
+        assertThat(revertedTicket.getStatus()).isEqualTo(KitchenTicketStatus.READY);
+    }
+
+    @Test
+    @DisplayName("TC-13: Từ chối tiếp nhận món khi thiếu productName (không fallback sang variantName)")
+    void shouldRejectWhenMissingProductName() {
+        KitchenReceiveRequest request = KitchenReceiveRequest.builder()
+                .eventId(UUID.randomUUID())
+                .orderId(UUID.randomUUID())
+                .ticketId(UUID.randomUUID())
+                .prepAreaId(prepAreaId)
+                .items(List.of(KitchenReceiveItemDto.builder()
+                        .orderItemId(UUID.randomUUID())
+                        .variantId(UUID.randomUUID())
+                        .variantName("Size L")
+                        .quantity(1)
+                        .build()))
+                .build();
+
+        assertThatThrownBy(() -> kitchenTicketService.receiveTicket(branchId, request))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Product name is required");
+    }
+
+    @Test
+    @DisplayName("TC-14: Khi vé chuyển IN_PROGRESS từ Undo, đảm bảo startedAt được gán nếu trước đó null")
+    void shouldEnsureTicketStartedAtIsNotNullWhenUndoneToInProgress() {
+        UUID ticketId = UUID.randomUUID();
+        UUID item1Id = UUID.randomUUID();
+        UUID item2Id = UUID.randomUUID();
+
+        KitchenReceiveRequest request = KitchenReceiveRequest.builder()
+                .eventId(UUID.randomUUID())
+                .orderId(UUID.randomUUID())
+                .ticketId(ticketId)
+                .prepAreaId(prepAreaId)
+                .items(List.of(
+                        KitchenReceiveItemDto.builder().orderItemId(item1Id).variantId(UUID.randomUUID()).productName("Bánh 1").quantity(1).build(),
+                        KitchenReceiveItemDto.builder().orderItemId(item2Id).variantId(UUID.randomUUID()).productName("Bánh 2").quantity(1).build()
+                ))
+                .build();
+
+        kitchenTicketService.receiveTicket(branchId, request);
+        KitchenTicketResponse ticket = kitchenTicketService.getTicketById(branchId, ticketId);
+        UUID ticketItem1Id = ticket.getItems().get(0).getId();
+        UUID ticketItem2Id = ticket.getItems().get(1).getId();
+
+        // 1. Chuyển Item 1 sang IN_PROGRESS rồi sang DONE
+        kitchenTicketService.transitionItemStatus(branchId, ticketItem1Id, KitchenItemStatus.IN_PROGRESS, null, null);
+        kitchenTicketService.transitionItemStatus(branchId, ticketItem1Id, KitchenItemStatus.DONE, null, null);
+
+        // 2. Chuyển Item 2 sang DONE -> Vé chuyển sang READY
+        kitchenTicketService.transitionItemStatus(branchId, ticketItem2Id, KitchenItemStatus.IN_PROGRESS, null, null);
+        kitchenTicketService.transitionItemStatus(branchId, ticketItem2Id, KitchenItemStatus.DONE, null, null);
+        assertThat(kitchenTicketService.getTicketById(branchId, ticketId).getStatus()).isEqualTo(KitchenTicketStatus.READY);
+
+        // 3. Hoàn tác Item 2 từ DONE về IN_PROGRESS -> Vé quay về IN_PROGRESS
+        kitchenTicketService.undoItemStatus(branchId, ticketItem2Id, null, null);
+        KitchenTicketResponse revertedTicket = kitchenTicketService.getTicketById(branchId, ticketId);
+
+        assertThat(revertedTicket.getStatus()).isEqualTo(KitchenTicketStatus.IN_PROGRESS);
+        assertThat(revertedTicket.getStartedAt()).isNotNull();
+        assertThat(revertedTicket.getCompletedAt()).isNull();
     }
 }

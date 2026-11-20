@@ -37,6 +37,7 @@ public class KitchenTicketResponse {
     private Instant completedAt;
     private Instant servedAt;
     private long waitingDurationSeconds;
+    private Long prepDurationSeconds;
     private boolean isOverdue;
     private Instant createdAt;
 

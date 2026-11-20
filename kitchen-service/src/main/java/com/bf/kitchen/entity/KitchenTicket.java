@@ -8,6 +8,7 @@ import lombok.*;
 import lombok.experimental.SuperBuilder;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
+import org.springframework.data.domain.Persistable;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -28,11 +29,32 @@ import java.util.UUID;
 @SuperBuilder
 @ToString(exclude = {"prepArea", "items"})
 @EqualsAndHashCode(callSuper = true, exclude = {"prepArea", "items"})
-public class KitchenTicket extends BaseBranchEntity {
+public class KitchenTicket extends BaseBranchEntity implements Persistable<UUID> {
 
     @Id
-    @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
+
+    @Transient
+    @Builder.Default
+    private boolean isNew = true;
+
+    @Override
+    public boolean isNew() {
+        return isNew;
+    }
+
+    @PostPersist
+    @PostLoad
+    void markNotNew() {
+        this.isNew = false;
+    }
+
+    @PrePersist
+    void prePersistKitchenTicket() {
+        if (this.id == null) {
+            this.id = UUID.randomUUID();
+        }
+    }
 
     @Column(name = "order_id", nullable = false)
     private UUID orderId;
