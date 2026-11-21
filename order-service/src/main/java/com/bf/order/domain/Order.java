@@ -195,6 +195,9 @@ public final class Order {
     public List<LineDiscount> lineDiscounts() { return List.copyOf(lineDiscounts.values()); }
     public ServiceFee serviceFee() { return serviceFee; }
     public List<Payment> payments() { return List.copyOf(payments); }
+    public boolean hasCompletedPayment() {
+        return payments.stream().anyMatch(p -> "COMPLETED".equals(p.status()));
+    }
     public BigDecimal finalPayable() {
         return totals().gross().add(serviceFee != null ? serviceFee.amount() : BigDecimal.ZERO);
     }
@@ -360,6 +363,9 @@ public final class Order {
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED");
         if (items.isEmpty()) throw OrderFailure.conflict("EMPTY_ORDER_CANNOT_BE_PAID");
         if (amount == null || amount.signum() <= 0) throw new OrderFailure(400, "INVALID_PAYMENT_AMOUNT");
+        if (!Set.of("CASH", "VIETQR", "CARD", "OTHER").contains(paymentMethod == null ? "" : paymentMethod))
+            throw new OrderFailure(400, "INVALID_PAYMENT_METHOD");
+        amount = VatCalculator.money(amount);
 
         BigDecimal totalPayable = finalPayable();
         BigDecimal priorPaid = paidTotal();
@@ -405,7 +411,7 @@ public final class Order {
         if (tableId != null && tableId.equals(newTableId)) {
             throw OrderFailure.conflict("TARGET_TABLE_SAME_AS_CURRENT");
         }
-        requireFinancialEdit();
+        requireOpenFinancialState(); // Moving a table does not change the amount owed.
         this.tableId = newTableId;
     }
 
@@ -415,6 +421,7 @@ public final class Order {
     }
 
     public void discardDraft() {
+        requireFinancialEdit();
         if (status != Status.DRAFT || !batches.isEmpty()) throw OrderFailure.conflict("ONLY_DRAFT_CAN_BE_DISCARDED");
         status = Status.CANCELLED; holdsTable = false;
     }
@@ -424,6 +431,10 @@ public final class Order {
         return item;
     }
     private void requireFinancialEdit() {
+        requireOpenFinancialState();
+        if (hasCompletedPayment()) throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+    }
+    private void requireOpenFinancialState() {
         if (status != Status.DRAFT && status != Status.PENDING) throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED");
     }
 }

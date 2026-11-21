@@ -65,6 +65,7 @@ public class OrderService {
         // Validate financial mutability before making an external request.
         if (stored.order().status() != Order.Status.DRAFT && stored.order().status() != Order.Status.PENDING)
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED");
+        if (stored.order().hasCompletedPayment()) throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
         validateOptions(input);
         var quote = dependencies.quote(input);
         stored.order().add(new Order.Item(UUID.randomUUID(), quote, input.quantity(), input.note(), Order.Progress.DRAFT,
@@ -83,6 +84,7 @@ public class OrderService {
                 .orElseThrow(() -> new OrderFailure(404, "RESOURCE_NOT_FOUND"));
         if (stored.order().status() != Order.Status.DRAFT && stored.order().status() != Order.Status.PENDING)
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED");
+        if (stored.order().hasCompletedPayment()) throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
         if (item.status() != Order.Progress.DRAFT) throw OrderFailure.conflict("SENT_ITEM_IMMUTABLE");
         stored.order().replace(new Order.Item(itemId, dependencies.quote(input), input.quantity(), input.note(),
                 Order.Progress.DRAFT, item.createdBy(), item.createdAt()));
@@ -168,6 +170,9 @@ public class OrderService {
         String hash = hash("PAY:" + id, input); var replay = replay(key, hash);
         if (replay != null) return replay;
         var stored = prepare(id, version);
+        var shift = dependencies.verifyShift(stored.order().shiftId());
+        if (!stored.order().shiftId().equals(shift.shiftId())) throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
+        shift.require(stored.order().tenantId(), stored.order().branchId());
         UUID paymentId = UUID.randomUUID();
         var scope = OrderScopeContext.require();
         var payment = stored.order().recordPayment(paymentId, input.paymentMethod(), input.amount(),
@@ -179,13 +184,13 @@ public class OrderService {
             var saved = repository.save(sql, stored, version);
             tableEvent(sql, saved, paymentId);
 
-            if (saved.order().status() == Order.Status.PAID) {
-                UUID eventId = UUID.randomUUID();
-                var paidEvent = new OrderPaidEvent(eventId, scope.tenantId(), scope.branchId(),
-                        saved.order().shiftId(), saved.order().orderId(), payment.paymentId(),
-                        payment.paymentMethod(), payment.amount(), now());
-                enqueue(sql, saved.order().orderId(), paymentId, eventId, "CASHFLOW", paidEvent);
-            }
+            // Each committed payment is a cashbook source, including a partial settlement.
+            // Keep the legacy wire shape; PAID is not the delivery trigger.
+            UUID eventId = UUID.randomUUID();
+            var paidEvent = new OrderPaidEvent(eventId, scope.tenantId(), scope.branchId(),
+                    saved.order().shiftId(), saved.order().orderId(), payment.paymentId(),
+                    payment.paymentMethod(), payment.amount(), payment.paidAt());
+            enqueue(sql, saved.order().orderId(), paymentId, eventId, "CASHFLOW", paidEvent);
             return remember(sql, key, hash, new Result(View.of(saved), paymentId));
         });
     }
@@ -294,6 +299,8 @@ public class OrderService {
 
         var sourceStored = prepare(sourceOrderId, version);
         var targetStored = repository.get(input.targetOrderId());
+        if (sourceStored.order().hasCompletedPayment() || targetStored.order().hasCompletedPayment())
+            throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
 
         if (sourceStored.order().status() != Order.Status.DRAFT && sourceStored.order().status() != Order.Status.PENDING)
             throw OrderFailure.conflict("SOURCE_ORDER_NOT_MERGEABLE");
@@ -330,6 +337,8 @@ public class OrderService {
         if (replay != null) return replay;
 
         var sourceStored = prepare(sourceOrderId, version);
+        if (sourceStored.order().hasCompletedPayment())
+            throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
         if (sourceStored.order().items().size() <= input.orderItemIds().size()) {
             throw OrderFailure.conflict("CANNOT_SPLIT_ALL_ITEMS");
         }

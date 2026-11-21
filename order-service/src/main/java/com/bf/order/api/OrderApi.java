@@ -37,7 +37,7 @@ public final class OrderApi {
             String basisLabel) {}
 
     public record PaymentInput(
-            @NotNull String paymentMethod,
+            @NotNull @Pattern(regexp = "CASH|VIETQR|CARD|OTHER") String paymentMethod,
             @NotNull @DecimalMin("1") BigDecimal amount,
             String transactionReference) {}
 

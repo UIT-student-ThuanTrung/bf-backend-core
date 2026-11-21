@@ -54,17 +54,19 @@ class OrderBusinessPostgresTest {
         volatile boolean unavailable;
         volatile String revision="v1";
         volatile int recipeVersion=1;
+        volatile BigDecimal unitPrice=new BigDecimal("108000");
+        volatile String shiftStatus="OPEN";
         volatile boolean takeawayEnabled=true,contactPublished=false;
         volatile long queueStart=1,queueLimit=9999999999L;
         final java.util.concurrent.atomic.AtomicInteger tableCalls=new java.util.concurrent.atomic.AtomicInteger();
         final UUID recipe1=UUID.randomUUID(), recipe2=UUID.randomUUID();
         void available(){if(unavailable)throw new OrderFailure(503,"DEPENDENCY_UNAVAILABLE");}
-        public Order.OpenShift verifyShift(UUID id){available();var s=OrderScopeContext.require();return new Order.OpenShift(id,s.tenantId(),s.branchId(),"OPEN");}
+        public Order.OpenShift verifyShift(UUID id){available();var s=OrderScopeContext.require();return new Order.OpenShift(id,s.tenantId(),s.branchId(),shiftStatus);}
         public void verifyTable(UUID id){available();tableCalls.incrementAndGet();}
         public TakeawayPolicy takeawayPolicy(){available();var s=OrderScopeContext.require();return new TakeawayPolicy(s.tenantId(),s.branchId(),takeawayEnabled,
                 "Asia/Ho_Chi_Minh",java.time.LocalTime.of(4,0),queueStart,queueLimit,"policy-v1",Instant.now().minusSeconds(60),
                 Instant.now().plusSeconds(3600),contactPublished,contactPublished?7:null);}
-        public Order.Quote quote(ItemInput input){available();return new Order.Quote(input.variantId(),new BigDecimal("108000"),
+        public Order.Quote quote(ItemInput input){available();return new Order.Quote(input.variantId(),unitPrice,
                 new BigDecimal("8"),area,revision,Instant.parse("2026-11-16T00:00:00Z"),List.of());}
         public RecipeReferenceSet references(Order.Item item){available();return new RecipeReferenceSet(List.of(
                 new RecipeReferenceSet.Reference(recipeVersion==1?recipe1:recipe2,RecipeReferenceSet.OwnerType.PRODUCT_VARIANT,item.quote().variantId(),recipeVersion)));}
@@ -109,7 +111,7 @@ class OrderBusinessPostgresTest {
                 +schema+".order_service_fees,"+schema+".order_payments,"+schema+".order_items,"+schema+".orders,"
                 +schema+".order_table_epochs,"+schema+".order_queue_counters,"+schema+".order_contacts,"
                 +schema+".order_contact_audit");
-        owners.unavailable=false;owners.revision="v1";owners.recipeVersion=1;OrderScopeContext.clear();
+        owners.unavailable=false;owners.revision="v1";owners.recipeVersion=1;owners.unitPrice=new BigDecimal("108000");owners.shiftStatus="OPEN";OrderScopeContext.clear();
         owners.takeawayEnabled=true;owners.contactPublished=false;owners.queueStart=1;owners.queueLimit=9999999999L;owners.tableCalls.set(0);
     }
     @AfterEach void clear(){OrderScopeContext.clear();}
@@ -456,5 +458,84 @@ class OrderBusinessPostgresTest {
                 new Create(UUID.randomUUID(),shift,null,Order.Source.WAITER_TABLET,Order.Type.TAKEAWAY)))
             assertThatThrownBy(()->as(scope,()->service.create(UUID.randomUUID().toString(),input))).hasMessage("INVALID_ORDER_TYPE_TABLE");
         assertThat(count("orders")).isZero();assertThat(count("order_queue_counters")).isZero();assertThat(owners.tableCalls).hasValue(0);
+    }
+
+    @Test void everyPartialPaymentCommitsItsOwnCashflowEventAndReplayNeverAddsAnother(){
+        owners.unitPrice=new BigDecimal("100000");
+        var draft=create(UUID.randomUUID());
+        var ready=as(scope,()->service.add(draft.order().orderId(),draft.order().version(),"add",
+                new ItemInput(variant,1,List.of(),null)));
+        var a=new PaymentInput("CASH",new BigDecimal("40000"),null);
+        var first=as(scope,()->service.pay(ready.order().orderId(),ready.order().version(),"pay-a",a));
+        assertThat(first.order().paidTotal()).isEqualByComparingTo("40000");
+        assertThat(first.order().balanceDue()).isEqualByComparingTo("60000");
+        assertThat(root.queryForObject("SELECT count(*) FROM "+schema+".order_outbox WHERE target='CASHFLOW'",Integer.class)).isEqualTo(1);
+        owners.unavailable=true; // A committed replay does not require a currently available owner.
+        assertThat(as(scope,()->service.pay(ready.order().orderId(),ready.order().version(),"pay-a",a))).isEqualTo(first);
+        owners.unavailable=false;
+        var second=as(scope,()->service.pay(first.order().orderId(),first.order().version(),"pay-b",
+                new PaymentInput("CARD",new BigDecimal("60000"),"external-card-test")));
+        assertThat(second.order().status()).isEqualTo(Order.Status.PAID);
+        assertThat(second.order().paidTotal()).isEqualByComparingTo("100000");
+        assertThat(count("order_payments")).isEqualTo(2);
+        var events=root.queryForList("SELECT payload FROM "+schema+".order_outbox WHERE target='CASHFLOW'");
+        assertThat(events).hasSize(2);
+        for(var row:events){
+            var event=json.readValue(row.get("payload").toString(),OrderService.OrderPaidEvent.class);
+            var payment=second.order().payments().stream().filter(p->p.paymentId().equals(event.paymentId())).findFirst().orElseThrow();
+            assertThat(event.amount()).isEqualByComparingTo(payment.amount());
+            assertThat(event.occurredAt()).isEqualTo(payment.paidAt());
+        }
+    }
+
+    @Test void paymentRollbackLeavesNoPaymentCashflowEventOrReplay(){
+        var ready=add(create(UUID.randomUUID()));
+        assertThatThrownBy(()->as(scope,()->transactions.write(sql->{
+            service.pay(ready.order().orderId(),ready.order().version(),"rollback-pay",new PaymentInput("CASH",BigDecimal.ONE,null));
+            throw new IllegalStateException("rollback before commit");
+        }))).hasMessage("rollback before commit");
+        assertThat(count("order_payments")).isZero();
+        assertThat(root.queryForObject("SELECT count(*) FROM "+schema+".order_outbox WHERE target='CASHFLOW'",Integer.class)).isZero();
+        assertThat(root.queryForObject("SELECT count(*) FROM "+schema+".order_operations WHERE idempotency_key='rollback-pay'",Integer.class)).isZero();
+    }
+
+    @Test void paymentRechecksOpenShiftAndDoesNotCommitWhenTheShiftClosed(){
+        var ready=add(create(UUID.randomUUID()));owners.shiftStatus="CLOSED";
+        assertThatThrownBy(()->as(scope,()->service.pay(ready.order().orderId(),ready.order().version(),"closed-shift",
+                new PaymentInput("CASH",BigDecimal.ONE,null)))).hasMessage("INVALID_OPEN_SHIFT");
+        assertThat(count("order_payments")).isZero();
+        assertThat(root.queryForObject("SELECT count(*) FROM "+schema+".order_outbox WHERE target='CASHFLOW'",Integer.class)).isZero();
+    }
+
+    @Test void firstPaymentLocksFinancialMutationsButNotFurtherPaymentsOrKitchenProgress(){
+        var ready=add(create(UUID.randomUUID()));
+        var first=as(scope,()->service.pay(ready.order().orderId(),ready.order().version(),"first-pay",new PaymentInput("CASH",BigDecimal.ONE,null)));
+        UUID id=first.order().orderId(),itemId=first.order().items().getFirst().orderItemId();
+        assertThatThrownBy(()->as(scope,()->service.add(id,first.order().version(),"blocked-add",item())))
+                .hasMessage("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        assertThatThrownBy(()->as(scope,()->service.remove(id,itemId,first.order().version(),"blocked-remove")))
+                .hasMessage("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        assertThatThrownBy(()->as(scope,()->service.replace(id,itemId,first.order().version(),"blocked-replace",item())))
+                .hasMessage("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        assertThatThrownBy(()->as(scope,()->service.discard(id,first.order().version(),"blocked-discard")))
+                .hasMessage("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        assertThatThrownBy(()->as(scope,()->service.cancelItem(id,itemId,first.order().version(),"blocked-cancel",new CancelItemInput("test"))))
+                .hasMessage("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        var other=create(UUID.randomUUID());
+        assertThatThrownBy(()->as(scope,()->service.merge(id,first.order().version(),"blocked-merge-source",new MergeOrderInput(other.order().orderId()))))
+                .hasMessage("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        assertThatThrownBy(()->as(scope,()->service.merge(other.order().orderId(),other.order().version(),"blocked-merge-target",new MergeOrderInput(id))))
+                .hasMessage("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        assertThatThrownBy(()->as(scope,()->service.split(id,first.order().version(),"blocked-split",new SplitOrderInput(UUID.randomUUID(),List.of(itemId),null))))
+                .hasMessage("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        var sent=send(first);
+        var stored=as(scope,()->repository.get(id));
+        stored.order().progress(itemId,Order.Progress.IN_PROGRESS);
+        stored.order().progress(itemId,Order.Progress.DONE);
+        stored.order().progress(itemId,Order.Progress.SERVED);
+        var progressed=as(scope,()->repository.save(stored,sent.order().version()));
+        assertThat(progressed.order().completed()).isTrue();
+        var paid=as(scope,()->service.pay(id,progressed.version(),"last-pay",new PaymentInput("CARD",progressed.order().balanceDue(),"external")));
+        assertThat(paid.order().status()).isEqualTo(Order.Status.PAID);
     }
 }

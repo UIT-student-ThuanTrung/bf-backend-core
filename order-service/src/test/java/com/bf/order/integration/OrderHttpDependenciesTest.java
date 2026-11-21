@@ -40,12 +40,14 @@ class OrderHttpDependenciesTest {
     @Test void verifiesRealResponseAndForwardsOnlyScopedAllowlist(){
         UUID shift=UUID.randomUUID();
         env.withProperty("order.dependencies.cashflow.verify-shift-url",url).withProperty("order.dependencies.cashflow.secret","qa-cashflow-only");
-        response.set(json.writeValueAsString(Map.of("success",true,"data",Map.of("shiftId",shift,"tenantId",scope.tenantId(),"branchId",scope.branchId(),"status","OPEN"))));
+        response.set(json.writeValueAsString(Map.of("success",true,"data",Map.of("shiftId",shift,"tenantId",scope.tenantId(),"branchId",scope.branchId(),"status","OPEN",
+                "openedBy",UUID.randomUUID(),"openedAt","2026-11-21T01:00:00Z","initialBalance",0))));
         var result=OrderScopeContext.call(scope,()->client.verifyShift(shift));assertThat(result.shiftId()).isEqualTo(shift);
         assertThat(calls).hasValue(1);var headers=receivedHeaders.get();
         assertThat(headers.get("X-internal-secret")).containsExactly("qa-cashflow-only");
         assertThat(headers.get("X-tenant-id")).containsExactly(scope.tenantId().toString());
-        assertThat(headers.keySet()).noneMatch(k->k.equalsIgnoreCase("Authorization")||k.equalsIgnoreCase("Cookie")||k.equalsIgnoreCase("X-User-Role"));
+        assertThat(headers.keySet()).noneMatch(k->k.equalsIgnoreCase("Authorization")||k.equalsIgnoreCase("Cookie")
+                ||k.equalsIgnoreCase("X-User-Role")||k.equalsIgnoreCase("X-User-Id"));
     }
     @Test void http202WithoutMatchingDurableAckDoesNotCompleteDelivery(){
         UUID event=UUID.randomUUID();env.withProperty("order.dependencies.kitchen.receive-url",url).withProperty("order.dependencies.kitchen.secret","qa-kitchen-only");

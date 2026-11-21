@@ -26,8 +26,8 @@ public class OrderOpenApi {
         };
     }
     @Bean OpenAPI orderApiDocument() {
-        return new OpenAPI().info(new Info().title("BF Order US-08 / US-27").version("1.1.0")
-                .description("Order API. Owner integrations pending; 202 means locally committed delivery pending, not Kitchen/print completion. Totals cover menu items; payment, fees and invoice issuance are not implemented."))
+        return new OpenAPI().info(new Info().title("BF Order US-08 / US-27 / per-payment Cashflow").version("1.2.0")
+                .description("Order API. Each committed payment queues its own Cashflow delivery, including partial payments. The first completed payment locks financial edits; Kitchen progress remains independent. 202 means locally committed delivery pending, not Kitchen completion. Discount/fee authority, table lifecycle and other core integration gates remain open; this is not full Order acceptance or invoice issuance."))
                 .servers(List.of(new io.swagger.v3.oas.models.servers.Server().url("/")))
                 .components(new io.swagger.v3.oas.models.Components().addSecuritySchemes("bearerAuth",
                         new SecurityScheme().type(SecurityScheme.Type.HTTP).scheme("bearer").bearerFormat("JWT")))

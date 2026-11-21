@@ -104,4 +104,26 @@ class OrderTest {
         var reference = refs(UUID.randomUUID(), 1);
         assertThatThrownBy(() -> reference.recipes().clear()).isInstanceOf(UnsupportedOperationException.class);
     }
+    @Test void firstCompletedPaymentLocksEveryFinancialEditAndDiscardButKeepsProgressLive() {
+        var order=order();var a=item();order.add(a);
+        order.recordPayment(UUID.randomUUID(),"CASH",BigDecimal.ONE,null,actor,now);
+        assertThat(order.hasCompletedPayment()).isTrue();
+        for(Runnable edit:List.<Runnable>of(()->order.add(item()),()->order.replace(a),
+                ()->order.remove(a.orderItemId()),()->order.cancelItem(a.orderItemId(),"test",actor,true),
+                order::discardDraft,()->order.applyDiscounts(null,List.of(),actor,now),
+                ()->order.applyServiceFee(ServiceFeeCalculator.Mode.DISABLED,"v1",null,null,now)))
+            assertThatThrownBy(edit::run).hasMessage("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        send(order,a);order.progress(a.orderItemId(),Order.Progress.IN_PROGRESS);
+        order.progress(a.orderItemId(),Order.Progress.DONE);order.progress(a.orderItemId(),Order.Progress.SERVED);
+        order.recordPayment(UUID.randomUUID(),"CARD",order.balanceDue(),"external",actor,now);
+        assertThat(order.status()).isEqualTo(Order.Status.PAID);
+    }
+    @Test void invalidPaymentMethodOrFractionalVndCannotCreateACompletedPayment() {
+        var order=order();order.add(item());
+        assertThatThrownBy(()->order.recordPayment(UUID.randomUUID(),"UNKNOWN",BigDecimal.ONE,null,actor,now))
+                .hasMessage("INVALID_PAYMENT_METHOD");
+        assertThatThrownBy(()->order.recordPayment(UUID.randomUUID(),"CASH",new BigDecimal("1.5"),null,actor,now))
+                .hasMessage("INVALID_MONEY");
+        assertThat(order.payments()).isEmpty();
+    }
 }

@@ -63,6 +63,8 @@ public class OrderController {
         return result(200, service.applyServiceFee(orderId, version(version), key, input));
     }
     @PostMapping("/{orderId}/pay")
+    @io.swagger.v3.oas.annotations.Operation(summary = "Record one Order payment",
+            description = "Commits a payment and its Cashflow outbox event atomically, including partial settlements. Retry the same Idempotency-Key and content to replay the original result. After the first completed payment, financial edits are locked; additional valid payments remain allowed. Cashflow delivery is asynchronous; this response does not prove cashbook reconciliation.")
     public ResponseEntity<ApiResponse<Result>> pay(@PathVariable UUID orderId,
             @RequestHeader(value = "If-Match", required = false) String version,
             @RequestHeader("Idempotency-Key") String key,

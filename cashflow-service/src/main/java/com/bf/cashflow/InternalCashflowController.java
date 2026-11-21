@@ -3,6 +3,9 @@ package com.bf.cashflow;
 import com.bf.common.dto.ApiResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Pattern;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -26,9 +29,10 @@ public class InternalCashflowController {
             @NotNull UUID branchId,
             @NotNull UUID shiftId,
             @NotNull UUID orderId,
-            UUID paymentId,
-            @NotNull String paymentMethod,
-            @NotNull BigDecimal amount,
+            @io.swagger.v3.oas.annotations.media.Schema(types = {"string", "null"}, format = "uuid",
+                    description = "Always present for the current producer. Nullable only for legacy single-payment deliveries keyed by orderId.") UUID paymentId,
+            @NotNull @Pattern(regexp = "CASH|VIETQR|CARD|OTHER") String paymentMethod,
+            @NotNull @DecimalMin(value = "0", inclusive = false) @Digits(integer = 14, fraction = 0) BigDecimal amount,
             Instant occurredAt
     ) {}
 
@@ -70,6 +74,13 @@ public class InternalCashflowController {
     }
 
     @PostMapping("/receive")
+    @io.swagger.v3.oas.annotations.Operation(summary = "Record one committed Order payment",
+            description = "Records each payment independently of Order PAID. An exact event replay or a new event alias with identical payment business content returns a durable ACK without adding cashbook money. A reused event/payment identity with different content returns 409. ACK is returned only after the transaction commits. Legacy single-payment payloads without paymentId retain orderId identity.")
+    @io.swagger.v3.oas.annotations.responses.ApiResponses({
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Committed receipt or matching replay"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "Invalid payment or header/body scope mismatch"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "401", description = "Invalid service credential"),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "Event or payment identity/content conflict")})
     public ApiResponse<DurableAck> receive(
             @RequestHeader(value = "X-Internal-Secret", required = false) String suppliedSecret,
             @RequestHeader(value = "X-Tenant-Id", required = false) UUID tenantId,

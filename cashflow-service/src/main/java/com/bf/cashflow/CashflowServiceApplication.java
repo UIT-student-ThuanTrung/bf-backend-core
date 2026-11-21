@@ -6,7 +6,7 @@ public class CashflowServiceApplication {
     @org.springframework.context.annotation.Bean
     io.swagger.v3.oas.models.OpenAPI cashflowOpenApi() {
         return new io.swagger.v3.oas.models.OpenAPI()
-            .info(new io.swagger.v3.oas.models.info.Info().title("BF Cashflow receipt expenses").version("1.0.0"))
+            .info(new io.swagger.v3.oas.models.info.Info().title("BF Cashflow receipt expenses and Order payments").version("1.1.0"))
             .servers(java.util.List.of(new io.swagger.v3.oas.models.servers.Server().url("/")));
     }
 }

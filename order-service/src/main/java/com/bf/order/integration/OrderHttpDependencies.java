@@ -27,8 +27,13 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                 .followRedirects(HttpClient.Redirect.NEVER).build();
     }
     @Override public Order.OpenShift verifyShift(UUID id) {
-        return call("cashflow", "verify-shift", Map.of("shiftId", id), Order.OpenShift.class);
+        var shift = call("cashflow", "verify-shift", Map.of("shiftId", id), ShiftAuthority.class);
+        return new Order.OpenShift(shift.shiftId(), shift.tenantId(), shift.branchId(), shift.status());
     }
+    // Cashflow's published ShiftView also includes opening/closing/accounting metadata.
+    // Ignore additive owner metadata at this boundary, not unknown fields in public Order requests.
+    @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
+    public record ShiftAuthority(UUID shiftId, UUID tenantId, UUID branchId, String status) {}
     @Override public TakeawayPolicy takeawayPolicy() {
         var policy = call("branch", "takeaway-policy", Map.of(), TakeawayPolicy.class);
         var scope = com.bf.order.context.OrderScopeContext.require();
@@ -96,7 +101,14 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         } catch (IllegalArgumentException ex) { throw new OrderFailure(503, "DEPENDENCY_CONFIGURATION_INVALID"); }
         var request = HttpRequest.newBuilder(uri).timeout(Duration.ofMillis(environment.getProperty(
                 "order.dependencies.timeout-ms", Integer.class, 3000))).header("Content-Type", "application/json");
-        try { headers.forTarget(secret).forEach((name, values) -> values.forEach(value -> request.header(name, value))); }
+        try {
+            var outgoing = headers.forTarget(secret);
+            // Cashflow authenticates a service credential and explicit scope at its ingress.
+            // Its shared servlet filter interprets X-User-Id as a Gateway impersonation
+            // attempt. No Cashflow owner operation consumes an Order user's identity.
+            if ("cashflow".equals(owner)) outgoing.remove("X-User-Id");
+            outgoing.forEach((name, values) -> values.forEach(value -> request.header(name, value)));
+        }
         catch (IllegalArgumentException ex) { throw new OrderFailure(503, "DEPENDENCY_CONFIGURATION_INVALID"); }
         try {
             var response = client.send(request.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build(),
