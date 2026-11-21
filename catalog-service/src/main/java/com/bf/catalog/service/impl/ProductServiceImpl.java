@@ -1,6 +1,7 @@
 package com.bf.catalog.service.impl;
 
 import com.bf.catalog.dto.request.BatchAvailabilityCheckRequest;
+import com.bf.catalog.dto.request.BatchBranchAvailabilityRequest;
 import com.bf.catalog.dto.request.CreateProductRequest;
 import com.bf.catalog.dto.request.UpdateBranchAvailabilityRequest;
 import com.bf.catalog.dto.request.UpdateProductRequest;
@@ -18,6 +19,7 @@ import com.bf.catalog.entity.ProductBranchSetting;
 import com.bf.catalog.entity.ProductVariant;
 import com.bf.catalog.entity.enums.AvailabilityAction;
 import com.bf.catalog.entity.enums.ProductStatus;
+import com.bf.catalog.entity.enums.UnavailableReason;
 import com.bf.catalog.mapper.ProductMapper;
 import com.bf.catalog.repository.CategoryRepository;
 import com.bf.catalog.repository.OptionItemRepository;
@@ -40,13 +42,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
+import java.util.*;
 import java.util.stream.Collectors;
 
 @Service
@@ -110,11 +106,6 @@ public class ProductServiceImpl implements ProductService {
                 : Collections.emptyList();
 
         return productMapper.toResponse(product, productMapper.toVariantResponseList(variants));
-    }
-
-    @Override
-    public List<ProductResponse> getProducts(UUID categoryId, Boolean isTopping, ProductStatus status) {
-        return getProducts(categoryId, isTopping, status, null);
     }
 
     @Override
@@ -448,6 +439,55 @@ public class ProductServiceImpl implements ProductService {
     }
 
     @Override
+    public List<BranchAvailabilityResponse> getBatchBranchAvailability(BatchBranchAvailabilityRequest request) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
+        UUID branchId = request.branchId();
+
+        Set<Product> combinedProducts = new LinkedHashSet<>();
+        if (request.productIds() != null && !request.productIds().isEmpty()) {
+            combinedProducts.addAll(productRepository.findByTenantIdAndIdIn(tenantId, request.productIds()));
+        }
+        if (request.categoryIds() != null && !request.categoryIds().isEmpty()) {
+            combinedProducts.addAll(productRepository.findByTenantIdAndCategoryIdIn(tenantId, request.categoryIds()));
+        }
+
+        if (combinedProducts.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<UUID> allProductIds = combinedProducts.stream().map(Product::getId).toList();
+        Map<UUID, ProductBranchSetting> settingsMap = productBranchSettingRepository
+                .findByTenantIdAndBranchIdAndProductIdIn(tenantId, branchId, allProductIds).stream()
+                .collect(Collectors.toMap(s -> s.getProduct().getId(), s -> s, (s1, s2) -> s1));
+
+        return combinedProducts.stream().map(p -> {
+            ProductBranchSetting s = settingsMap.get(p.getId());
+            boolean isAvail = s != null ? Boolean.TRUE.equals(s.getIsAvailable()) && (p.getStatus() == ProductStatus.ACTIVE)
+                    : (p.getStatus() == ProductStatus.ACTIVE);
+            UnavailableReason reason = isAvail ? null : (s != null ? s.getUnavailableReason() : null);
+            String detail = isAvail ? null : (s != null ? s.getReasonDetail() : null);
+            Instant resumeAt = isAvail ? null : (s != null ? s.getAvailableAgainAt() : null);
+            UUID updatedBy = s != null ? s.getUpdatedBy() : null;
+            Instant updatedAt = s != null ? s.getUpdatedAt() : p.getUpdatedAt();
+
+            return new BranchAvailabilityResponse(
+                    s != null ? s.getId() : null,
+                    tenantId,
+                    branchId,
+                    p.getId(),
+                    p.getProductCode(),
+                    p.getProductName(),
+                    isAvail,
+                    reason,
+                    detail,
+                    resumeAt,
+                    updatedBy,
+                    updatedAt
+            );
+        }).toList();
+    }
+
+    @Override
     @Transactional
     public int autoResumeExpiredSettings() {
         Instant now = Instant.now();
@@ -485,36 +525,85 @@ public class ProductServiceImpl implements ProductService {
         if (productVariantRepository == null) {
             return Collections.emptyList();
         }
+
+        List<ProductVariant> existingVariants = productVariantRepository.findByProductId(product.getId());
+        if (existingVariants == null) {
+            existingVariants = Collections.emptyList();
+        }
         List<ProductVariant> result = new ArrayList<>();
+
         if (variantRequests != null && !variantRequests.isEmpty()) {
+            // 1. Kiểm tra không cho phép trùng sizeCode trong cùng request payload
+            Set<String> seenCodes = new HashSet<>();
+            for (VariantRequest req : variantRequests) {
+                if (req.sizeCode() == null || req.sizeCode().isBlank()) {
+                    throw new BadRequestException("Variant sizeCode is required");
+                }
+                String code = req.sizeCode().toUpperCase().trim();
+                if (!seenCodes.add(code)) {
+                    throw new BadRequestException("Duplicate sizeCode '" + code + "' in variant list");
+                }
+            }
+
+            Set<String> newSizeCodes = variantRequests.stream()
+                    .map(r -> r.sizeCode().toUpperCase().trim())
+                    .collect(Collectors.toSet());
+
+            // 2. Xoá các biến thể cũ không còn nằm trong request mới
+            List<ProductVariant> toRemove = existingVariants.stream()
+                    .filter(v -> !newSizeCodes.contains(v.getSizeCode().toUpperCase().trim()))
+                    .toList();
+            if (!toRemove.isEmpty()) {
+                productVariantRepository.deleteAll(toRemove);
+            }
+
+            // 3. Upsert các biến thể mới
             int order = 0;
             for (VariantRequest req : variantRequests) {
                 String sizeCode = req.sizeCode().toUpperCase().trim();
-                ProductVariant variant = productVariantRepository.findByProductIdAndSizeCode(product.getId(), sizeCode)
+                ProductVariant variant = existingVariants.stream()
+                        .filter(v -> v.getSizeCode().equalsIgnoreCase(sizeCode))
+                        .findFirst()
+                        .or(() -> productVariantRepository.findByProductIdAndSizeCode(product.getId(), sizeCode))
                         .orElseGet(() -> ProductVariant.builder()
                                 .tenantId(product.getTenantId())
                                 .product(product)
                                 .sizeCode(sizeCode)
                                 .build());
-                variant.setSizeName(req.sizeName().trim());
+
+                variant.setSizeName(req.sizeName() != null ? req.sizeName().trim() : sizeCode);
                 variant.setBasePrice(req.basePrice());
-                variant.setSortOrder(req.sortOrder() != null ? req.sortOrder() : order++);
+                variant.setSortOrder(req.sortOrder() != null ? req.sortOrder() : order);
                 variant.setActive(true);
                 result.add(productVariantRepository.save(variant));
+                order++;
             }
         } else {
-            ProductVariant defaultVariant = productVariantRepository.findByProductIdAndSizeCode(product.getId(), "DEFAULT")
+            // Khi không truyền variant nào: dọn dẹp các biến thể khác nếu có và đảm bảo có đúng 1 DEFAULT
+            List<ProductVariant> nonDefault = existingVariants.stream()
+                    .filter(v -> !"DEFAULT".equalsIgnoreCase(v.getSizeCode()))
+                    .toList();
+            if (!nonDefault.isEmpty()) {
+                productVariantRepository.deleteAll(nonDefault);
+            }
+
+            ProductVariant defaultVariant = existingVariants.stream()
+                    .filter(v -> "DEFAULT".equalsIgnoreCase(v.getSizeCode()))
+                    .findFirst()
+                    .or(() -> productVariantRepository.findByProductIdAndSizeCode(product.getId(), "DEFAULT"))
                     .orElseGet(() -> ProductVariant.builder()
                             .tenantId(product.getTenantId())
                             .product(product)
                             .sizeCode("DEFAULT")
                             .build());
+
             defaultVariant.setSizeName("Tiêu chuẩn");
             defaultVariant.setBasePrice(product.getPrice());
             defaultVariant.setSortOrder(0);
             defaultVariant.setActive(true);
             result.add(productVariantRepository.save(defaultVariant));
         }
+
         return result;
     }
 }

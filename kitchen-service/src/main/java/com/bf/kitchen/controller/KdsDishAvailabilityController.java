@@ -15,6 +15,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
@@ -39,10 +40,11 @@ public class KdsDishAvailabilityController {
             @PathVariable UUID productId,
             @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
             @RequestHeader(value = "X-User-Id", required = false) UUID actorId,
+            @RequestHeader(value = "X-User-Name", required = false) String actorNameHeader,
             @Valid @RequestBody MarkDishOutOfStockRequest request) {
 
         UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
-        String actorName = resolveActorName();
+        String actorName = resolveActorName(actorNameHeader);
 
         DishAvailabilityResponse response = dishAvailabilityService.markDishOutOfStock(
                 effectiveBranchId, productId, request, actorId, actorName);
@@ -61,10 +63,11 @@ public class KdsDishAvailabilityController {
             @Parameter(description = "ID món ăn", required = true)
             @PathVariable UUID productId,
             @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
-            @RequestHeader(value = "X-User-Id", required = false) UUID actorId) {
+            @RequestHeader(value = "X-User-Id", required = false) UUID actorId,
+            @RequestHeader(value = "X-User-Name", required = false) String actorNameHeader) {
 
         UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
-        String actorName = resolveActorName();
+        String actorName = resolveActorName(actorNameHeader);
 
         DishAvailabilityResponse response = dishAvailabilityService.resumeDish(
                 effectiveBranchId, productId, actorId, actorName);
@@ -99,10 +102,17 @@ public class KdsDishAvailabilityController {
         return ResponseEntity.ok(ApiResponse.success(response, "Lấy danh sách món trạm chế biến thành công"));
     }
 
-    private String resolveActorName() {
+    private String resolveActorName(String actorNameHeader) {
+        if (actorNameHeader != null && !actorNameHeader.isBlank()) {
+            return actorNameHeader.trim();
+        }
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.getName() != null) {
-            return auth.getName();
+        if (auth != null && auth.getName() != null && !auth.getName().isBlank()) {
+            String role = auth.getAuthorities().stream()
+                    .map(GrantedAuthority::getAuthority)
+                    .findFirst()
+                    .orElse("STAFF");
+            return role.replace("ROLE_", "") + " (" + auth.getName() + ")";
         }
         return "Kitchen Staff";
     }

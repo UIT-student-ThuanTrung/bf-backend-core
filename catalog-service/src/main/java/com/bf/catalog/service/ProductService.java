@@ -1,6 +1,7 @@
 package com.bf.catalog.service;
 
 import com.bf.catalog.dto.request.BatchAvailabilityCheckRequest;
+import com.bf.catalog.dto.request.BatchBranchAvailabilityRequest;
 import com.bf.catalog.dto.request.CreateProductRequest;
 import com.bf.catalog.dto.request.UpdateBranchAvailabilityRequest;
 import com.bf.catalog.dto.request.UpdateProductRequest;
@@ -19,8 +20,6 @@ public interface ProductService {
 
     ProductResponse getProductById(UUID productId);
 
-    List<ProductResponse> getProducts(UUID categoryId, Boolean isTopping, ProductStatus status);
-
     List<ProductResponse> getProducts(UUID categoryId, Boolean isTopping, ProductStatus status, UUID branchId);
 
     ProductResponse updateProduct(UUID productId, UpdateProductRequest request);
@@ -36,6 +35,8 @@ public interface ProductService {
     List<ProductAvailabilityLogResponse> getAvailabilityLogs(UUID productId, UUID branchId);
 
     BatchAvailabilityCheckResponse batchCheckAvailability(BatchAvailabilityCheckRequest request);
+
+    List<BranchAvailabilityResponse> getBatchBranchAvailability(BatchBranchAvailabilityRequest request);
 
     int autoResumeExpiredSettings();
 }

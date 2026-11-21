@@ -137,11 +137,15 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
             if (itemDto.getOptions() != null) {
                 try {
                     optionsJson = objectMapper.writeValueAsString(itemDto.getOptions());
-                } catch (Exception ignored) {}
+                } catch (Exception ex) {
+                    log.warn("Failed to serialize options to JSON for item {}: {}", itemDto.getOrderItemId(), ex.getMessage());
+                }
             } else if (itemDto.getQuote() != null && itemDto.getQuote().has("options")) {
                 try {
                     optionsJson = objectMapper.writeValueAsString(itemDto.getQuote().get("options"));
-                } catch (Exception ignored) {}
+                } catch (Exception ex) {
+                    log.warn("Failed to serialize quote options to JSON for item {}: {}", itemDto.getOrderItemId(), ex.getMessage());
+                }
             }
 
             // Strictly resolve variantId: check variantId first, then quote.variantId.
@@ -150,7 +154,9 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
             if (variantId == null && itemDto.getQuote() != null && itemDto.getQuote().has("variantId")) {
                 try {
                     variantId = UUID.fromString(itemDto.getQuote().get("variantId").asText());
-                } catch (Exception ignored) {}
+                } catch (Exception ex) {
+                    log.warn("Failed to parse variantId UUID from quote for item {}: {}", itemDto.getOrderItemId(), ex.getMessage());
+                }
             }
             if (variantId == null) {
                 throw new BadRequestException("Valid variantId is required for item orderItemId: " + itemDto.getOrderItemId());

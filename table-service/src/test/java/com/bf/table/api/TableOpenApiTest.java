@@ -27,7 +27,7 @@ class TableOpenApiTest {
             assertThat(response.statusCode()).isEqualTo(200);
             var doc = JsonMapper.builder().build().readTree(response.body());
             assertThat(doc.at("/paths/~1api~1v1~1tables~1overview/get").isMissingNode()).isFalse();
-            assertThat(doc.at("/paths/~1internal~1v1~1tables~1{id}~1sync-status/put").isMissingNode()).isFalse();
+            assertThat(doc.path("paths").properties()).noneMatch(e -> e.getKey().startsWith("/internal"));
             for (String name : new String[]{"DiningTableResponse", "AreaResponse", "TableOverviewResponse"}) {
                 for (String field : new String[]{"tenantId", "branchId"}) {
                     assertThat(doc.at("/components/schemas/" + name + "/properties/" + field + "/format").asText())

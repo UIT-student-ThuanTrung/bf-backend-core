@@ -21,10 +21,6 @@ public interface ProductMapper {
     @Mapping(target = "unavailableReason", ignore = true)
     ProductResponse toResponse(Product product, List<ProductVariantResponse> variants);
 
-    default ProductResponse toResponse(Product product) {
-        return toResponse(product, Collections.emptyList());
-    }
-
     default ProductResponse toResponseWithBranchStatus(Product product, List<ProductVariantResponse> variants,
                                                       boolean isAvailable, String unavailableReason) {
         if (product == null) {

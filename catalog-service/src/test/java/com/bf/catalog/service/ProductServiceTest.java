@@ -1,6 +1,7 @@
 package com.bf.catalog.service;
 
 import com.bf.catalog.dto.request.BatchAvailabilityCheckRequest;
+import com.bf.catalog.dto.request.BatchBranchAvailabilityRequest;
 import com.bf.catalog.dto.request.CreateProductRequest;
 import com.bf.catalog.dto.request.UpdateBranchAvailabilityRequest;
 import com.bf.catalog.dto.request.UpdateProductRequest;
@@ -47,6 +48,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -242,7 +244,7 @@ class ProductServiceTest {
         when(productVariantRepository.findByProductIdInOrderBySortOrderAsc(List.of(productId)))
                 .thenReturn(List.of(defaultVariant));
 
-        List<ProductResponse> responses = productService.getProducts(categoryId, false, ProductStatus.ACTIVE);
+        List<ProductResponse> responses = productService.getProducts(categoryId, false, ProductStatus.ACTIVE, null);
 
         assertThat(responses).hasSize(1);
         assertThat(responses.get(0).productCode()).isEqualTo("SP-TRASUATAC");
@@ -268,6 +270,75 @@ class ProductServiceTest {
 
         assertThat(response).isNotNull();
         verify(productRepository).save(any(Product.class));
+    }
+
+    @Test
+    @DisplayName("Update product with variants: removes old variants and upserts new ones")
+    void updateProduct_syncVariants_removesOldAndAddsNew() {
+        ProductVariant oldVariant = ProductVariant.builder()
+                .id(UUID.randomUUID())
+                .product(product)
+                .sizeCode("DEFAULT")
+                .sizeName("Tiêu chuẩn")
+                .basePrice(new BigDecimal("35000.0"))
+                .isActive(true)
+                .build();
+
+        UpdateProductRequest request = new UpdateProductRequest(
+                categoryId, "SP-TRASUATAC", "Trà sữa Tắc",
+                new BigDecimal("35000.0"), "Ly", null,
+                List.of(
+                        new VariantRequest("M", "Size Vừa", new BigDecimal("35000.0"), 0),
+                        new VariantRequest("L", "Size Lớn", new BigDecimal("42000.0"), 1)
+                ),
+                false, ProductStatus.ACTIVE
+        );
+
+        when(productRepository.findByIdAndTenantId(productId, tenantId))
+                .thenReturn(Optional.of(product));
+        when(productRepository.existsByTenantIdAndProductCodeIgnoreCaseAndIdNot(tenantId, "SP-TRASUATAC", productId))
+                .thenReturn(false);
+        when(productRepository.save(any(Product.class)))
+                .thenReturn(product);
+        when(productVariantRepository.findByProductId(productId))
+                .thenReturn(List.of(oldVariant));
+        when(productVariantRepository.save(any(ProductVariant.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+
+        ProductResponse response = productService.updateProduct(productId, request);
+
+        assertThat(response).isNotNull();
+        verify(productVariantRepository).deleteAll(argThat((List<ProductVariant> list) ->
+                list.stream().anyMatch(v -> "DEFAULT".equals(v.getSizeCode()))
+        ));
+        verify(productVariantRepository, times(2)).save(any(ProductVariant.class));
+    }
+
+    @Test
+    @DisplayName("Update product with duplicate sizeCode: throws BadRequestException")
+    void updateProduct_syncVariants_duplicateSizeCode_throwsBadRequest() {
+        UpdateProductRequest request = new UpdateProductRequest(
+                categoryId, "SP-TRASUATAC", "Trà sữa Tắc",
+                new BigDecimal("35000.0"), "Ly", null,
+                List.of(
+                        new VariantRequest("M", "Size Vừa 1", new BigDecimal("35000.0"), 0),
+                        new VariantRequest("m", "Size Vừa 2", new BigDecimal("38000.0"), 1)
+                ),
+                false, ProductStatus.ACTIVE
+        );
+
+        when(productRepository.findByIdAndTenantId(productId, tenantId))
+                .thenReturn(Optional.of(product));
+        when(productRepository.existsByTenantIdAndProductCodeIgnoreCaseAndIdNot(tenantId, "SP-TRASUATAC", productId))
+                .thenReturn(false);
+        when(productRepository.save(any(Product.class)))
+                .thenReturn(product);
+        when(productVariantRepository.findByProductId(productId))
+                .thenReturn(Collections.emptyList());
+
+        assertThatThrownBy(() -> productService.updateProduct(productId, request))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Duplicate sizeCode");
     }
 
     @Test
@@ -496,5 +567,52 @@ class ProductServiceTest {
 
         verify(productBranchSettingRepository).save(expiredSetting);
         verify(productAvailabilityLogRepository).save(any(ProductAvailabilityLog.class));
+    }
+
+    @Test
+    @DisplayName("US-12: Batch branch availability resolves products from both productIds and categoryIds")
+    void getBatchBranchAvailability_resolvesCombinedProducts() {
+        UUID branchId = UUID.randomUUID();
+        UUID catId = UUID.randomUUID();
+        Product catProduct = Product.builder()
+                .id(UUID.randomUUID())
+                .tenantId(tenantId)
+                .productCode("SP-CAFE")
+                .productName("Cà phê Đen")
+                .status(ProductStatus.ACTIVE)
+                .build();
+
+        when(productRepository.findByTenantIdAndIdIn(tenantId, List.of(productId)))
+                .thenReturn(List.of(product));
+        when(productRepository.findByTenantIdAndCategoryIdIn(tenantId, List.of(catId)))
+                .thenReturn(List.of(catProduct));
+
+        ProductBranchSetting setting = ProductBranchSetting.builder()
+                .tenantId(tenantId)
+                .branchId(branchId)
+                .product(product)
+                .isAvailable(false)
+                .unavailableReason(UnavailableReason.OUT_OF_STOCK)
+                .reasonDetail("Hết hàng")
+                .build();
+
+        when(productBranchSettingRepository.findByTenantIdAndBranchIdAndProductIdIn(
+                eq(tenantId), eq(branchId), any(Collection.class)))
+                .thenReturn(List.of(setting));
+
+        BatchBranchAvailabilityRequest request = new BatchBranchAvailabilityRequest(
+                branchId, List.of(productId), List.of(catId));
+
+        List<BranchAvailabilityResponse> responses = productService.getBatchBranchAvailability(request);
+
+        assertThat(responses).hasSize(2);
+        BranchAvailabilityResponse resp1 = responses.stream()
+                .filter(r -> r.productId().equals(productId)).findFirst().orElseThrow();
+        assertThat(resp1.isAvailable()).isFalse();
+        assertThat(resp1.unavailableReason()).isEqualTo(UnavailableReason.OUT_OF_STOCK);
+
+        BranchAvailabilityResponse resp2 = responses.stream()
+                .filter(r -> r.productId().equals(catProduct.getId())).findFirst().orElseThrow();
+        assertThat(resp2.isAvailable()).isTrue();
     }
 }

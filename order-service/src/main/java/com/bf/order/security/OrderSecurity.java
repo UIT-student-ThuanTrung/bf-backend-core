@@ -40,6 +40,7 @@ public class OrderSecurity {
             .authorizeHttpRequests(a -> a
                 .requestMatchers(org.springframework.http.HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**").permitAll()
                 .requestMatchers("/error").permitAll()
+                .requestMatchers("/internal/v1/orders/**").hasRole("INTERNAL")
                 .requestMatchers("/internal", "/internal/**").denyAll()
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/v1/orders/*/contact").hasAnyRole("CASHIER","MANAGER","OWNER")
                 .requestMatchers("/api/v1/orders/*/contact").hasAnyRole("CASHIER","MANAGER")
@@ -79,6 +80,15 @@ public class OrderSecurity {
                 if (supplied == null || !MessageDigest.isEqual(secret, supplied.getBytes(StandardCharsets.UTF_8))) {
                     error(response, 401); return;
                 }
+
+                if (request.getServletPath().startsWith("/internal/v1/orders")) {
+                    var auth = new UsernamePasswordAuthenticationToken("internal-system", null,
+                            List.of(new SimpleGrantedAuthority("ROLE_INTERNAL")));
+                    SecurityContextHolder.getContext().setAuthentication(auth);
+                    chain.doFilter(request, response);
+                    return;
+                }
+
                 OrderScope scope;
                 try {
                     scope = new OrderScope(OrderScope.uuid(request.getHeader("X-Tenant-Id")),

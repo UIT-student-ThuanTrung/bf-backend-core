@@ -1,5 +1,6 @@
 package com.bf.kitchen.service.impl;
 
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.kitchen.client.CatalogIntegrationClient;
 import com.bf.kitchen.client.OrderIntegrationClient;
@@ -11,12 +12,12 @@ import com.bf.kitchen.dto.response.DishAvailabilityResponse;
 import com.bf.kitchen.dto.response.PrepAreaDishStatusResponse;
 import com.bf.kitchen.entity.PrepArea;
 import com.bf.kitchen.entity.PrepAreaProductMapping;
-import com.bf.kitchen.entity.enums.TargetType;
 import com.bf.kitchen.repository.PrepAreaProductMappingRepository;
 import com.bf.kitchen.repository.PrepAreaRepository;
 import com.bf.kitchen.service.KdsDishAvailabilityService;
 import com.bf.kitchen.websocket.KitchenEventPublisher;
 import com.bf.kitchen.websocket.KitchenRealtimeEvent;
+import com.bf.kitchen.entity.enums.PrepTargetType;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -60,9 +61,13 @@ public class KdsDishAvailabilityServiceImpl implements KdsDishAvailabilityServic
         Optional<BranchAvailabilityClientDto> catalogResult = catalogClient.updateBranchAvailability(
                 productId, branchId, clientRequest);
 
-        String productName = catalogResult.map(BranchAvailabilityClientDto::productName).orElse("Món ăn (" + productId + ")");
-        String productCode = catalogResult.map(BranchAvailabilityClientDto::productCode).orElse(null);
-        Instant resumeAt = catalogResult.map(BranchAvailabilityClientDto::availableAgainAt).orElse(request.customResumeTime());
+        if (catalogResult.isEmpty()) {
+            throw new ResourceNotFoundException("Product not found or failed to update availability in catalog-service: " + productId);
+        }
+
+        String productName = catalogResult.get().productName() != null ? catalogResult.get().productName() : "Món ăn (" + productId + ")";
+        String productCode = catalogResult.get().productCode();
+        Instant resumeAt = catalogResult.get().availableAgainAt() != null ? catalogResult.get().availableAgainAt() : request.customResumeTime();
 
         // 2. Query draft orders currently containing this product in order-service
         Optional<DraftOrdersCheckClientResponse> draftCheck = orderClient.checkDraftOrders(productId, branchId);
@@ -132,8 +137,12 @@ public class KdsDishAvailabilityServiceImpl implements KdsDishAvailabilityServic
         Optional<BranchAvailabilityClientDto> catalogResult = catalogClient.updateBranchAvailability(
                 productId, branchId, clientRequest);
 
-        String productName = catalogResult.map(BranchAvailabilityClientDto::productName).orElse("Món ăn (" + productId + ")");
-        String productCode = catalogResult.map(BranchAvailabilityClientDto::productCode).orElse(null);
+        if (catalogResult.isEmpty()) {
+            throw new ResourceNotFoundException("Product not found or failed to resume availability in catalog-service: " + productId);
+        }
+
+        String productName = catalogResult.get().productName() != null ? catalogResult.get().productName() : "Món ăn (" + productId + ")";
+        String productCode = catalogResult.get().productCode();
 
         // Broadcast real-time STOMP event
         KitchenRealtimeEvent event = KitchenRealtimeEvent.builder()
@@ -174,56 +183,62 @@ public class KdsDishAvailabilityServiceImpl implements KdsDishAvailabilityServic
 
     @Override
     public List<PrepAreaDishStatusResponse> getDishesStatusByPrepArea(UUID branchId, UUID prepAreaId) {
-        UUID tenantId = TenantContextHolder.requireTenantId();
-        PrepArea prepArea = prepAreaRepository.findById(prepAreaId).orElse(null);
-        String prepAreaName = prepArea != null ? prepArea.getAreaName() : "Khu vực chế biến";
+        TenantContextHolder.requireTenantId();
+        PrepArea prepArea = prepAreaRepository.findByIdAndBranchId(prepAreaId, branchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Prep area not found with ID: " + prepAreaId + " in branch: " + branchId));
+        String prepAreaName = prepArea.getAreaName();
 
         List<PrepAreaProductMapping> mappings = mappingRepository.findByBranchIdAndPrepAreaId(branchId, prepAreaId);
-        List<PrepAreaDishStatusResponse> result = new ArrayList<>();
+        if (mappings.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<UUID> productIds = new ArrayList<>();
+        List<UUID> categoryIds = new ArrayList<>();
 
         for (PrepAreaProductMapping m : mappings) {
-            if (m.getTargetType() == TargetType.PRODUCT) {
-                UUID productId = m.getTargetId();
-                Optional<BranchAvailabilityClientDto> avail = catalogClient.getBranchAvailability(productId, branchId);
-
-                boolean isAvail = avail.map(BranchAvailabilityClientDto::isAvailable).orElse(true);
-                String reason = avail.map(BranchAvailabilityClientDto::unavailableReason).orElse(null);
-                String detail = avail.map(BranchAvailabilityClientDto::reasonDetail).orElse(null);
-                Instant resumeAt = avail.map(BranchAvailabilityClientDto::availableAgainAt).orElse(null);
-                String name = avail.map(BranchAvailabilityClientDto::productName).orElse("Món " + productId);
-                String code = avail.map(BranchAvailabilityClientDto::productCode).orElse(null);
-
-                result.add(PrepAreaDishStatusResponse.builder()
-                        .productId(productId)
-                        .productCode(code)
-                        .productName(name)
-                        .prepAreaId(prepAreaId)
-                        .prepAreaName(prepAreaName)
-                        .isAvailable(isAvail)
-                        .unavailableReason(reason)
-                        .reasonDetail(detail)
-                        .availableAgainAt(resumeAt)
-                        .build());
+            if (m.getTargetType() == PrepTargetType.PRODUCT) {
+                productIds.add(m.getTargetId());
+            } else if (m.getTargetType() == PrepTargetType.CATEGORY) {
+                categoryIds.add(m.getTargetId());
             }
         }
 
-        return result;
+        List<BranchAvailabilityClientDto> batchAvail = catalogClient.getBatchBranchAvailability(
+                branchId, productIds, categoryIds);
+
+        return batchAvail.stream().map(dto -> PrepAreaDishStatusResponse.builder()
+                .productId(dto.productId())
+                .productCode(dto.productCode())
+                .productName(dto.productName())
+                .prepAreaId(prepAreaId)
+                .prepAreaName(prepAreaName)
+                .isAvailable(dto.isAvailable())
+                .unavailableReason(dto.unavailableReason())
+                .reasonDetail(dto.reasonDetail())
+                .availableAgainAt(dto.availableAgainAt())
+                .build()
+        ).toList();
     }
 
     @Override
     public DishAvailabilityResponse getDishAvailability(UUID branchId, UUID productId) {
         Optional<BranchAvailabilityClientDto> avail = catalogClient.getBranchAvailability(productId, branchId);
+        if (avail.isEmpty()) {
+            throw new ResourceNotFoundException("Product not found in catalog-service for ID: " + productId);
+        }
+        BranchAvailabilityClientDto dto = avail.get();
         return DishAvailabilityResponse.builder()
                 .productId(productId)
-                .productCode(avail.map(BranchAvailabilityClientDto::productCode).orElse(null))
-                .productName(avail.map(BranchAvailabilityClientDto::productName).orElse("Món " + productId))
+                .productCode(dto.productCode())
+                .productName(dto.productName() != null ? dto.productName() : "Món " + productId)
                 .branchId(branchId)
-                .isAvailable(avail.map(BranchAvailabilityClientDto::isAvailable).orElse(true))
-                .unavailableReason(avail.map(BranchAvailabilityClientDto::unavailableReason).orElse(null))
-                .reasonDetail(avail.map(BranchAvailabilityClientDto::reasonDetail).orElse(null))
-                .availableAgainAt(avail.map(BranchAvailabilityClientDto::availableAgainAt).orElse(null))
-                .updatedBy(avail.map(BranchAvailabilityClientDto::updatedBy).orElse(null))
-                .updatedAt(avail.map(BranchAvailabilityClientDto::updatedAt).orElse(null))
+                .isAvailable(dto.isAvailable())
+                .unavailableReason(dto.unavailableReason())
+                .reasonDetail(dto.reasonDetail())
+                .availableAgainAt(dto.availableAgainAt())
+                .updatedBy(dto.updatedBy())
+                .updatedAt(dto.updatedAt())
                 .affectedDraftOrdersCount(0)
                 .affectedDraftOrders(Collections.emptyList())
                 .build();

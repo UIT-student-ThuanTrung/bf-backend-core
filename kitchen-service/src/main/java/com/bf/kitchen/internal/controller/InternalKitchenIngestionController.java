@@ -6,6 +6,7 @@ import com.bf.common.security.BranchSecurityResolver;
 import com.bf.kitchen.internal.dto.KitchenDurableAck;
 import com.bf.kitchen.internal.dto.KitchenReceiveRequest;
 import com.bf.kitchen.service.KitchenTicketService;
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -18,6 +19,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.UUID;
 
+@Hidden
 @RestController
 @RequestMapping("/internal/v1/kitchen")
 @RequiredArgsConstructor

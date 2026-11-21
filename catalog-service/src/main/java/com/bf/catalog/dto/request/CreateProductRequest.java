@@ -1,5 +1,6 @@
 package com.bf.catalog.dto.request;
 
+import com.bf.catalog.entity.enums.ProductStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
@@ -47,5 +48,20 @@ public record CreateProductRequest(
     List<VariantRequest> variants,
 
     @Schema(description = "Đánh dấu nếu đây là Topping bán kèm", example = "false")
-    Boolean isTopping
-) {}
+    Boolean isTopping,
+
+    @Schema(description = "Trạng thái sẵn sàng phục vụ (mặc định ACTIVE nếu để trống)", example = "ACTIVE")
+    ProductStatus status
+) {
+    public CreateProductRequest(
+            UUID categoryId,
+            String productCode,
+            String productName,
+            BigDecimal price,
+            String unit,
+            String imageUrl,
+            List<VariantRequest> variants,
+            Boolean isTopping) {
+        this(categoryId, productCode, productName, price, unit, imageUrl, variants, isTopping, null);
+    }
+}

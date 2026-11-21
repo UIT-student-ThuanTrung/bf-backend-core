@@ -44,6 +44,7 @@ public class CommonSecurityConfig {
                                 "/swagger-ui.html",
                                 "/actuator/**",
                                 "/ws/**",
+                                "/internal/**",
                                 "/error"
                         ).permitAll()
                         .anyRequest().authenticated()

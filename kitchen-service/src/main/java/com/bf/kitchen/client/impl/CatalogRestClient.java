@@ -11,6 +11,9 @@ import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -72,7 +75,7 @@ public class CatalogRestClient implements CatalogIntegrationClient {
         try {
             var requestSpec = restClient.get()
                     .uri(uriBuilder -> uriBuilder
-                            .path("/api/v1/products/{id}/branch-availability")
+                            .path("/internal/v1/catalog/products/{id}/branch-availability")
                             .queryParam("branchId", branchId)
                             .build(productId))
                     .header("X-Tenant-Id", tenantId.toString());
@@ -86,6 +89,38 @@ public class CatalogRestClient implements CatalogIntegrationClient {
             log.warn("[CATALOG REST CLIENT] Failed to fetch branch availability for product {}: {}",
                     productId, ex.getMessage());
             return Optional.empty();
+        }
+    }
+
+    @Override
+    public List<BranchAvailabilityClientDto> getBatchBranchAvailability(
+            UUID branchId, List<UUID> productIds, List<UUID> categoryIds) {
+        UUID tenantId = TenantContextHolder.getTenantId();
+        if (branchId == null || tenantId == null) {
+            return Collections.emptyList();
+        }
+
+        try {
+            Map<String, Object> body = Map.of(
+                    "branchId", branchId,
+                    "productIds", productIds != null ? productIds : Collections.emptyList(),
+                    "categoryIds", categoryIds != null ? categoryIds : Collections.emptyList()
+            );
+
+            var requestSpec = restClient.post()
+                    .uri("/internal/v1/catalog/products/batch-branch-availability")
+                    .header("X-Tenant-Id", tenantId.toString())
+                    .body(body);
+
+            ApiResponse<List<BranchAvailabilityClientDto>> response = requestSpec
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<ApiResponse<List<BranchAvailabilityClientDto>>>() {});
+
+            return (response != null && response.data() != null) ? response.data() : Collections.emptyList();
+        } catch (Exception ex) {
+            log.warn("[CATALOG REST CLIENT] Failed to batch fetch branch availability for branch {}: {}",
+                    branchId, ex.getMessage());
+            return Collections.emptyList();
         }
     }
 }

@@ -1,8 +1,8 @@
 package com.bf.kitchen.internal.controller;
 
 import com.bf.common.dto.ApiResponse;
-import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.UnauthorizedException;
+import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.common.security.BranchSecurityResolver;
 import com.bf.kitchen.entity.PrepArea;
 import com.bf.kitchen.internal.dto.RouteItemDto;
@@ -10,6 +10,7 @@ import com.bf.kitchen.internal.dto.RouteItemsRequest;
 import com.bf.kitchen.internal.dto.RouteItemsResponse;
 import com.bf.kitchen.internal.dto.RoutedPrepAreaGroup;
 import com.bf.kitchen.service.PrepAreaMappingService;
+import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -22,6 +23,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
 
+@Hidden
 @RestController
 @RequestMapping("/internal/v1/kitchen")
 @RequiredArgsConstructor
@@ -39,6 +41,7 @@ public class InternalPrepRoutingController {
     @PostMapping(value = "/route-items", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<RouteItemsResponse>> routeItems(
             @RequestHeader(value = "X-Internal-Secret", required = false) String internalSecret,
+            @RequestHeader(value = "X-Tenant-Id", required = false) UUID tenantIdHeader,
             @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
             @Valid @RequestBody RouteItemsRequest request) {
 
@@ -46,6 +49,10 @@ public class InternalPrepRoutingController {
                 && !expectedInternalSecret.equals(internalSecret)) {
             log.warn("[SECURITY ALERT] Rejecting unauthorized internal route items request");
             throw new UnauthorizedException("Unauthorized: Missing or invalid internal gateway/service secret");
+        }
+
+        if (tenantIdHeader != null && !TenantContextHolder.hasTenantId()) {
+            TenantContextHolder.setTenantId(tenantIdHeader);
         }
 
         UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
