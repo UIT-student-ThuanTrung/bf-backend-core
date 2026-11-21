@@ -46,7 +46,7 @@ adapter must verify coherent revision/evidence, and the recipe loader must obtai
 a consistent transaction snapshot. Neither is implemented here. There is no
 COMPLETE HTTP response, persistent binding/retry ledger, migration or endpoint.
 The same input can be captured repeatedly; runtime idempotency still needs DB.
-See `bf-product-docs/reports/2026-11-16-order-us18-a2-reference-core.md`.
+See `bf-product-docs/reports/2026-11-21-us18-final.md#archive-2026-11-16-order-us18-a2-reference-core`.
 
 ## US-18 A2.1 — detached exact-quantity engine
 
@@ -100,5 +100,5 @@ US-18 binding/persistence/consumer/checkpoint integration awaits authoritative
 Catalog revision evidence, approved per-ingredient quantum policies and an OWNER
 alert channel. The user confirmed these are not available. Nothing activates
 ingredients or bypasses Inventory-only guards. See the implementation report in
-`bf-product-docs/reports/2026-11-16-order-us18-a2-numeric.md` for actual results,
+`bf-product-docs/reports/2026-11-21-us18-final.md#archive-2026-11-16-order-us18-a2-numeric` for actual results,
 including skipped PostgreSQL checks. US-30 A, money/VAT and Order totals are unchanged.

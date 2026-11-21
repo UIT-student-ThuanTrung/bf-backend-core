@@ -64,7 +64,7 @@ authentication or cutover certification.
 There is no Order cursor/barrier endpoint, SQL coordinator/receipt/fence, watchdog
 worker, Stocktake integration, provisioning or cutover rehearsal in these helpers.
 I1/I2 remain unmet; existing migrations/guards/contracts are unchanged. See
-`bf-product-docs/reports/2026-11-16-order-us18-a4-core.md` for actual verification.
+`bf-product-docs/reports/2026-11-21-us18-final.md#archive-2026-11-16-order-us18-a4-core` for actual verification.
 
 ## US-18 A3 detached core
 
@@ -111,7 +111,7 @@ Run tests/build from backend root:
 .\gradlew.bat :inventory-service:test :inventory-service:build --offline --console=plain --rerun-tasks --max-workers=2 --no-parallel
 ```
 
-See `bf-product-docs/reports/2026-11-16-order-us18-a3-core.md` for actual counts,
+See `bf-product-docs/reports/2026-11-21-us18-final.md#archive-2026-11-16-order-us18-a3-core` for actual counts,
 PostgreSQL skips and remaining work. Unit decisions/plans are not proof of atomic
 SQL effects, durable deduplication, APPLIED, replay/alert delivery or E2E. No
 producer/source activation or Inventory-only guard bypass is implemented.

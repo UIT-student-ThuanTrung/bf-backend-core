@@ -57,7 +57,7 @@ def validate(document):
 
 
 def merge(documents):
-    result = {'openapi': '3.1.0', 'info': {'title': 'BF Gateway API', 'version': '1.8.0',
+    result = {'openapi': '3.1.0', 'info': {'title': 'BF Gateway API', 'version': '1.9.0',
               'description': 'Generated from Auth, Catalog, Recipe, Inventory, Table and Order runtime OpenAPI snapshots.'},
               'servers': [{'url': '/'}], 'paths': {}, 'components': {}, 'tags': []}
     excluded = {}
