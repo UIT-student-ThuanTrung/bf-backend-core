@@ -1,5 +1,7 @@
 package com.bf.kitchen.service;
 
+import com.bf.kitchen.dto.response.KdsStationHealthResponse;
+import com.bf.kitchen.dto.response.KdsStationSyncResponse;
 import com.bf.kitchen.dto.response.KitchenMetricsSummary;
 import com.bf.kitchen.dto.response.KitchenTicketItemResponse;
 import com.bf.kitchen.dto.response.KitchenTicketResponse;
@@ -19,6 +21,10 @@ public interface KitchenTicketService {
 
     List<KitchenTicketResponse> getTickets(UUID branchId, UUID prepAreaId, List<KitchenTicketStatus> statuses);
 
+    List<KitchenTicketResponse> getTicketsByOrderId(UUID branchId, UUID orderId);
+
+    KdsStationSyncResponse syncStationTickets(UUID branchId, UUID prepAreaId);
+
     KitchenTicketResponse getTicketById(UUID branchId, UUID ticketId);
 
     KitchenTicketItemResponse transitionItemStatus(
@@ -26,11 +32,17 @@ public interface KitchenTicketService {
 
     UndoItemStatusResponse undoItemStatus(UUID branchId, UUID ticketItemId, UUID actorId, String actorName);
 
+    KitchenTicketItemResponse acknowledgeItemAlert(UUID branchId, UUID ticketItemId, UUID actorId);
+
     KitchenTicketItemResponse markItemServed(UUID branchId, UUID ticketItemId, UUID actorId, String actorName);
 
     KitchenTicketResponse markTicketServed(UUID branchId, UUID ticketId, UUID actorId, String actorName);
 
     PrintTicketResponse printTicket(UUID branchId, UUID ticketId, boolean isReprint);
+
+    KdsStationHealthResponse recordStationHeartbeat(UUID branchId, UUID prepAreaId, String deviceId, String status);
+
+    KdsStationHealthResponse getStationHealth(UUID branchId, UUID prepAreaId);
 
     KitchenMetricsSummary getMetricsSummary(UUID branchId);
 }

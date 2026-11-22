@@ -3,6 +3,7 @@ package com.bf.kitchen.internal.controller;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.exception.UnauthorizedException;
+import com.bf.kitchen.dto.response.KitchenTicketResponse;
 import com.bf.kitchen.entity.KitchenInbox;
 import com.bf.kitchen.entity.KitchenTicket;
 import com.bf.kitchen.entity.KitchenTicketItem;
@@ -10,9 +11,11 @@ import com.bf.kitchen.entity.PrepArea;
 import com.bf.kitchen.entity.enums.KitchenItemStatus;
 import com.bf.kitchen.entity.enums.KitchenOrderType;
 import com.bf.kitchen.entity.enums.KitchenTicketStatus;
+import com.bf.kitchen.mapper.KitchenTicketMapper;
 import com.bf.kitchen.repository.KitchenInboxRepository;
 import com.bf.kitchen.repository.KitchenTicketRepository;
 import com.bf.kitchen.repository.PrepAreaRepository;
+import com.bf.kitchen.service.KdsStationHealthService;
 import com.bf.kitchen.websocket.KitchenEventPublisher;
 import com.bf.kitchen.websocket.KitchenRealtimeEvent;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
@@ -21,8 +24,8 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -37,9 +40,8 @@ import java.util.*;
 
 @RestController
 @RequestMapping("/internal/kitchen")
-@RequiredArgsConstructor
 @Slf4j
-@Tag(name = "Internal Kitchen Receiver", description = "Internal APIs for order-service to deliver kitchen tickets with durable ACK")
+@Tag(name = "Internal Kitchen Receiver", description = "Internal APIs for order-service to deliver kitchen tickets, cancellations, modifications, and table moves with durable ACK (US-10, US-11, US-29)")
 public class InternalKitchenReceiverController {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -57,7 +59,10 @@ public class InternalKitchenReceiverController {
             @NotNull UUID prepAreaId,
             @NotNull Instant committedAt,
             List<PartDto> parts,
-            List<ItemDto> items
+            List<ItemDto> items,
+            UUID tableId,
+            String tableName,
+            String orderCode
     ) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -73,7 +78,8 @@ public class InternalKitchenReceiverController {
             List<ItemDto> items,
             String orderType,
             String queueNo,
-            LocalDate businessDate
+            LocalDate businessDate,
+            String orderCode
     ) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -85,11 +91,23 @@ public class InternalKitchenReceiverController {
     ) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    public record ModifyKitchenItemDto(
+            @NotNull UUID eventId,
+            @NotNull UUID orderId,
+            @NotNull UUID orderItemId,
+            Integer quantity,
+            String note,
+            String optionsSummary,
+            String modificationSummary
+    ) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record MoveTableKitchenDto(
             @NotNull UUID eventId,
             @NotNull UUID orderId,
             UUID oldTableId,
-            @NotNull UUID newTableId
+            @NotNull UUID newTableId,
+            String newTableName
     ) {}
 
     public record DurableAck(UUID eventId, boolean durable) {}
@@ -98,10 +116,36 @@ public class InternalKitchenReceiverController {
     private final KitchenInboxRepository inboxRepository;
     private final PrepAreaRepository prepAreaRepository;
     private final KitchenEventPublisher eventPublisher;
+    private final KitchenTicketMapper ticketMapper;
+    private final KdsStationHealthService stationHealthService;
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
     @Value("${kitchen.order-secret:kitchen-internal-secret}")
     private String orderSecret;
+
+    public InternalKitchenReceiverController(
+            KitchenTicketRepository ticketRepository,
+            KitchenInboxRepository inboxRepository,
+            PrepAreaRepository prepAreaRepository,
+            KitchenEventPublisher eventPublisher) {
+        this(ticketRepository, inboxRepository, prepAreaRepository, eventPublisher, new KitchenTicketMapper(), null);
+    }
+
+    @Autowired
+    public InternalKitchenReceiverController(
+            KitchenTicketRepository ticketRepository,
+            KitchenInboxRepository inboxRepository,
+            PrepAreaRepository prepAreaRepository,
+            KitchenEventPublisher eventPublisher,
+            KitchenTicketMapper ticketMapper,
+            @Autowired(required = false) KdsStationHealthService stationHealthService) {
+        this.ticketRepository = ticketRepository;
+        this.inboxRepository = inboxRepository;
+        this.prepAreaRepository = prepAreaRepository;
+        this.eventPublisher = eventPublisher;
+        this.ticketMapper = ticketMapper != null ? ticketMapper : new KitchenTicketMapper();
+        this.stationHealthService = stationHealthService;
+    }
 
     @Operation(summary = "Receive dine-in ticket batch (Internal)")
     @PostMapping(value = "/receive", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
@@ -119,7 +163,8 @@ public class InternalKitchenReceiverController {
 
         return ResponseEntity.ok(ApiResponse.success(processTicket(
                 event.eventId(), event.orderId(), event.batchId(), event.ticketId(),
-                event.prepAreaId(), "DINE_IN", null, null,
+                event.prepAreaId(), "DINE_IN", event.tableId(), event.tableName(),
+                null, null, event.orderCode(),
                 tenantId, branchId, event.parts(), event.items()
         )));
     }
@@ -140,12 +185,13 @@ public class InternalKitchenReceiverController {
 
         return ResponseEntity.ok(ApiResponse.success(processTicket(
                 event.eventId(), event.orderId(), event.batchId(), event.ticketId(),
-                event.prepAreaId(), "TAKEAWAY", event.queueNo(), event.businessDate(),
+                event.prepAreaId(), "TAKEAWAY", null, null,
+                event.queueNo(), event.businessDate(), event.orderCode(),
                 tenantId, branchId, event.parts(), event.items()
         )));
     }
 
-    @Operation(summary = "Cancel kitchen ticket item (Internal)")
+    @Operation(summary = "Cancel kitchen ticket item (Internal - US-10, US-29)")
     @PostMapping(value = "/cancel-item", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     @Transactional
     public ResponseEntity<ApiResponse<DurableAck>> cancelItem(
@@ -173,18 +219,143 @@ public class InternalKitchenReceiverController {
                 .build();
         inboxRepository.save(inbox);
 
+        Instant now = Instant.now();
         var tickets = ticketRepository.findByTenantIdAndBranchIdAndOrderId(tenantId, branchId, event.orderId());
         for (var ticket : tickets) {
-            boolean modified = false;
+            List<KitchenTicketItem> cancelledItems = new ArrayList<>();
             for (var item : ticket.getItems()) {
                 if (event.orderItemId().equals(item.getOrderItemId())) {
+                    item.setPreviousStatus(item.getStatus());
                     item.setStatus(KitchenItemStatus.CANCELLED);
-                    modified = true;
+                    item.setCancelReason(event.reason());
+                    item.setCancelledAt(now);
+                    item.setLastStatusChangedAt(now);
+                    item.setAlertAcknowledgedAt(null);
+                    cancelledItems.add(item);
                 }
             }
-            if (modified) {
+            if (!cancelledItems.isEmpty()) {
+                ticket.setHasUnacknowledgedAlert(true);
                 ticket.updateStatusFromItems();
-                ticketRepository.save(ticket);
+                KitchenTicket savedTicket = ticketRepository.save(ticket);
+
+                if (eventPublisher != null) {
+                    for (KitchenTicketItem cancelled : cancelledItems) {
+                        eventPublisher.publishEvent(KitchenRealtimeEvent.builder()
+                                .eventType("ITEM_CANCELLED")
+                                .tenantId(tenantId)
+                                .branchId(branchId)
+                                .orderId(event.orderId())
+                                .orderCode(savedTicket.getOrderCode())
+                                .ticketId(savedTicket.getId())
+                                .ticketItemId(cancelled.getId())
+                                .orderItemId(cancelled.getOrderItemId())
+                                .prepAreaId(savedTicket.getPrepAreaId())
+                                .productName(cancelled.getProductName())
+                                .quantity(cancelled.getQuantity())
+                                .status(KitchenItemStatus.CANCELLED.name())
+                                .previousStatus(cancelled.getPreviousStatus() != null ? cancelled.getPreviousStatus().name() : null)
+                                .orderType(savedTicket.getOrderType().name())
+                                .tableName(savedTicket.getTableName())
+                                .queueNo(savedTicket.getQueueNo())
+                                .cancelReason(event.reason())
+                                .sequenceNo(savedTicket.getSequenceNo())
+                                .hasSoundAlert(true)
+                                .callCustomer(false)
+                                .message("HỦY MÓN: " + cancelled.getProductName()
+                                        + (event.reason() != null && !event.reason().isBlank() ? " (" + event.reason() + ")" : ""))
+                                .build());
+                    }
+                }
+            }
+        }
+
+        return ResponseEntity.ok(ApiResponse.success(new DurableAck(event.eventId(), true)));
+    }
+
+    @Operation(summary = "Modify kitchen ticket item after send (Internal - US-10, US-29)")
+    @PostMapping(value = "/modify-item", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Transactional
+    public ResponseEntity<ApiResponse<DurableAck>> modifyItem(
+            @RequestHeader(value = "X-Internal-Secret", required = false) String internalSecret,
+            @RequestHeader(value = "X-Tenant-Id", required = false) UUID tenantId,
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
+            @Valid @RequestBody ModifyKitchenItemDto event) {
+
+        validateSecret(internalSecret);
+        if (tenantId == null || branchId == null) {
+            throw new UnauthorizedException("Missing tenant or branch header");
+        }
+
+        var existingInbox = inboxRepository.findByEventId(event.eventId());
+        if (existingInbox.isPresent()) {
+            return ResponseEntity.ok(ApiResponse.success(new DurableAck(event.eventId(), true)));
+        }
+
+        KitchenInbox inbox = KitchenInbox.builder()
+                .eventId(event.eventId())
+                .orderId(event.orderId())
+                .batchId(event.orderId())
+                .ticketId(event.orderItemId())
+                .payloadHash("MODIFY_ITEM:" + event.orderItemId())
+                .build();
+        inboxRepository.save(inbox);
+
+        Instant now = Instant.now();
+        var tickets = ticketRepository.findByTenantIdAndBranchIdAndOrderId(tenantId, branchId, event.orderId());
+        for (var ticket : tickets) {
+            List<KitchenTicketItem> modifiedItems = new ArrayList<>();
+            for (var item : ticket.getItems()) {
+                if (event.orderItemId().equals(item.getOrderItemId())) {
+                    if (event.quantity() != null && event.quantity() >= 1) {
+                        item.setQuantity(event.quantity());
+                    }
+                    if (event.note() != null) {
+                        item.setNote(event.note());
+                    }
+                    if (event.optionsSummary() != null) {
+                        item.setOptionsSummary(event.optionsSummary());
+                    }
+                    item.setModified(true);
+                    String summary = (event.modificationSummary() != null && !event.modificationSummary().isBlank())
+                            ? event.modificationSummary()
+                            : buildModificationSummary(event);
+                    item.setModificationSummary(summary);
+                    item.setModifiedAt(now);
+                    item.setAlertAcknowledgedAt(null);
+                    modifiedItems.add(item);
+                }
+            }
+            if (!modifiedItems.isEmpty()) {
+                ticket.setHasUnacknowledgedAlert(true);
+                KitchenTicket savedTicket = ticketRepository.save(ticket);
+
+                if (eventPublisher != null) {
+                    for (KitchenTicketItem mod : modifiedItems) {
+                        eventPublisher.publishEvent(KitchenRealtimeEvent.builder()
+                                .eventType("ITEM_MODIFIED")
+                                .tenantId(tenantId)
+                                .branchId(branchId)
+                                .orderId(event.orderId())
+                                .orderCode(savedTicket.getOrderCode())
+                                .ticketId(savedTicket.getId())
+                                .ticketItemId(mod.getId())
+                                .orderItemId(mod.getOrderItemId())
+                                .prepAreaId(savedTicket.getPrepAreaId())
+                                .productName(mod.getProductName())
+                                .quantity(mod.getQuantity())
+                                .status(mod.getStatus().name())
+                                .orderType(savedTicket.getOrderType().name())
+                                .tableName(savedTicket.getTableName())
+                                .queueNo(savedTicket.getQueueNo())
+                                .modificationSummary(mod.getModificationSummary())
+                                .sequenceNo(savedTicket.getSequenceNo())
+                                .hasSoundAlert(true)
+                                .callCustomer(false)
+                                .message("SỬA MÓN: " + mod.getProductName() + " - " + mod.getModificationSummary())
+                                .build());
+                    }
+                }
             }
         }
 
@@ -219,12 +390,47 @@ public class InternalKitchenReceiverController {
                 .build();
         inboxRepository.save(inbox);
 
+        var tickets = ticketRepository.findByTenantIdAndBranchIdAndOrderId(tenantId, branchId, event.orderId());
+        for (var ticket : tickets) {
+            if (ticket.getStatus() == KitchenTicketStatus.SERVED || ticket.getStatus() == KitchenTicketStatus.CANCELLED) {
+                continue;
+            }
+            String oldTableName = ticket.getTableName();
+            ticket.setTableId(event.newTableId());
+            String resolvedTableName = (event.newTableName() != null && !event.newTableName().isBlank())
+                    ? event.newTableName()
+                    : "Bàn " + event.newTableId().toString().substring(0, 6).toUpperCase();
+            ticket.setTableName(resolvedTableName);
+            ticket.setHasUnacknowledgedAlert(true);
+            KitchenTicket savedTicket = ticketRepository.save(ticket);
+
+            if (eventPublisher != null) {
+                eventPublisher.publishEvent(KitchenRealtimeEvent.builder()
+                        .eventType("TABLE_MOVED")
+                        .tenantId(tenantId)
+                        .branchId(branchId)
+                        .orderId(event.orderId())
+                        .orderCode(savedTicket.getOrderCode())
+                        .ticketId(savedTicket.getId())
+                        .prepAreaId(savedTicket.getPrepAreaId())
+                        .orderType(savedTicket.getOrderType().name())
+                        .tableName(resolvedTableName)
+                        .status(savedTicket.getStatus().name())
+                        .sequenceNo(savedTicket.getSequenceNo())
+                        .hasSoundAlert(true)
+                        .callCustomer(false)
+                        .message("CHUYỂN BÀN: " + (oldTableName != null ? oldTableName : "Bàn cũ") + " → " + resolvedTableName)
+                        .build());
+            }
+        }
+
         return ResponseEntity.ok(ApiResponse.success(new DurableAck(event.eventId(), true)));
     }
 
     private DurableAck processTicket(
             UUID eventId, UUID orderId, UUID batchId, UUID ticketId, UUID prepAreaId,
-            String orderType, String queueNo, LocalDate businessDate,
+            String orderType, UUID tableId, String tableName,
+            String queueNo, LocalDate businessDate, String orderCode,
             UUID tenantId, UUID branchId, List<PartDto> parts, List<ItemDto> items) {
 
         var existingInbox = inboxRepository.findByEventId(eventId);
@@ -255,23 +461,38 @@ public class InternalKitchenReceiverController {
         String ticketNumber = (resolvedOrderType == KitchenOrderType.TAKEAWAY && queueNo != null)
                 ? "#M-" + queueNo
                 : "#B-" + shortId;
+        String resolvedOrderCode = (orderCode != null && !orderCode.isBlank())
+                ? orderCode
+                : "ORD-" + orderId.toString().substring(0, 8).toUpperCase();
+        String resolvedTableName = tableName;
+        if (resolvedTableName == null && tableId != null) {
+            resolvedTableName = "Bàn " + tableId.toString().substring(0, 6).toUpperCase();
+        }
 
         Instant now = Instant.now();
+        boolean kdsOnline = stationHealthService == null
+                || stationHealthService.isStationOnline(tenantId, branchId, prepArea.getId());
+        boolean triggerFallbackPrint = !kdsOnline;
 
         KitchenTicket ticket = KitchenTicket.builder()
                 .id(ticketId)
                 .tenantId(tenantId)
                 .branchId(branchId)
                 .orderId(orderId)
+                .orderCode(resolvedOrderCode)
                 .batchId(batchId)
                 .prepArea(prepArea)
                 .eventId(eventId)
                 .ticketNumber(ticketNumber)
                 .orderType(resolvedOrderType)
+                .tableId(tableId)
+                .tableName(resolvedTableName)
                 .queueNo(queueNo)
                 .businessDate(businessDate)
                 .status(KitchenTicketStatus.QUEUED)
                 .warningThresholdMinutes(15)
+                .sequenceNo(System.currentTimeMillis())
+                .fallbackPrintTriggered(triggerFallbackPrint)
                 .receivedAt(now)
                 .build();
 
@@ -280,21 +501,50 @@ public class InternalKitchenReceiverController {
                 var item = itemMap.get(part.orderItemId());
                 String note = item != null ? item.note() : null;
                 String itemName = null;
+                String variantName = null;
+                String optionsSummary = null;
+                String optionsJson = null;
                 UUID variantId = null;
-                if (item != null && item.quote() != null) {
-                    if (item.quote() instanceof Map<?, ?> qMap) {
-                        Object pName = qMap.get("productName");
-                        if (pName != null && !pName.toString().isBlank()) {
-                            itemName = pName.toString();
+
+                if (item != null && item.quote() instanceof Map<?, ?> qMap) {
+                    Object pName = qMap.get("productName");
+                    if (pName != null && !pName.toString().isBlank()) {
+                        itemName = pName.toString();
+                    }
+                    Object vName = qMap.get("variantName");
+                    if (vName != null && !vName.toString().isBlank()) {
+                        variantName = vName.toString();
+                    }
+                    Object vId = qMap.get("variantId");
+                    if (vId != null) {
+                        try {
+                            variantId = UUID.fromString(vId.toString());
+                        } catch (IllegalArgumentException ignored) {}
+                        if (itemName == null) {
+                            itemName = "Món " + vId.toString().substring(0, 8);
                         }
-                        Object vId = qMap.get("variantId");
-                        if (vId != null) {
-                            try {
-                                variantId = UUID.fromString(vId.toString());
-                            } catch (IllegalArgumentException ignored) {}
-                            if (itemName == null) {
-                                itemName = "Món " + vId.toString().substring(0, 8);
+                    }
+                    Object rawOptions = qMap.get("options");
+                    if (rawOptions instanceof Collection<?> optCol && !optCol.isEmpty()) {
+                        try {
+                            optionsJson = objectMapper.writeValueAsString(rawOptions);
+                        } catch (Exception ignored) {}
+                        List<String> labels = new ArrayList<>();
+                        for (Object opt : optCol) {
+                            if (opt instanceof Map<?, ?> oMap) {
+                                Object optName = oMap.get("optionName");
+                                Object grpName = oMap.get("optionGroupName");
+                                if (optName != null && !optName.toString().isBlank()) {
+                                    if (grpName != null && !grpName.toString().isBlank()) {
+                                        labels.add(grpName + ": " + optName);
+                                    } else {
+                                        labels.add(optName.toString());
+                                    }
+                                }
                             }
+                        }
+                        if (!labels.isEmpty()) {
+                            optionsSummary = String.join(", ", labels);
                         }
                     }
                 }
@@ -314,8 +564,11 @@ public class InternalKitchenReceiverController {
                         .partId(part.partId())
                         .orderItemId(part.orderItemId())
                         .variantId(variantId)
+                        .variantName(variantName)
                         .quantity(part.quantity())
                         .productName(resolvedName)
+                        .optionsSummary(optionsSummary)
+                        .optionsJson(optionsJson)
                         .status(KitchenItemStatus.QUEUED)
                         .note(note)
                         .referencesJson(refsJson)
@@ -326,7 +579,8 @@ public class InternalKitchenReceiverController {
             }
         }
 
-        ticketRepository.save(ticket);
+        KitchenTicket savedTicket = ticketRepository.save(ticket);
+        KitchenTicket effectiveTicket = savedTicket != null ? savedTicket : ticket;
 
         KitchenInbox inbox = KitchenInbox.builder()
                 .eventId(eventId)
@@ -339,26 +593,65 @@ public class InternalKitchenReceiverController {
         inboxRepository.save(inbox);
 
         if (eventPublisher != null) {
+            KitchenTicketResponse ticketSnapshot = ticketMapper.toResponse(effectiveTicket);
             eventPublisher.publishEvent(KitchenRealtimeEvent.builder()
                     .eventType("NEW_TICKET")
                     .tenantId(tenantId)
                     .branchId(branchId)
                     .orderId(orderId)
+                    .orderCode(resolvedOrderCode)
                     .ticketId(ticketId)
                     .prepAreaId(prepArea.getId())
                     .orderType(resolvedOrderType.name())
+                    .tableName(resolvedTableName)
                     .queueNo(queueNo)
                     .status(KitchenTicketStatus.QUEUED.name())
+                    .sequenceNo(effectiveTicket.getSequenceNo())
+                    .fallbackPrintRequired(triggerFallbackPrint)
+                    .ticket(ticketSnapshot)
                     .hasSoundAlert(true)
                     .callCustomer(false)
-                    .message("Phiếu chế biến mới " + ticketNumber + " vừa được gửi đến KDS!")
+                    .message("Phiếu chế biến mới " + ticketNumber + " vừa được gửi đến " + prepArea.getAreaName() + "!")
                     .build());
+
+            if (triggerFallbackPrint) {
+                eventPublisher.publishEvent(KitchenRealtimeEvent.builder()
+                        .eventType("KDS_FALLBACK_PRINT_REQUIRED")
+                        .tenantId(tenantId)
+                        .branchId(branchId)
+                        .orderId(orderId)
+                        .orderCode(resolvedOrderCode)
+                        .ticketId(ticketId)
+                        .prepAreaId(prepArea.getId())
+                        .orderType(resolvedOrderType.name())
+                        .tableName(resolvedTableName)
+                        .queueNo(queueNo)
+                        .fallbackPrintRequired(true)
+                        .ticket(ticketSnapshot)
+                        .hasSoundAlert(true)
+                        .message("KDS khu vực " + prepArea.getAreaName() + " đang mất kết nối — kích hoạt in phiếu bếp dự phòng!")
+                        .build());
+            }
         }
 
-        log.info("[KITCHEN TICKET COMMITTED] Ticket {} received and committed for order {}, prepArea {}",
-                ticketId, orderId, prepAreaId);
+        log.info("[KITCHEN TICKET COMMITTED] Ticket {} received for order {}, prepArea {}, kdsOnline={}, fallbackPrint={}",
+                ticketId, orderId, prepArea.getId(), kdsOnline, triggerFallbackPrint);
 
         return new DurableAck(eventId, true);
+    }
+
+    private String buildModificationSummary(ModifyKitchenItemDto event) {
+        List<String> parts = new ArrayList<>();
+        if (event.quantity() != null) {
+            parts.add("SL: " + event.quantity());
+        }
+        if (event.optionsSummary() != null && !event.optionsSummary().isBlank()) {
+            parts.add("Tùy chọn: " + event.optionsSummary());
+        }
+        if (event.note() != null && !event.note().isBlank()) {
+            parts.add("Ghi chú: " + event.note());
+        }
+        return parts.isEmpty() ? "Cập nhật món" : String.join(" | ", parts);
     }
 
     private void validateSecret(String supplied) {

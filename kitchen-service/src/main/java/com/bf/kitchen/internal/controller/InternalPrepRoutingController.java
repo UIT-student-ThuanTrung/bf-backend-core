@@ -21,6 +21,8 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.*;
 
 @Hidden
@@ -36,6 +38,9 @@ public class InternalPrepRoutingController {
     @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}")
     private String expectedInternalSecret;
 
+    @Value("${kitchen.order-secret:kitchen-internal-secret}")
+    private String orderSecret;
+
     @Operation(summary = "Route order items to prep areas (Internal)",
             description = "Called by order-service to resolve prep areas (Kitchen, Bar, etc.) for each line item upon placing an order.")
     @PostMapping(value = "/route-items", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
@@ -45,8 +50,7 @@ public class InternalPrepRoutingController {
             @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
             @Valid @RequestBody RouteItemsRequest request) {
 
-        if (expectedInternalSecret != null && !expectedInternalSecret.isBlank()
-                && !expectedInternalSecret.equals(internalSecret)) {
+        if (!isAuthorizedSecret(internalSecret)) {
             log.warn("[SECURITY ALERT] Rejecting unauthorized internal route items request");
             throw new UnauthorizedException("Unauthorized: Missing or invalid internal gateway/service secret");
         }
@@ -85,5 +89,21 @@ public class InternalPrepRoutingController {
                 request.items().size(), groups.size(), effectiveBranchId);
 
         return ResponseEntity.ok(ApiResponse.success(new RouteItemsResponse(groups), "Items routed to prep areas successfully"));
+    }
+
+    private boolean isAuthorizedSecret(String supplied) {
+        if ((expectedInternalSecret == null || expectedInternalSecret.isBlank())
+                && (orderSecret == null || orderSecret.isBlank())) {
+            return true;
+        }
+        if (supplied == null || supplied.isBlank()) {
+            return false;
+        }
+        byte[] suppliedBytes = supplied.getBytes(StandardCharsets.UTF_8);
+        boolean matchesInternal = expectedInternalSecret != null && !expectedInternalSecret.isBlank()
+                && MessageDigest.isEqual(expectedInternalSecret.getBytes(StandardCharsets.UTF_8), suppliedBytes);
+        boolean matchesOrder = orderSecret != null && !orderSecret.isBlank()
+                && MessageDigest.isEqual(orderSecret.getBytes(StandardCharsets.UTF_8), suppliedBytes);
+        return matchesInternal || matchesOrder;
     }
 }

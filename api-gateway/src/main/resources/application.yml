@@ -154,3 +154,5 @@ springdoc:
         url: /v3/api-docs/recipe-service
       - name: Table Service
         url: /v3/api-docs/table-service
+      - name: Kitchen Service
+        url: /v3/api-docs/kitchen-service

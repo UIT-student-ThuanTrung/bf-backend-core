@@ -1,5 +1,6 @@
 package com.bf.kitchen.websocket;
 
+import com.bf.kitchen.dto.response.KitchenTicketResponse;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -18,6 +19,7 @@ public class KitchenRealtimeEvent {
     private UUID tenantId;
     private UUID branchId;
     private UUID orderId;
+    private String orderCode;
     private UUID ticketId;
     private UUID ticketItemId;
     private UUID orderItemId;
@@ -36,6 +38,11 @@ public class KitchenRealtimeEvent {
     private String reasonDetail;
     private Instant availableAgainAt;
     private Integer affectedDraftOrdersCount;
+    private String cancelReason;
+    private String modificationSummary;
+    private boolean fallbackPrintRequired;
+    private Long sequenceNo;
+    private KitchenTicketResponse ticket;
     private boolean hasSoundAlert;
     private boolean callCustomer;
     private String message;
