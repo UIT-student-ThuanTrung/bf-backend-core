@@ -1,22 +1,42 @@
 package com.bf.kitchen.repository;
 
 import com.bf.kitchen.entity.KitchenTicket;
+import com.bf.kitchen.entity.enums.KitchenTicketStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 @Repository
 public interface KitchenTicketRepository extends JpaRepository<KitchenTicket, UUID> {
-    Optional<KitchenTicket> findByTicketIdAndTenantId(UUID ticketId, UUID tenantId);
-    Optional<KitchenTicket> findByTicketIdAndTenantIdAndBranchId(UUID ticketId, UUID tenantId, UUID branchId);
-    List<KitchenTicket> findByTenantIdAndBranchIdAndPrepAreaIdAndStatus(UUID tenantId, UUID branchId, UUID prepAreaId, String status);
+
+    Optional<KitchenTicket> findByIdAndBranchId(UUID id, UUID branchId);
+
+    Optional<KitchenTicket> findByBranchIdAndEventId(UUID branchId, UUID eventId);
+
+    boolean existsByBranchIdAndEventId(UUID branchId, UUID eventId);
+
+    List<KitchenTicket> findByBranchIdAndPrepAreaIdAndStatusInOrderByReceivedAtAsc(
+            UUID branchId, UUID prepAreaId, List<KitchenTicketStatus> statuses);
+
+    List<KitchenTicket> findByBranchIdAndPrepAreaIdOrderByReceivedAtAsc(UUID branchId, UUID prepAreaId);
+
+    List<KitchenTicket> findByBranchIdAndStatusInOrderByReceivedAtAsc(UUID branchId, List<KitchenTicketStatus> statuses);
+
+    List<KitchenTicket> findByBranchIdAndOrderId(UUID branchId, UUID orderId);
+
     List<KitchenTicket> findByTenantIdAndBranchIdAndOrderId(UUID tenantId, UUID branchId, UUID orderId);
-    List<KitchenTicket> findByTenantIdAndBranchIdOrderByCreatedAtAsc(UUID tenantId, UUID branchId);
-    List<KitchenTicket> findByTenantIdAndBranchIdAndPrepAreaIdOrderByCreatedAtAsc(UUID tenantId, UUID branchId, UUID prepAreaId);
-    List<KitchenTicket> findByTenantIdAndBranchIdAndStatusInOrderByCreatedAtAsc(UUID tenantId, UUID branchId, Collection<String> statuses);
-    List<KitchenTicket> findByTenantIdAndBranchIdAndPrepAreaIdAndStatusInOrderByCreatedAtAsc(UUID tenantId, UUID branchId, UUID prepAreaId, Collection<String> statuses);
+
+    @Query("SELECT t FROM KitchenTicket t WHERE t.branchId = :branchId " +
+           "AND (:prepAreaId IS NULL OR t.prepArea.id = :prepAreaId) " +
+           "AND (:statuses IS NULL OR t.status IN :statuses) " +
+           "ORDER BY t.receivedAt ASC")
+    List<KitchenTicket> findTicketsWithFilter(
+            @Param("branchId") UUID branchId,
+            @Param("prepAreaId") UUID prepAreaId,
+            @Param("statuses") List<KitchenTicketStatus> statuses);
 }

@@ -46,6 +46,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     public static final String HEADER_BRANCH_ID = "X-Branch-Id";
     public static final String HEADER_USER_ID = "X-User-Id";
     public static final String HEADER_USER_ROLE = "X-User-Role";
+    public static final String HEADER_USER_NAME = "X-User-Name";
     public static final String BLACKLIST_PREFIX = "blacklist:token:";
     public static final String USER_REVOCATION_PREFIX = "blacklist:user:";
     public static final String TENANT_REVOCATION_PREFIX = "blacklist:tenant:";
@@ -104,6 +105,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                         h.remove(HEADER_BRANCH_ID);
                         h.remove(HEADER_USER_ID);
                         h.remove(HEADER_USER_ROLE);
+                        h.remove(HEADER_USER_NAME);
                     })
                     .build();
             return chain.filter(exchange.mutate().request(sanitizedRequest).build());
@@ -168,6 +170,11 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                             String branchId = jwt.getClaimAsString("branch_id");
                             String role = jwt.getClaimAsString("role");
                             Boolean isPlatformAdmin = jwt.getClaimAsBoolean("is_platform_admin");
+                            String fullName = jwt.getClaimAsString("full_name");
+                            String username = jwt.getClaimAsString("username");
+                            String userName = (fullName != null && !fullName.isBlank())
+                                    ? fullName.trim()
+                                    : (username != null && !username.isBlank() ? username.trim() : "");
 
                             if ((tenantId == null || tenantId.isBlank()) && !Boolean.TRUE.equals(isPlatformAdmin) && !"SUPER_ADMIN".equals(role)) {
                                 log.warn("[AUTH GATEWAY] Token missing required 'tenant_id' claim. Subject: {}", jwt.getSubject());
@@ -211,11 +218,13 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                                             h.remove(HEADER_BRANCH_ID);
                                             h.remove(HEADER_USER_ID);
                                             h.remove(HEADER_USER_ROLE);
+                                            h.remove(HEADER_USER_NAME);
                                         })
                                         .header(HEADER_INTERNAL_SECRET, internalSecretKey)
                                         .header(HEADER_BRANCH_ID, branchId != null ? branchId : "")
                                         .header(HEADER_USER_ID, userId != null ? userId : "")
-                                        .header(HEADER_USER_ROLE, role != null ? role : "");
+                                        .header(HEADER_USER_ROLE, role != null ? role : "")
+                                        .header(HEADER_USER_NAME, userName);
 
                                 if (tenantId != null && !tenantId.isBlank()) {
                                     reqBuilder.header(HEADER_TENANT_ID, tenantId);

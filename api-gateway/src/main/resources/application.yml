@@ -89,7 +89,7 @@ spring:
             - id: table-service-ws
               uri: ${TABLE_SERVICE_WS_URL:ws://localhost:8085}
               predicates:
-                - Path=/ws/pos/**
+                - Path=/ws/tables/**, /ws/pos/**
 
             # Route 12: Chuyển tiếp OpenAPI Docs của Kitchen Service
             - id: kitchen-service-docs
@@ -104,6 +104,12 @@ spring:
               uri: ${KITCHEN_SERVICE_URL:http://localhost:8086}
               predicates:
                 - Path=/api/v1/kitchen/**
+
+            # Route 14: Chuyển tiếp kết nối WebSocket / SockJS của Kitchen Service
+            - id: kitchen-service-ws
+              uri: ${KITCHEN_SERVICE_WS_URL:ws://localhost:8086}
+              predicates:
+                - Path=/ws/kitchen/**
 
           globalcors:
             cors-configurations:

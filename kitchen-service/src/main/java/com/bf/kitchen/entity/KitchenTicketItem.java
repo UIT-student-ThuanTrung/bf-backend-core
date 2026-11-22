@@ -1,22 +1,35 @@
 package com.bf.kitchen.entity;
 
-import com.bf.common.multitenancy.BaseTenantEntity;
+import com.bf.common.multitenancy.BaseBranchEntity;
+import com.bf.kitchen.entity.enums.KitchenItemStatus;
 import jakarta.persistence.*;
 import lombok.*;
 import lombok.experimental.SuperBuilder;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.annotations.UpdateTimestamp;
+import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 @Entity
-@Table(name = "kitchen_ticket_items")
+@Table(
+        name = "kitchen_ticket_items",
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_kitchen_ticket_order_item", columnNames = {"tenant_id", "branch_id", "ticket_id", "order_item_id"})
+        }
+)
 @Getter
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
 @SuperBuilder
-public class KitchenTicketItem extends BaseTenantEntity {
+@ToString(exclude = {"ticket", "history"})
+@EqualsAndHashCode(callSuper = true, exclude = {"ticket", "history"})
+public class KitchenTicketItem extends BaseBranchEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
@@ -26,29 +39,76 @@ public class KitchenTicketItem extends BaseTenantEntity {
     @JoinColumn(name = "ticket_id", nullable = false)
     private KitchenTicket ticket;
 
-    @Column(name = "part_id", nullable = false)
+    @Column(name = "order_id")
+    private UUID orderId;
+
+    @Column(name = "part_id")
     private UUID partId;
 
     @Column(name = "order_item_id", nullable = false)
     private UUID orderItemId;
 
-    @Column(name = "quantity", nullable = false)
-    private int quantity;
+    @Column(name = "product_name", nullable = false, length = 150)
+    private String productName;
 
-    @Column(name = "item_name", length = 255)
-    private String itemName;
+    @Column(name = "variant_id")
+    private UUID variantId;
+
+    @Column(name = "variant_name", length = 100)
+    private String variantName;
 
     @Builder.Default
-    @Column(name = "status", nullable = false, length = 20)
-    private String status = "QUEUED";
+    @Column(name = "quantity", nullable = false)
+    private int quantity = 1;
+
+    @Column(name = "options_summary", columnDefinition = "TEXT")
+    private String optionsSummary;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "options_json", columnDefinition = "jsonb")
+    private String optionsJson;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "references_json", columnDefinition = "jsonb")
+    private String referencesJson;
 
     @Column(name = "note", length = 255)
     private String note;
 
-    @Column(name = "references_json", columnDefinition = "jsonb")
-    private String referencesJson;
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "status", nullable = false, length = 20)
+    private KitchenItemStatus status = KitchenItemStatus.QUEUED;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "previous_status", length = 20)
+    private KitchenItemStatus previousStatus;
+
+    @Column(name = "last_status_changed_at")
+    private Instant lastStatusChangedAt;
+
+    @Builder.Default
+    @Column(name = "received_at", nullable = false)
+    private Instant receivedAt = Instant.now();
+
+    @Column(name = "started_at")
+    private Instant startedAt;
+
+    @Column(name = "completed_at")
+    private Instant completedAt;
+
+    @Column(name = "served_at")
+    private Instant servedAt;
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
+
+    @UpdateTimestamp
+    @Column(name = "updated_at", nullable = false)
+    private Instant updatedAt;
+
+    @Builder.Default
+    @OneToMany(mappedBy = "ticketItem", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
+    private List<KitchenStatusHistory> history = new ArrayList<>();
 }

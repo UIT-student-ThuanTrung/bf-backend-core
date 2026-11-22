@@ -1,114 +1,165 @@
 package com.bf.kitchen.controller;
 
 import com.bf.common.dto.ApiResponse;
-import com.bf.kitchen.dto.request.OutOfStockRequest;
-import com.bf.kitchen.dto.response.KitchenTicketDetailResponse;
-import com.bf.kitchen.dto.response.OutOfStockResponse;
+import com.bf.common.security.BranchSecurityResolver;
+import com.bf.kitchen.dto.request.UpdateItemStatusRequest;
+import com.bf.kitchen.dto.response.KitchenMetricsSummary;
+import com.bf.kitchen.dto.response.KitchenTicketItemResponse;
+import com.bf.kitchen.dto.response.KitchenTicketResponse;
 import com.bf.kitchen.dto.response.PrintTicketResponse;
+import com.bf.kitchen.dto.response.UndoItemStatusResponse;
+import com.bf.kitchen.entity.enums.KitchenItemStatus;
+import com.bf.kitchen.entity.enums.KitchenTicketStatus;
 import com.bf.kitchen.service.KitchenTicketService;
 import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.UUID;
 
 @RestController
-@RequestMapping("/api/v1/kitchen/tickets")
+@RequestMapping("/api/v1/kitchen")
 @RequiredArgsConstructor
 @Slf4j
-@Tag(name = "KDS Kitchen Tickets", description = "APIs for Kitchen and Bar KDS ticket display, one-touch progress, printing, and out-of-stock marking (US-10, US-11, US-12, US-31)")
+@Tag(name = "KDS Ticket & Item Management", description = "Màn hình KDS Bếp/Bar: cập nhật trạng thái 1 chạm, hoàn tác, phục vụ, in phiếu và cảnh báo quá hạn (US-11, US-31, EP04)")
 public class KitchenTicketController {
 
-    private final KitchenTicketService ticketService;
+    private final KitchenTicketService kitchenTicketService;
 
-    @Operation(summary = "Get KDS tickets", description = "Retrieves active or filtered kitchen tickets for KDS screen display.")
+    @Operation(summary = "Lấy danh sách phiếu chế biến (KDS/POS)",
+            description = "Tra cứu các phiếu chế biến theo khu vực (prepAreaId) và trạng thái (QUEUED, IN_PROGRESS, READY...)")
+    @GetMapping("/tickets")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN', 'CASHIER', 'WAITER')")
-    @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<List<KitchenTicketDetailResponse>>> getTickets(
-            @RequestParam(value = "branchId", required = false) UUID branchId,
-            @RequestParam(value = "prepAreaId", required = false) UUID prepAreaId,
-            @RequestParam(value = "status", required = false) String status) {
-        List<KitchenTicketDetailResponse> response = ticketService.getTickets(branchId, prepAreaId, status);
-        return ResponseEntity.ok(ApiResponse.success(response, "KDS tickets retrieved successfully"));
+    public ResponseEntity<ApiResponse<List<KitchenTicketResponse>>> getTickets(
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
+            @RequestParam(required = false) UUID prepAreaId,
+            @RequestParam(required = false) List<KitchenTicketStatus> statuses) {
+
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
+        List<KitchenTicketResponse> tickets = kitchenTicketService.getTickets(effectiveBranchId, prepAreaId, statuses);
+        return ResponseEntity.ok(ApiResponse.success(tickets, "Lấy danh sách phiếu chế biến thành công"));
     }
 
-    @Operation(summary = "Get ticket details", description = "Retrieves details of a specific kitchen ticket.")
+    @Operation(summary = "Xem chi tiết một phiếu chế biến",
+            description = "Tra cứu chi tiết phiếu và các dòng món tương ứng theo ticketId")
+    @GetMapping("/tickets/{ticketId}")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN', 'CASHIER', 'WAITER')")
-    @GetMapping(value = "/{ticketId}", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<KitchenTicketDetailResponse>> getTicketById(
-            @PathVariable("ticketId") UUID ticketId,
-            @RequestParam(value = "branchId", required = false) UUID branchId) {
-        KitchenTicketDetailResponse response = ticketService.getTicketById(ticketId, branchId);
-        return ResponseEntity.ok(ApiResponse.success(response, "Kitchen ticket retrieved successfully"));
+    public ResponseEntity<ApiResponse<KitchenTicketResponse>> getTicketById(
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
+            @PathVariable UUID ticketId) {
+
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
+        KitchenTicketResponse ticket = kitchenTicketService.getTicketById(effectiveBranchId, ticketId);
+        return ResponseEntity.ok(ApiResponse.success(ticket, "Lấy chi tiết phiếu chế biến thành công"));
     }
 
-    @Operation(summary = "Advance item progress (1-touch)", description = "Transitions an item on the ticket from QUEUED -> IN_PROGRESS -> DONE (US-11).")
+    @Operation(summary = "Cập nhật trạng thái món chỉ bằng 1 chạm (Mới -> Đang làm -> Hoàn tất)",
+            description = "1 chạm chuyển trạng thái: nếu không truyền targetStatus, hệ thống tự động đẩy QUEUED -> IN_PROGRESS -> DONE; hoặc truyền đích danh targetStatus.")
+    @PatchMapping("/items/{ticketItemId}/status")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN')")
-    @PostMapping(value = "/{ticketId}/items/{itemId}/progress", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<KitchenTicketDetailResponse>> advanceItemProgress(
-            @PathVariable("ticketId") UUID ticketId,
-            @PathVariable("itemId") UUID itemId,
-            @RequestParam(value = "branchId", required = false) UUID branchId) {
-        KitchenTicketDetailResponse response = ticketService.advanceItemProgress(ticketId, itemId, branchId);
-        return ResponseEntity.ok(ApiResponse.success(response, "Item progress advanced successfully"));
+    public ResponseEntity<ApiResponse<KitchenTicketItemResponse>> updateItemStatus(
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
+            @RequestHeader(value = "X-User-Id", required = false) UUID actorId,
+            @PathVariable UUID ticketItemId,
+            @RequestBody(required = false) UpdateItemStatusRequest request) {
+
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
+        String actorName = resolveActorName();
+        KitchenItemStatus targetStatus = (request != null) ? request.getTargetStatus() : null;
+
+        KitchenTicketItemResponse response = kitchenTicketService.transitionItemStatus(
+                effectiveBranchId, ticketItemId, targetStatus, actorId, actorName);
+        return ResponseEntity.ok(ApiResponse.success(response, "Cập nhật trạng thái món thành công"));
     }
 
-    @Operation(summary = "Complete ticket", description = "Marks all remaining items and the ticket as DONE (US-11).")
+    @Operation(summary = "Hoàn tác trạng thái món khi chạm nhầm (Quick Undo)",
+            description = "Cho phép Barista/Đầu bếp hoàn tác trạng thái vừa chạm nhầm trong vòng 30 giây.")
+    @PostMapping("/items/{ticketItemId}/undo")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN')")
-    @PostMapping(value = "/{ticketId}/complete", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<KitchenTicketDetailResponse>> completeTicket(
-            @PathVariable("ticketId") UUID ticketId,
-            @RequestParam(value = "branchId", required = false) UUID branchId) {
-        KitchenTicketDetailResponse response = ticketService.completeTicket(ticketId, branchId);
-        return ResponseEntity.ok(ApiResponse.success(response, "Ticket marked as completed"));
+    public ResponseEntity<ApiResponse<UndoItemStatusResponse>> undoItemStatus(
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
+            @RequestHeader(value = "X-User-Id", required = false) UUID actorId,
+            @PathVariable UUID ticketItemId) {
+
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
+        String actorName = resolveActorName();
+
+        UndoItemStatusResponse response = kitchenTicketService.undoItemStatus(
+                effectiveBranchId, ticketItemId, actorId, actorName);
+        return ResponseEntity.ok(ApiResponse.success(response, response.getMessage()));
     }
 
-    @Operation(summary = "Print kitchen ticket slip", description = "Generates ESC/POS print commands and formatted slip for kitchen printer (US-31).")
+    @Operation(summary = "Thu ngân / Phục vụ đánh dấu Đã phục vụ món (SERVED)",
+            description = "Xác nhận trả đồ cho khách, kết thúc vòng đời chế biến của dòng món.")
+    @PostMapping("/items/{ticketItemId}/serve")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'CASHIER', 'WAITER', 'KITCHEN')")
+    public ResponseEntity<ApiResponse<KitchenTicketItemResponse>> markItemServed(
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
+            @RequestHeader(value = "X-User-Id", required = false) UUID actorId,
+            @PathVariable UUID ticketItemId) {
+
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
+        String actorName = resolveActorName();
+
+        KitchenTicketItemResponse response = kitchenTicketService.markItemServed(
+                effectiveBranchId, ticketItemId, actorId, actorName);
+        return ResponseEntity.ok(ApiResponse.success(response, "Đã đánh dấu phục vụ món cho khách"));
+    }
+
+    @Operation(summary = "Thu ngân / Phục vụ đánh dấu Đã phục vụ toàn bộ phiếu (SERVED)",
+            description = "Đánh dấu phục vụ toàn bộ các món trong phiếu.")
+    @PostMapping("/tickets/{ticketId}/serve")
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'CASHIER', 'WAITER', 'KITCHEN')")
+    public ResponseEntity<ApiResponse<KitchenTicketResponse>> markTicketServed(
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
+            @RequestHeader(value = "X-User-Id", required = false) UUID actorId,
+            @PathVariable UUID ticketId) {
+
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
+        String actorName = resolveActorName();
+
+        KitchenTicketResponse response = kitchenTicketService.markTicketServed(
+                effectiveBranchId, ticketId, actorId, actorName);
+        return ResponseEntity.ok(ApiResponse.success(response, "Đã đánh dấu phục vụ toàn bộ phiếu cho khách"));
+    }
+
+    @Operation(summary = "In phiếu chế biến ESC/POS (US-31)",
+            description = "Sinh nội dung phiếu in và lệnh ESC/POS (Base64) cho máy in nhiệt tại trạm bếp/bar.")
+    @GetMapping(value = "/tickets/{ticketId}/print", produces = MediaType.APPLICATION_JSON_VALUE)
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN', 'CASHIER')")
-    @GetMapping(value = "/{ticketId}/print", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<PrintTicketResponse>> printTicket(
             @PathVariable("ticketId") UUID ticketId,
             @RequestParam(value = "branchId", required = false) UUID branchId,
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID headerBranchId,
             @RequestParam(value = "reprint", required = false, defaultValue = "false") boolean reprint) {
-        PrintTicketResponse response = ticketService.printTicket(ticketId, branchId, reprint);
-        return ResponseEntity.ok(ApiResponse.success(response, "Print ticket slip generated"));
+
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId != null ? branchId : headerBranchId);
+        PrintTicketResponse response = kitchenTicketService.printTicket(effectiveBranchId, ticketId, reprint);
+        return ResponseEntity.ok(ApiResponse.success(response, "Tạo phiếu in chế biến thành công"));
     }
 
-    @Operation(summary = "Report out-of-stock product from KDS", description = "Barista/Chef marks a product out-of-stock for this branch (US-12).")
+    @Operation(summary = "Thống kê tổng quan KDS theo chi nhánh",
+            description = "Cung cấp số lượng vé chờ, đang làm, sẵn sàng, số vé quá hạn và thời gian chế biến trung bình.")
+    @GetMapping("/metrics/summary")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN')")
-    @PostMapping(value = "/out-of-stock", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<OutOfStockResponse>> reportOutOfStock(
-            @Valid @RequestBody OutOfStockRequest request,
-            @RequestParam(value = "branchId", required = false) UUID branchId,
-            @RequestHeader(value = "X-User-Id", required = false) UUID userId) {
-        OutOfStockResponse response = ticketService.reportOutOfStock(request, branchId, userId);
-        return ResponseEntity.ok(ApiResponse.success(response, "Product marked as out of stock"));
+    public ResponseEntity<ApiResponse<KitchenMetricsSummary>> getMetricsSummary(
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId) {
+
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
+        KitchenMetricsSummary summary = kitchenTicketService.getMetricsSummary(effectiveBranchId);
+        return ResponseEntity.ok(ApiResponse.success(summary, "Lấy số liệu thống kê KDS thành công"));
     }
 
-    @Operation(summary = "List out-of-stock products", description = "Gets all products temporarily out-of-stock for the branch (US-12).")
-    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN', 'CASHIER', 'WAITER')")
-    @GetMapping(value = "/out-of-stock", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<List<OutOfStockResponse>>> getOutOfStockProducts(
-            @RequestParam(value = "branchId", required = false) UUID branchId) {
-        List<OutOfStockResponse> response = ticketService.getOutOfStockProducts(branchId);
-        return ResponseEntity.ok(ApiResponse.success(response, "Out-of-stock products retrieved"));
-    }
-
-    @Operation(summary = "Restore out-of-stock product", description = "Restores product availability for the branch (US-12).")
-    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN')")
-    @DeleteMapping(value = "/out-of-stock/{productId}", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<Void>> restoreOutOfStock(
-            @PathVariable("productId") UUID productId,
-            @RequestParam(value = "branchId", required = false) UUID branchId) {
-        ticketService.restoreOutOfStock(productId, branchId);
-        return ResponseEntity.ok(ApiResponse.success(null, "Product availability restored"));
+    private String resolveActorName() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        return (auth != null && auth.getName() != null) ? auth.getName() : "Staff";
     }
 }

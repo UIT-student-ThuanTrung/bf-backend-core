@@ -38,6 +38,7 @@ public class InternalAuthFilter extends OncePerRequestFilter {
 
     public static final String USER_ID_HEADER = "X-User-Id";
     public static final String USER_ROLE_HEADER = "X-User-Role";
+    public static final String USER_NAME_HEADER = "X-User-Name";
     public static final String INTERNAL_SECRET_HEADER = "X-Internal-Secret";
     public static final String BRANCH_ID_HEADER = "X-Branch-Id";
 

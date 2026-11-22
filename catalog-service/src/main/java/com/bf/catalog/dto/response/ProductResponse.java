@@ -50,5 +50,19 @@ public record ProductResponse(
     Instant createdAt,
 
     @Schema(description = "Thời điểm cập nhật gần nhất")
-    Instant updatedAt
-) {}
+    Instant updatedAt,
+
+    @Schema(description = "Trạng thái khả dụng tại chi nhánh (true = đang bán, false = tạm hết)", example = "true")
+    Boolean isAvailable,
+
+    @Schema(description = "Lý do tạm hết món tại chi nhánh", example = "OUT_OF_STOCK")
+    String unavailableReason
+) {
+    public ProductResponse(UUID id, UUID tenantId, UUID categoryId, String categoryName,
+                           String productCode, String productName, BigDecimal price,
+                           String unit, String imageUrl, List<ProductVariantResponse> variants,
+                           boolean isTopping, ProductStatus status, Instant createdAt, Instant updatedAt) {
+        this(id, tenantId, categoryId, categoryName, productCode, productName, price, unit, imageUrl,
+             variants, isTopping, status, createdAt, updatedAt, true, null);
+    }
+}

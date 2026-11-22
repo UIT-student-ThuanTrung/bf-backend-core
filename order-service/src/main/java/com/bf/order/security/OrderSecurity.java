@@ -40,6 +40,7 @@ public class OrderSecurity {
             .authorizeHttpRequests(a -> a
                 .requestMatchers(org.springframework.http.HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**").permitAll()
                 .requestMatchers("/error").permitAll()
+                .requestMatchers("/internal/v1/orders/**").hasRole("INTERNAL")
                 .requestMatchers("/internal", "/internal/**").denyAll()
                 .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/v1/orders/*/contact").hasAnyRole("CASHIER","MANAGER","OWNER")
                 .requestMatchers("/api/v1/orders/*/contact").hasAnyRole("CASHIER","MANAGER")
@@ -82,6 +83,42 @@ public class OrderSecurity {
                 if (supplied == null || !MessageDigest.isEqual(secret, supplied.getBytes(StandardCharsets.UTF_8))) {
                     error(response, 401); return;
                 }
+
+                String path = request.getServletPath();
+                if (path == null || path.isEmpty()) {
+                    String uri = request.getRequestURI();
+                    String contextPath = request.getContextPath();
+                    path = (contextPath != null && !contextPath.isEmpty() && uri.startsWith(contextPath))
+                            ? uri.substring(contextPath.length())
+                            : uri;
+                }
+
+                if (path.equals("/internal/v1/orders")
+                        || path.startsWith("/internal/v1/orders/")) {
+                    TenantBranchScope internalScope;
+                    try {
+                        internalScope = new TenantBranchScope(
+                                OrderScope.uuid(request.getHeader("X-Tenant-Id")),
+                                OrderScope.uuid(request.getHeader("X-Branch-Id")));
+                    } catch (IllegalArgumentException | NullPointerException ex) {
+                        error(response, 401); return;
+                    }
+                    try {
+                        OrderScopeContext.callInternal(internalScope, () -> {
+                            var auth = new UsernamePasswordAuthenticationToken(internalScope, null,
+                                    List.of(new SimpleGrantedAuthority("ROLE_INTERNAL")));
+                            SecurityContextHolder.getContext().setAuthentication(auth);
+                            try { chain.doFilter(request, response); }
+                            catch (IOException | ServletException ex) { throw new FilterFailure(ex); }
+                            return null;
+                        });
+                    } catch (FilterFailure ex) {
+                        if (ex.getCause() instanceof IOException io) throw io;
+                        throw (ServletException) ex.getCause();
+                    }
+                    return;
+                }
+
                 OrderScope scope;
                 try {
                     scope = new OrderScope(OrderScope.uuid(request.getHeader("X-Tenant-Id")),
@@ -91,7 +128,7 @@ public class OrderSecurity {
                     error(response, 401); return;
                 }
                 // Internal callers have no approved route/credential yet, including the Gateway.
-                if (request.getServletPath().equals("/internal") || request.getServletPath().startsWith("/internal/")) {
+                if (path.equals("/internal") || path.startsWith("/internal/")) {
                     error(response, 403); return;
                 }
                 try {

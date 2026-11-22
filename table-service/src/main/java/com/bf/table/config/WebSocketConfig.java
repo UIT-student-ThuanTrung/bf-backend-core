@@ -18,13 +18,13 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
-        // Endpoint chính cho Web POS kết nối qua SockJS fallback
-        registry.addEndpoint("/ws/pos")
+        // Endpoint chuẩn theo domain service (/ws/tables) và alias tương thích ngược (/ws/pos) qua SockJS fallback
+        registry.addEndpoint("/ws/tables", "/ws/pos")
                 .setAllowedOriginPatterns("*")
                 .withSockJS();
 
         // Endpoint WebSocket thuần (Pure WebSocket)
-        registry.addEndpoint("/ws/pos")
+        registry.addEndpoint("/ws/tables", "/ws/pos")
                 .setAllowedOriginPatterns("*");
     }
 

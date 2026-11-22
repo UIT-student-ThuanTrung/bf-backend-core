@@ -17,10 +17,33 @@ public interface ProductMapper {
     @Mapping(target = "categoryName", source = "product.category.categoryName")
     @Mapping(target = "isTopping", source = "product.isTopping")
     @Mapping(target = "variants", source = "variants")
+    @Mapping(target = "isAvailable", constant = "true")
+    @Mapping(target = "unavailableReason", ignore = true)
     ProductResponse toResponse(Product product, List<ProductVariantResponse> variants);
 
-    default ProductResponse toResponse(Product product) {
-        return toResponse(product, Collections.emptyList());
+    default ProductResponse toResponseWithBranchStatus(Product product, List<ProductVariantResponse> variants,
+                                                      boolean isAvailable, String unavailableReason) {
+        if (product == null) {
+            return null;
+        }
+        return new ProductResponse(
+                product.getId(),
+                product.getTenantId(),
+                product.getCategory() != null ? product.getCategory().getId() : null,
+                product.getCategory() != null ? product.getCategory().getCategoryName() : null,
+                product.getProductCode(),
+                product.getProductName(),
+                product.getPrice(),
+                product.getUnit(),
+                product.getImageUrl(),
+                variants != null ? variants : Collections.emptyList(),
+                product.getIsTopping(),
+                product.getStatus(),
+                product.getCreatedAt(),
+                product.getUpdatedAt(),
+                isAvailable,
+                unavailableReason
+        );
     }
 
     default ProductVariantResponse toVariantResponse(ProductVariant variant) {

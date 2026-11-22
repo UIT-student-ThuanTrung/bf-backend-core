@@ -1,12 +1,20 @@
 package com.bf.kitchen.internal.controller;
 
 import com.bf.common.dto.ApiResponse;
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.exception.UnauthorizedException;
 import com.bf.kitchen.entity.KitchenInbox;
 import com.bf.kitchen.entity.KitchenTicket;
 import com.bf.kitchen.entity.KitchenTicketItem;
+import com.bf.kitchen.entity.PrepArea;
+import com.bf.kitchen.entity.enums.KitchenItemStatus;
+import com.bf.kitchen.entity.enums.KitchenOrderType;
+import com.bf.kitchen.entity.enums.KitchenTicketStatus;
 import com.bf.kitchen.repository.KitchenInboxRepository;
 import com.bf.kitchen.repository.KitchenTicketRepository;
+import com.bf.kitchen.repository.PrepAreaRepository;
+import com.bf.kitchen.websocket.KitchenEventPublisher;
+import com.bf.kitchen.websocket.KitchenRealtimeEvent;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.swagger.v3.oas.annotations.Operation;
@@ -88,9 +96,11 @@ public class InternalKitchenReceiverController {
 
     private final KitchenTicketRepository ticketRepository;
     private final KitchenInboxRepository inboxRepository;
+    private final PrepAreaRepository prepAreaRepository;
+    private final KitchenEventPublisher eventPublisher;
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
-    @Value("${kitchen.order-secret:${security.internal.secret-key:kitchen-internal-secret}}")
+    @Value("${kitchen.order-secret:kitchen-internal-secret}")
     private String orderSecret;
 
     @Operation(summary = "Receive dine-in ticket batch (Internal)")
@@ -168,7 +178,7 @@ public class InternalKitchenReceiverController {
             boolean modified = false;
             for (var item : ticket.getItems()) {
                 if (event.orderItemId().equals(item.getOrderItemId())) {
-                    item.setStatus("CANCELLED");
+                    item.setStatus(KitchenItemStatus.CANCELLED);
                     modified = true;
                 }
             }
@@ -232,17 +242,37 @@ public class InternalKitchenReceiverController {
             }
         }
 
+        PrepArea prepArea = prepAreaRepository.findByIdAndBranchId(prepAreaId, branchId)
+                .or(() -> prepAreaRepository.findById(prepAreaId))
+                .or(() -> prepAreaRepository.findByBranchIdAndIsDefaultTrueAndIsActiveTrue(branchId))
+                .orElseThrow(() -> new ResourceNotFoundException("No valid prep area found for id: " + prepAreaId));
+
+        KitchenOrderType resolvedOrderType = "TAKEAWAY".equalsIgnoreCase(orderType)
+                ? KitchenOrderType.TAKEAWAY
+                : KitchenOrderType.DINE_IN;
+
+        String shortId = ticketId.toString().substring(0, 6).toUpperCase();
+        String ticketNumber = (resolvedOrderType == KitchenOrderType.TAKEAWAY && queueNo != null)
+                ? "#M-" + queueNo
+                : "#B-" + shortId;
+
+        Instant now = Instant.now();
+
         KitchenTicket ticket = KitchenTicket.builder()
-                .ticketId(ticketId)
+                .id(ticketId)
                 .tenantId(tenantId)
                 .branchId(branchId)
                 .orderId(orderId)
                 .batchId(batchId)
-                .prepAreaId(prepAreaId)
-                .orderType(orderType)
+                .prepArea(prepArea)
+                .eventId(eventId)
+                .ticketNumber(ticketNumber)
+                .orderType(resolvedOrderType)
                 .queueNo(queueNo)
                 .businessDate(businessDate)
-                .status("QUEUED")
+                .status(KitchenTicketStatus.QUEUED)
+                .warningThresholdMinutes(15)
+                .receivedAt(now)
                 .build();
 
         if (parts != null) {
@@ -250,14 +280,25 @@ public class InternalKitchenReceiverController {
                 var item = itemMap.get(part.orderItemId());
                 String note = item != null ? item.note() : null;
                 String itemName = null;
+                UUID variantId = null;
                 if (item != null && item.quote() != null) {
                     if (item.quote() instanceof Map<?, ?> qMap) {
+                        Object pName = qMap.get("productName");
+                        if (pName != null && !pName.toString().isBlank()) {
+                            itemName = pName.toString();
+                        }
                         Object vId = qMap.get("variantId");
                         if (vId != null) {
-                            itemName = "Món " + vId.toString().substring(0, 8);
+                            try {
+                                variantId = UUID.fromString(vId.toString());
+                            } catch (IllegalArgumentException ignored) {}
+                            if (itemName == null) {
+                                itemName = "Món " + vId.toString().substring(0, 8);
+                            }
                         }
                     }
                 }
+                String resolvedName = itemName != null ? itemName : "Món #" + part.orderItemId().toString().substring(0, 8);
                 String refsJson = null;
                 try {
                     if (part.references() != null) {
@@ -268,13 +309,17 @@ public class InternalKitchenReceiverController {
                 KitchenTicketItem ticketItem = KitchenTicketItem.builder()
                         .ticket(ticket)
                         .tenantId(tenantId)
+                        .branchId(branchId)
+                        .orderId(orderId)
                         .partId(part.partId())
                         .orderItemId(part.orderItemId())
+                        .variantId(variantId)
                         .quantity(part.quantity())
-                        .itemName(itemName != null ? itemName : "Món #" + part.orderItemId().toString().substring(0, 8))
-                        .status("QUEUED")
+                        .productName(resolvedName)
+                        .status(KitchenItemStatus.QUEUED)
                         .note(note)
                         .referencesJson(refsJson)
+                        .receivedAt(now)
                         .build();
 
                 ticket.getItems().add(ticketItem);
@@ -292,6 +337,23 @@ public class InternalKitchenReceiverController {
                 .build();
 
         inboxRepository.save(inbox);
+
+        if (eventPublisher != null) {
+            eventPublisher.publishEvent(KitchenRealtimeEvent.builder()
+                    .eventType("NEW_TICKET")
+                    .tenantId(tenantId)
+                    .branchId(branchId)
+                    .orderId(orderId)
+                    .ticketId(ticketId)
+                    .prepAreaId(prepArea.getId())
+                    .orderType(resolvedOrderType.name())
+                    .queueNo(queueNo)
+                    .status(KitchenTicketStatus.QUEUED.name())
+                    .hasSoundAlert(true)
+                    .callCustomer(false)
+                    .message("Phiếu chế biến mới " + ticketNumber + " vừa được gửi đến KDS!")
+                    .build());
+        }
 
         log.info("[KITCHEN TICKET COMMITTED] Ticket {} received and committed for order {}, prepArea {}",
                 ticketId, orderId, prepAreaId);

@@ -49,16 +49,20 @@ public class StaffAssignmentServiceImpl implements StaffAssignmentService {
                 : List.of();
 
         List<StaffPrepAreaAssignment> assignments = new ArrayList<>();
-        for (UUID prepAreaId : distinctAreaIds) {
-            PrepArea prepArea = prepAreaRepository.findByIdAndBranchId(prepAreaId, effectiveBranchId)
-                    .orElseThrow(() -> new ResourceNotFoundException("Prep area not found with ID: " + prepAreaId));
+        if (!distinctAreaIds.isEmpty()) {
+            List<PrepArea> prepAreas = prepAreaRepository.findByBranchIdAndIdIn(effectiveBranchId, distinctAreaIds);
+            if (prepAreas.size() != distinctAreaIds.size()) {
+                throw new ResourceNotFoundException("One or more prep areas not found or belong to another branch");
+            }
 
-            StaffPrepAreaAssignment assignment = StaffPrepAreaAssignment.builder()
-                    .branchId(effectiveBranchId)
-                    .userId(request.userId())
-                    .prepArea(prepArea)
-                    .build();
-            assignments.add(assignment);
+            for (PrepArea prepArea : prepAreas) {
+                StaffPrepAreaAssignment assignment = StaffPrepAreaAssignment.builder()
+                        .branchId(effectiveBranchId)
+                        .userId(request.userId())
+                        .prepArea(prepArea)
+                        .build();
+                assignments.add(assignment);
+            }
         }
 
         List<StaffPrepAreaAssignment> savedAssignments = staffPrepAreaAssignmentRepository.saveAllAndFlush(assignments);

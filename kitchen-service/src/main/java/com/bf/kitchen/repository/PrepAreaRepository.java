@@ -17,6 +17,8 @@ public interface PrepAreaRepository extends JpaRepository<PrepArea, UUID> {
 
     Optional<PrepArea> findByIdAndBranchId(UUID id, UUID branchId);
 
+    List<PrepArea> findByBranchIdAndIdIn(UUID branchId, java.util.Collection<UUID> ids);
+
     Optional<PrepArea> findByBranchIdAndIsDefaultTrueAndIsActiveTrue(UUID branchId);
 
     List<PrepArea> findByBranchIdAndIsDefaultTrue(UUID branchId);

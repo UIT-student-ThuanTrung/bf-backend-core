@@ -39,4 +39,4 @@ security:
     secret-key: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}
 
 catalog:
-  order-secret: ${CATALOG_ORDER_SECRET:${security.internal.secret-key:catalog-internal-secret}}
+  order-secret: ${CATALOG_ORDER_SECRET:catalog-internal-secret}

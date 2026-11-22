@@ -1,9 +1,11 @@
 package com.bf.kitchen.internal;
 
-import com.bf.kitchen.entity.KitchenInbox;
+import com.bf.kitchen.entity.PrepArea;
 import com.bf.kitchen.internal.controller.InternalKitchenReceiverController;
 import com.bf.kitchen.repository.KitchenInboxRepository;
 import com.bf.kitchen.repository.KitchenTicketRepository;
+import com.bf.kitchen.repository.PrepAreaRepository;
+import com.bf.kitchen.websocket.KitchenEventPublisher;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -32,10 +34,14 @@ class InternalKitchenReceiverControllerTest {
     void receiveTicketSucceedsWithDurableAck() throws Exception {
         var ticketRepo = mock(KitchenTicketRepository.class);
         var inboxRepo = mock(KitchenInboxRepository.class);
+        var prepAreaRepo = mock(PrepAreaRepository.class);
+        var eventPublisher = mock(KitchenEventPublisher.class);
 
+        PrepArea prepArea = PrepArea.builder().id(prepAreaId).tenantId(tenantId).branchId(branchId).areaCode("BEP").areaName("Bếp").build();
         when(inboxRepo.findByEventId(eventId)).thenReturn(Optional.empty());
+        when(prepAreaRepo.findByIdAndBranchId(prepAreaId, branchId)).thenReturn(Optional.of(prepArea));
 
-        var controller = new InternalKitchenReceiverController(ticketRepo, inboxRepo);
+        var controller = new InternalKitchenReceiverController(ticketRepo, inboxRepo, prepAreaRepo, eventPublisher);
         ReflectionTestUtils.setField(controller, "orderSecret", secret);
         var mvc = MockMvcBuilders.standaloneSetup(controller).build();
 
@@ -57,16 +63,21 @@ class InternalKitchenReceiverControllerTest {
 
         verify(ticketRepo).save(any());
         verify(inboxRepo).save(any());
+        verify(eventPublisher).publishEvent(any());
     }
 
     @Test
     void receiveTakeawaySucceedsWithDurableAck() throws Exception {
         var ticketRepo = mock(KitchenTicketRepository.class);
         var inboxRepo = mock(KitchenInboxRepository.class);
+        var prepAreaRepo = mock(PrepAreaRepository.class);
+        var eventPublisher = mock(KitchenEventPublisher.class);
 
+        PrepArea prepArea = PrepArea.builder().id(prepAreaId).tenantId(tenantId).branchId(branchId).areaCode("BEP").areaName("Bếp").build();
         when(inboxRepo.findByEventId(eventId)).thenReturn(Optional.empty());
+        when(prepAreaRepo.findByIdAndBranchId(prepAreaId, branchId)).thenReturn(Optional.of(prepArea));
 
-        var controller = new InternalKitchenReceiverController(ticketRepo, inboxRepo);
+        var controller = new InternalKitchenReceiverController(ticketRepo, inboxRepo, prepAreaRepo, eventPublisher);
         ReflectionTestUtils.setField(controller, "orderSecret", secret);
         var mvc = MockMvcBuilders.standaloneSetup(controller).build();
 
@@ -88,5 +99,6 @@ class InternalKitchenReceiverControllerTest {
 
         verify(ticketRepo).save(any());
         verify(inboxRepo).save(any());
+        verify(eventPublisher).publishEvent(any());
     }
 }

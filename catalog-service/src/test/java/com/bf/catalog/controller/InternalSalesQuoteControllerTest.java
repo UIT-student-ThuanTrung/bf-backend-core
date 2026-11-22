@@ -2,10 +2,14 @@ package com.bf.catalog.controller;
 
 import com.bf.catalog.entity.OptionItem;
 import com.bf.catalog.entity.Product;
+import com.bf.catalog.entity.ProductBranchSetting;
 import com.bf.catalog.entity.ProductVariant;
 import com.bf.catalog.entity.enums.ProductStatus;
+import com.bf.catalog.entity.enums.UnavailableReason;
 import com.bf.catalog.repository.OptionItemRepository;
+import com.bf.catalog.repository.ProductBranchSettingRepository;
 import com.bf.catalog.repository.ProductVariantRepository;
+import com.bf.common.exception.BadRequestException;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -16,6 +20,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -33,9 +38,11 @@ class InternalSalesQuoteControllerTest {
     void quoteReturnsExpectedPricingAndVat() throws Exception {
         var variantRepo = mock(ProductVariantRepository.class);
         var optionRepo = mock(OptionItemRepository.class);
+        var branchSettingRepo = mock(ProductBranchSettingRepository.class);
 
+        UUID productId = UUID.randomUUID();
         var product = Product.builder()
-                .id(UUID.randomUUID())
+                .id(productId)
                 .status(ProductStatus.ACTIVE)
                 .vatRate(new BigDecimal("8.00"))
                 .prepAreaId(UUID.randomUUID())
@@ -57,8 +64,10 @@ class InternalSalesQuoteControllerTest {
 
         when(variantRepo.findByIdAndTenantId(variantId, tenantId)).thenReturn(Optional.of(variant));
         when(optionRepo.findByIdInAndTenantId(List.of(optionId), tenantId)).thenReturn(List.of(optionItem));
+        when(branchSettingRepo.findByTenantIdAndBranchIdAndProductId(tenantId, branchId, productId))
+                .thenReturn(Optional.empty());
 
-        var controller = new InternalSalesQuoteController(variantRepo, optionRepo);
+        var controller = new InternalSalesQuoteController(variantRepo, optionRepo, branchSettingRepo);
         ReflectionTestUtils.setField(controller, "orderSecret", secret);
         var mvc = MockMvcBuilders.standaloneSetup(controller).build();
 
@@ -80,5 +89,45 @@ class InternalSalesQuoteControllerTest {
                 .andExpect(jsonPath("$.data.vatRate").value(8))
                 .andExpect(jsonPath("$.data.options[0].optionItemId").value(optionId.toString()))
                 .andExpect(jsonPath("$.data.options[0].priceDeltaSnapshot").value(5000));
+    }
+
+    @Test
+    void quoteRejectsProductMarkedOutOfStockForBranch() {
+        var variantRepo = mock(ProductVariantRepository.class);
+        var optionRepo = mock(OptionItemRepository.class);
+        var branchSettingRepo = mock(ProductBranchSettingRepository.class);
+
+        UUID productId = UUID.randomUUID();
+        var product = Product.builder()
+                .id(productId)
+                .status(ProductStatus.ACTIVE)
+                .vatRate(new BigDecimal("8.00"))
+                .build();
+        var variant = ProductVariant.builder()
+                .id(variantId)
+                .product(product)
+                .basePrice(new BigDecimal("45000"))
+                .isActive(true)
+                .build();
+        var outOfStockSetting = ProductBranchSetting.builder()
+                .tenantId(tenantId)
+                .branchId(branchId)
+                .product(product)
+                .isAvailable(false)
+                .unavailableReason(UnavailableReason.OUT_OF_STOCK)
+                .build();
+
+        when(variantRepo.findByIdAndTenantId(variantId, tenantId)).thenReturn(Optional.of(variant));
+        when(branchSettingRepo.findByTenantIdAndBranchIdAndProductId(tenantId, branchId, productId))
+                .thenReturn(Optional.of(outOfStockSetting));
+
+        var controller = new InternalSalesQuoteController(variantRepo, optionRepo, branchSettingRepo);
+        ReflectionTestUtils.setField(controller, "orderSecret", secret);
+
+        assertThatThrownBy(() -> controller.getSalesQuote(
+                secret, tenantId, branchId,
+                new InternalSalesQuoteController.SalesQuoteRequest(variantId, 1, List.of(), null)
+        )).isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("out of stock");
     }
 }

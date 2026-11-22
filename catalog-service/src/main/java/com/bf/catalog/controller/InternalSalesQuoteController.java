@@ -5,6 +5,7 @@ import com.bf.catalog.entity.Product;
 import com.bf.catalog.entity.ProductVariant;
 import com.bf.catalog.entity.enums.ProductStatus;
 import com.bf.catalog.repository.OptionItemRepository;
+import com.bf.catalog.repository.ProductBranchSettingRepository;
 import com.bf.catalog.repository.ProductVariantRepository;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.BadRequestException;
@@ -57,8 +58,9 @@ public class InternalSalesQuoteController {
 
     private final ProductVariantRepository variantRepository;
     private final OptionItemRepository optionItemRepository;
+    private final ProductBranchSettingRepository productBranchSettingRepository;
 
-    @Value("${catalog.order-secret:${security.internal.secret-key:catalog-internal-secret}}")
+    @Value("${catalog.order-secret:catalog-internal-secret}")
     private String orderSecret;
 
     @Operation(summary = "Get verified sales quote for order item (Internal)")
@@ -84,6 +86,15 @@ public class InternalSalesQuoteController {
         Product product = variant.getProduct();
         if (product == null || product.getStatus() != ProductStatus.ACTIVE) {
             throw new BadRequestException("Product is inactive or unavailable");
+        }
+        if (branchId != null) {
+            productBranchSettingRepository
+                    .findByTenantIdAndBranchIdAndProductId(tenantId, branchId, product.getId())
+                    .ifPresent(setting -> {
+                        if (Boolean.FALSE.equals(setting.getIsAvailable())) {
+                            throw new BadRequestException("Product is temporarily out of stock at this branch");
+                        }
+                    });
         }
 
         List<OptionQuote> optionQuotes = new ArrayList<>();

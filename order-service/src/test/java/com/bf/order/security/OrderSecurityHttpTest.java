@@ -98,6 +98,35 @@ class OrderSecurityHttpTest {
         mvc.perform(trusted(ROOT+"/owner")).andExpect(status().isForbidden());
     }
 
+    @Test void internalV1OrdersSetsTenantBranchScopeWithoutUserIdentityAndClearsAfter() throws Exception {
+        String internalPath = "/internal/v1/orders/_foundation_internal";
+        mvc.perform(get(internalPath).header("X-Internal-Secret", "qa-gateway-only")
+                .header("X-Tenant-Id", tenant).header("X-Branch-Id", branch))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.tenantId").value(tenant.toString()))
+            .andExpect(jsonPath("$.branchId").value(branch.toString()));
+        assertThat(OrderScopeContext.current()).isNull();
+        assertThat(OrderScopeContext.currentTenantBranch()).isNull();
+        assertThat(TenantContextHolder.getTenantId()).isNull();
+        assertThat(TenantContextHolder.getBranchId()).isNull();
+        assertThat(SecurityContextHolder.getContext().getAuthentication()).isNull();
+        assertThat(org.slf4j.MDC.get("tenantId")).isNull();
+
+        mvc.perform(get(internalPath).header("X-Internal-Secret", "wrong")
+                .header("X-Tenant-Id", tenant).header("X-Branch-Id", branch))
+            .andExpect(status().isUnauthorized());
+        mvc.perform(get(internalPath).header("X-Internal-Secret", "qa-gateway-only")
+                .header("X-Tenant-Id", tenant))
+            .andExpect(status().isUnauthorized());
+        mvc.perform(get(internalPath).header("X-Internal-Secret", "qa-gateway-only")
+                .header("X-Branch-Id", branch))
+            .andExpect(status().isUnauthorized());
+        mvc.perform(get(internalPath).header("X-Internal-Secret", "qa-gateway-only")
+                .header("X-Tenant-Id", "not-a-uuid").header("X-Branch-Id", branch))
+            .andExpect(status().isUnauthorized());
+        assertThat(OrderScopeContext.currentTenantBranch()).isNull();
+    }
+
     @Test void exceptionAndInvalidEarlyRequestDoNotLeakPreviousThreadIdentity() throws Exception {
         // The shared advice now resolves controller failures into an envelope;
         // identity cleanup must still run on this handled exception path.
@@ -137,5 +166,11 @@ class OrderSecurityHttpTest {
         @GetMapping(ROOT+"/owner") @PreAuthorize("hasRole('OWNER')") String owner(){return "owner";}
         @GetMapping(ROOT+"/fail") String fail(){throw new IllegalStateException("fixture failure");}
         @GetMapping(ROOT+"/missing") String missing(){throw OrderResourceAccess.missing(UUID.randomUUID());}
+        @GetMapping("/internal/v1/orders/_foundation_internal") Map<String,String> internalScope() {
+            var scope = OrderScopeContext.requireTenantBranch();
+            assertThat(OrderScopeContext.current()).isNull();
+            assertThat(SecurityContextHolder.getContext().getAuthentication().getPrincipal()).isEqualTo(scope);
+            return Map.of("tenantId", scope.tenantId().toString(), "branchId", scope.branchId().toString());
+        }
     }
 }

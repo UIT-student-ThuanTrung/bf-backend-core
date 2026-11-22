@@ -292,12 +292,12 @@ class KitchenServiceIntegrationTest {
         RouteItemsRequest request = new RouteItemsRequest(List.of(phoBo, caPhe));
 
         // 1. Thử gọi với secret sai -> ném UnauthorizedException
-        assertThatThrownBy(() -> internalPrepRoutingController.routeItems("wrong-secret", branchId, request))
+        assertThatThrownBy(() -> internalPrepRoutingController.routeItems("wrong-secret", tenantId, branchId, request))
                 .isInstanceOf(UnauthorizedException.class);
 
         // 2. Gọi với secret đúng -> phân tách thành 2 nhóm Bếp và Bar
         ResponseEntity<ApiResponse<RouteItemsResponse>> response = internalPrepRoutingController.routeItems(
-                "test-internal-secret", branchId, request
+                "test-internal-secret", tenantId, branchId, request
         );
 
         assertThat(response.getBody()).isNotNull();

@@ -37,4 +37,4 @@ security:
     secret-key: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}
 
 kitchen:
-  order-secret: ${KITCHEN_ORDER_SECRET:${security.internal.secret-key:kitchen-internal-secret}}
+  order-secret: ${KITCHEN_ORDER_SECRET:kitchen-internal-secret}

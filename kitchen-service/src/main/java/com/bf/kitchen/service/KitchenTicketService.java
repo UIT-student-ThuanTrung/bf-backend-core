@@ -1,20 +1,36 @@
 package com.bf.kitchen.service;
 
-import com.bf.kitchen.dto.request.OutOfStockRequest;
-import com.bf.kitchen.dto.response.KitchenTicketDetailResponse;
-import com.bf.kitchen.dto.response.OutOfStockResponse;
+import com.bf.kitchen.dto.response.KitchenMetricsSummary;
+import com.bf.kitchen.dto.response.KitchenTicketItemResponse;
+import com.bf.kitchen.dto.response.KitchenTicketResponse;
 import com.bf.kitchen.dto.response.PrintTicketResponse;
+import com.bf.kitchen.dto.response.UndoItemStatusResponse;
+import com.bf.kitchen.entity.enums.KitchenItemStatus;
+import com.bf.kitchen.entity.enums.KitchenTicketStatus;
+import com.bf.kitchen.internal.dto.KitchenDurableAck;
+import com.bf.kitchen.internal.dto.KitchenReceiveRequest;
 
 import java.util.List;
 import java.util.UUID;
 
 public interface KitchenTicketService {
-    List<KitchenTicketDetailResponse> getTickets(UUID branchId, UUID prepAreaId, String statusFilter);
-    KitchenTicketDetailResponse getTicketById(UUID ticketId, UUID branchId);
-    KitchenTicketDetailResponse advanceItemProgress(UUID ticketId, UUID itemId, UUID branchId);
-    KitchenTicketDetailResponse completeTicket(UUID ticketId, UUID branchId);
-    PrintTicketResponse printTicket(UUID ticketId, UUID branchId, boolean isReprint);
-    OutOfStockResponse reportOutOfStock(OutOfStockRequest request, UUID branchId, UUID userId);
-    List<OutOfStockResponse> getOutOfStockProducts(UUID branchId);
-    void restoreOutOfStock(UUID productId, UUID branchId);
+
+    KitchenDurableAck receiveTicket(UUID branchId, KitchenReceiveRequest request);
+
+    List<KitchenTicketResponse> getTickets(UUID branchId, UUID prepAreaId, List<KitchenTicketStatus> statuses);
+
+    KitchenTicketResponse getTicketById(UUID branchId, UUID ticketId);
+
+    KitchenTicketItemResponse transitionItemStatus(
+            UUID branchId, UUID ticketItemId, KitchenItemStatus targetStatus, UUID actorId, String actorName);
+
+    UndoItemStatusResponse undoItemStatus(UUID branchId, UUID ticketItemId, UUID actorId, String actorName);
+
+    KitchenTicketItemResponse markItemServed(UUID branchId, UUID ticketItemId, UUID actorId, String actorName);
+
+    KitchenTicketResponse markTicketServed(UUID branchId, UUID ticketId, UUID actorId, String actorName);
+
+    PrintTicketResponse printTicket(UUID branchId, UUID ticketId, boolean isReprint);
+
+    KitchenMetricsSummary getMetricsSummary(UUID branchId);
 }

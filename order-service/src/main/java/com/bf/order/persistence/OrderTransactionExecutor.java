@@ -1,7 +1,7 @@
 package com.bf.order.persistence;
 
 import com.bf.order.context.OrderScopeContext;
-import com.bf.order.security.OrderScope;
+import com.bf.order.security.TenantBranchScope;
 import java.util.Objects;
 import java.util.function.Function;
 import org.springframework.jdbc.core.JdbcOperations;
@@ -31,7 +31,7 @@ public class OrderTransactionExecutor {
 
     private <T> T execute(Function<JdbcOperations, T> operation, boolean readOnly, boolean requiresNew) {
         Objects.requireNonNull(operation);
-        OrderScope scope = OrderScopeContext.require();
+        TenantBranchScope scope = OrderScopeContext.requireTenantBranch();
         // Check the suspended transaction too, before acquiring a REQUIRES_NEW connection.
         if (TransactionSynchronizationManager.isActualTransactionActive()) validateBoundScope(scope);
         var transaction = new TransactionTemplate(manager);
@@ -46,7 +46,7 @@ public class OrderTransactionExecutor {
         });
     }
 
-    private void validateBoundScope(OrderScope expected) {
+    private void validateBoundScope(TenantBranchScope expected) {
         jdbc.query("select nullif(current_setting('app.tenant_id',true),''), nullif(current_setting('app.branch_id',true),'')", rows -> {
             String tenant = rows.getString(1), branch = rows.getString(2);
             if ((tenant != null && !tenant.equals(expected.tenantId().toString()))
