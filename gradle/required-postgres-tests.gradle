@@ -1,0 +1,51 @@
+// Separate required tasks: ordinary tests retain their existing filters/semantics.
+def suites = [
+    'inventory-service': ['postgresTest', 'INVENTORY', 'inventory_us40_test',
+                          ['com.bf.inventory.service.InventoryPostgresTest']],
+    'auth-service': ['receiptApprovalPostgresTest', 'INVENTORY', 'inventory_us40_test',
+                    ['com.bf.auth.ReceiptApprovalPostgresTest']],
+    'cashflow-service': ['receiptExpensePostgresTest', 'INVENTORY', 'inventory_us40_test',
+                        ['com.bf.cashflow.ReceiptExpensePostgresTest']],
+    'recipe-service': ['postgresTest', 'INVENTORY', 'inventory_us40_test',
+                      ['com.bf.recipe.versioned.RecipePostgresMigrationTest',
+                       'com.bf.recipe.versioned.VersionedRecipeIntegrationTest']],
+    'catalog-service': ['evidencePostgresTest', 'CATALOG', 'catalog_evidence_test',
+                       ['com.bf.catalog.evidence.EvidencePostgresTest']]
+]
+suites.each { module, spec ->
+    project(":${module}") {
+        tasks.register(spec[0], Test) {
+            group = 'verification'
+            description = 'Required isolated PostgreSQL suite; fresh execution, zero skips.'
+            testClassesDirs = sourceSets.test.output.classesDirs
+            classpath = sourceSets.test.runtimeClasspath
+            useJUnitPlatform()
+            filter {
+                spec[3].each { includeTestsMatching it }
+                failOnNoMatchingTests = true
+            }
+            failOnNoDiscoveredTests = true
+            maxParallelForks = 1
+            jvmArgs '-Djava.net.preferIPv4Stack=true'
+            outputs.upToDateWhen { false }
+            outputs.doNotCacheIf('Required PostgreSQL evidence cannot be cached') { true }
+            doFirst {
+                def prefix = spec[1]
+                def url = System.getenv(prefix + '_TEST_JDBC_URL')
+                def run = System.getenv('BF_QA_RUN_ID')
+                if (!(run ==~ /[a-f0-9]{32}/)
+                    || !(url ==~ /jdbc:postgresql:\/\/(127[.]0[.]0[.]1|localhost):[0-9]+\/${spec[2]}/)
+                    || !System.getenv(prefix + '_TEST_DB_USER')?.trim()
+                    || !System.getenv(prefix + '_TEST_DB_PASSWORD')?.trim()) {
+                    throw new GradleException('Required isolated PostgreSQL fixture missing; use the owned QA harness.')
+                }
+            }
+            afterSuite { descriptor, result ->
+                if (descriptor.parent == null && (result.testCount == 0
+                    || result.skippedTestCount != 0 || result.failedTestCount != 0)) {
+                    throw new GradleException('Required PostgreSQL suite must discover tests with zero failures/skips.')
+                }
+            }
+        }
+    }
+}
