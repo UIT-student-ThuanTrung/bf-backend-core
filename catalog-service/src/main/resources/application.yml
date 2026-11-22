@@ -37,3 +37,6 @@ springdoc:
 security:
   internal:
     secret-key: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}
+
+catalog:
+  order-secret: ${CATALOG_ORDER_SECRET:catalog-internal-secret}

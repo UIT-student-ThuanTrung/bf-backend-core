@@ -6,6 +6,7 @@ import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.kitchen.dto.response.KitchenMetricsSummary;
 import com.bf.kitchen.dto.response.KitchenTicketItemResponse;
 import com.bf.kitchen.dto.response.KitchenTicketResponse;
+import com.bf.kitchen.dto.response.PrintTicketResponse;
 import com.bf.kitchen.dto.response.UndoItemStatusResponse;
 import com.bf.kitchen.entity.KitchenStatusHistory;
 import com.bf.kitchen.entity.KitchenTicket;
@@ -31,8 +32,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 @Service
@@ -602,6 +605,66 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
                 .build());
 
         return kitchenTicketMapper.toResponse(savedTicket);
+    }
+
+    @Override
+    @Transactional
+    public PrintTicketResponse printTicket(UUID branchId, UUID ticketId, boolean isReprint) {
+        KitchenTicket ticket = kitchenTicketRepository.findByIdAndBranchId(ticketId, branchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Kitchen ticket not found: " + ticketId));
+
+        Instant now = Instant.now();
+        ticket.setPrintedAt(now);
+        kitchenTicketRepository.save(ticket);
+
+        String prepAreaName = ticket.getPrepArea() != null && ticket.getPrepArea().getAreaName() != null
+                ? ticket.getPrepArea().getAreaName()
+                : "KHU CHẾ BIẾN";
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("================================\n");
+        sb.append("        PHIẾU CHẾ BIẾN\n");
+        sb.append("       ").append(prepAreaName.toUpperCase()).append("\n");
+        if (isReprint) {
+            sb.append("     *** BẢN IN LẠI ***\n");
+        }
+        sb.append("================================\n");
+        sb.append("Số đơn: ").append(ticket.getQueueNo() != null ? ticket.getQueueNo() : ticket.getOrderId().toString().substring(0, 8)).append("\n");
+        sb.append("Loại đơn: ").append(ticket.getOrderType().name()).append("\n");
+        sb.append("Thời gian: ").append(DateTimeFormatter.ISO_INSTANT.format(now)).append("\n");
+        sb.append("--------------------------------\n");
+        sb.append(String.format("%-4s %-20s\n", "SL", "TÊN MÓN"));
+        sb.append("--------------------------------\n");
+
+        List<KitchenTicketItem> items = kitchenTicketItemRepository.findByBranchIdAndTicketId(branchId, ticket.getId());
+        for (KitchenTicketItem item : items) {
+            String name = item.getProductName() != null ? item.getProductName() : "Món";
+            sb.append(String.format("%-4d %-20s\n", item.getQuantity(), name));
+            if (item.getNote() != null && !item.getNote().isBlank()) {
+                sb.append("   * Ghi chú: ").append(item.getNote()).append("\n");
+            }
+        }
+        sb.append("================================\n\n\n");
+
+        byte[] escInit = new byte[]{0x1B, 0x40};
+        byte[] contentBytes = sb.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] escCut = new byte[]{0x1D, 0x56, 0x41, 0x00};
+        byte[] fullEscPos = new byte[escInit.length + contentBytes.length + escCut.length];
+        System.arraycopy(escInit, 0, fullEscPos, 0, escInit.length);
+        System.arraycopy(contentBytes, 0, fullEscPos, escInit.length, contentBytes.length);
+        System.arraycopy(escCut, 0, fullEscPos, escInit.length + contentBytes.length, escCut.length);
+
+        return PrintTicketResponse.builder()
+                .ticketId(ticket.getId())
+                .orderId(ticket.getOrderId())
+                .prepAreaName(prepAreaName)
+                .orderType(ticket.getOrderType().name())
+                .queueNo(ticket.getQueueNo())
+                .isReprint(isReprint)
+                .printedAt(now)
+                .printContent(sb.toString())
+                .escPosBase64(Base64.getEncoder().encodeToString(fullEscPos))
+                .build();
     }
 
     @Override

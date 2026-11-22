@@ -1,0 +1,13 @@
+package com.bf.kitchen.repository;
+
+import com.bf.kitchen.entity.KitchenInbox;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.stereotype.Repository;
+
+import java.util.Optional;
+import java.util.UUID;
+
+@Repository
+public interface KitchenInboxRepository extends JpaRepository<KitchenInbox, UUID> {
+    Optional<KitchenInbox> findByEventId(UUID eventId);
+}

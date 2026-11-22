@@ -612,7 +612,157 @@ class InventoryPostgresTest {
             assertThat(adminJdbc.queryForObject("select ref_type from "+legacy+".stock_movements where ref_id=?",String.class,receipt)).isEqualTo("STOCK_RECEIPT");
             assertThat(adminJdbc.queryForObject("select cost_at_moment from "+legacy+".stock_movements where ref_id=?",BigDecimal.class,receipt)).isEqualByComparingTo("5");
             assertThat(adminJdbc.queryForObject("select quantity from "+legacy+".stock_balances where ingredient_id=?",BigDecimal.class,ingredient)).isEqualByComparingTo("10");
+            assertThat(adminJdbc.queryForObject("select count(*) from "+legacy+".inventory_ingredient_stock_history where tenant_id=? and ingredient_id=?",Long.class,tenant,ingredient)).isEqualTo(1);
+            assertThat(adminJdbc.queryForObject("select count(*) from "+legacy+".inventory_quantity_policy_definitions",Long.class)).isZero();
         }finally{adminJdbc.execute("DROP SCHEMA IF EXISTS "+legacy+" CASCADE");}
+    }
+    com.bf.inventory.policy.QuantityPolicyService policies(){return new com.bf.inventory.policy.QuantityPolicyService(new InventoryRepository(jdbc));}
+    com.bf.inventory.policy.QuantityPolicyModels.Proposal policyInput(UUID ingredient,String n,String d,com.bf.inventory.policy.QuantityPolicyModels.UsageRule rule){
+        return new com.bf.inventory.policy.QuantityPolicyModels.Proposal(ingredient,"g",
+                new com.bf.inventory.consumption.ConsumptionEffectPlanner.Rational(n,d),"HALF_UP",rule,
+                java.time.Instant.parse("2035-01-01T00:00:00Z"),"Explicit QA policy proposal");
+    }
+    com.bf.inventory.policy.QuantityPolicyModels.View submittedPolicy(Ingredient i){
+        var p=policies();var draft=tx.execute(s->p.create(owner,UUID.randomUUID().toString(),policyInput(i.ingredientId(),"1","1000",com.bf.inventory.policy.QuantityPolicyModels.UsageRule.DIVISIBLE))).policy();
+        return tx.execute(s->p.submit(owner,draft.proposalId(),"\"0\"",UUID.randomUUID().toString())).policy();
+    }
+    @Test void quantityPolicyInitialSelfApprovalIsDurableAndDoesNotPostStock(){
+        var ingredient=create();var p=policies();String key=UUID.randomUUID().toString();
+        var input=policyInput(ingredient.ingredientId(),"1","1000",com.bf.inventory.policy.QuantityPolicyModels.UsageRule.DIVISIBLE);
+        var first=tx.execute(s->p.create(owner,key,input));var draft=first.policy();
+        assertThat(first.replayed()).isFalse();assertThat(draft.quantum()).isEqualTo(input.quantum());
+        var submitted=tx.execute(s->p.submit(owner,draft.proposalId(),"\"0\"","submit-"+key)).policy();
+        var approval=new com.bf.inventory.policy.QuantityPolicyModels.Approval(submitted.contentHash(),"Owner approved explicit fixture");
+        var result=tx.execute(s->p.approve(owner,draft.proposalId(),"\"1\"","approve-"+key,approval));
+        assertThat(result.policy().status()).isEqualTo("APPROVED");assertThat(result.policy().approvedBy()).isEqualTo(owner.userId());
+        assertThat(tx.execute(s->p.approve(owner,draft.proposalId(),"\"1\"","approve-"+key,approval)).replayed()).isTrue();
+        assertThat(tx.execute(s->p.create(owner,key,input)).policy().status()).isEqualTo("DRAFT");
+        tx.execute(s->{new InventoryRepository(jdbc).scope(owner);
+            assertThat(jdbc.queryForObject("select count(*) from stock_movements where tenant_id=?",Long.class,owner.tenantId())).isZero();
+            assertThat(jdbc.queryForObject("select count(*) from inventory_quantity_policy_audit where proposal_id=?",Long.class,draft.proposalId())).isEqualTo(3);
+            assertThat(jdbc.queryForObject("select count(*) from inventory_quantity_policy_definitions where ingredient_id=?",Long.class,ingredient.ingredientId())).isEqualTo(1);return null;});
+        assertThatThrownBy(()->tx.execute(s->p.create(owner,key,policyInput(ingredient.ingredientId(),"1","500",com.bf.inventory.policy.QuantityPolicyModels.UsageRule.DIVISIBLE)))).isInstanceOf(com.bf.inventory.api.InventoryException.class);
+    }
+    @Test void quantityPolicySeesStockHistoryAcrossBranchesAndRequiresIndependentOwner(){
+        var i=create();var submitted=submittedPolicy(i);var p=policies();
+        var branchB=new InventoryIdentity(owner.tenantId(),UUID.randomUUID(),owner.userId(),"OWNER");
+        tx.execute(s->service.opening(branchB,i.ingredientId(),new Opening(UUID.randomUUID(),BigDecimal.ONE,BigDecimal.ONE)));
+        var input=new com.bf.inventory.policy.QuantityPolicyModels.Approval(submitted.contentHash(),"Reviewed");
+        assertThatThrownBy(()->tx.execute(s->p.approve(owner,submitted.proposalId(),"\"1\"","self",input)))
+                .isInstanceOf(com.bf.inventory.api.InventoryException.class).hasMessageContaining("rejected");
+        var checker=new InventoryIdentity(owner.tenantId(),owner.branchId(),UUID.randomUUID(),"OWNER");
+        assertThat(tx.execute(s->p.approve(checker,submitted.proposalId(),"\"1\"","checker",input)).policy().approvedBy()).isEqualTo(checker.userId());
+        assertThatThrownBy(()->tx.execute(s->{new InventoryRepository(jdbc).scope(owner);jdbc.update("update inventory_quantity_policy_definitions set approved_by=? where ingredient_id=?",owner.userId(),i.ingredientId());return null;})).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThatThrownBy(()->tx.execute(s->{new InventoryRepository(jdbc).scope(owner);jdbc.update("delete from inventory_ingredient_stock_history where ingredient_id=?",i.ingredientId());return null;})).isInstanceOf(org.springframework.dao.DataAccessException.class);
+    }
+    @Test void quantityPolicyManagerCanProposeButCannotApproveAndOtherRolesCannotWrite(){
+        var i=create();var p=policies();var manager=new InventoryIdentity(owner.tenantId(),owner.branchId(),UUID.randomUUID(),"MANAGER");
+        var draft=tx.execute(s->p.create(manager,"create",policyInput(i.ingredientId(),"1","1",com.bf.inventory.policy.QuantityPolicyModels.UsageRule.WHOLE_STOCK_UNIT))).policy();
+        var submitted=tx.execute(s->p.submit(manager,draft.proposalId(),"\"0\"","submit")).policy();
+        assertThatThrownBy(()->tx.execute(s->p.approve(manager,submitted.proposalId(),"\"1\"","approve",new com.bf.inventory.policy.QuantityPolicyModels.Approval(submitted.contentHash(),"not delegated"))))
+                .isInstanceOf(com.bf.inventory.api.InventoryException.class);
+        for(String role:List.of("CASHIER","WAITER","KITCHEN","STOREKEEPER","RECIPE","ORDER")){
+            var denied=new InventoryIdentity(owner.tenantId(),owner.branchId(),owner.userId(),role);
+            assertThatThrownBy(()->tx.execute(s->p.create(denied,"denied",policyInput(i.ingredientId(),"1","1",com.bf.inventory.policy.QuantityPolicyModels.UsageRule.WHOLE_STOCK_UNIT))))
+                    .isInstanceOf(com.bf.inventory.api.InventoryException.class);
+        }
+    }
+    @Test void quantityPolicyRejectsNonRepresentableAndFractionalWholeQuantum(){
+        var i=create();var p=policies();
+        for(String[] q:List.of(new String[]{"1","10000"},new String[]{"0","1"},new String[]{"-1","1"}))
+            assertThatThrownBy(()->tx.execute(s->p.create(owner,UUID.randomUUID().toString(),policyInput(i.ingredientId(),q[0],q[1],com.bf.inventory.policy.QuantityPolicyModels.UsageRule.DIVISIBLE))))
+                    .isInstanceOf(com.bf.inventory.api.InventoryException.class);
+        assertThatThrownBy(()->tx.execute(s->p.create(owner,"whole",policyInput(i.ingredientId(),"1","2",com.bf.inventory.policy.QuantityPolicyModels.UsageRule.WHOLE_STOCK_UNIT))))
+                .isInstanceOf(com.bf.inventory.api.InventoryException.class);
+    }
+    @Test void quantityPolicyNoSelfApprovalForSecondPolicyEvenWithoutMovements(){
+        var i=create();var p=policies();var one=submittedPolicy(i);
+        tx.execute(s->p.approve(owner,one.proposalId(),"\"1\"","first",new com.bf.inventory.policy.QuantityPolicyModels.Approval(one.contentHash(),"First")));
+        var two=submittedPolicy(i);
+        assertThatThrownBy(()->tx.execute(s->p.approve(owner,two.proposalId(),"\"1\"","second",new com.bf.inventory.policy.QuantityPolicyModels.Approval(two.contentHash(),"Second"))))
+                .isInstanceOf(com.bf.inventory.api.InventoryException.class);
+    }
+    @Test void quantityPolicyScopeAndImmutableContentAreDatabaseEnforced(){
+        var i=create();var p=policies();var v=submittedPolicy(i);
+        var other=new InventoryIdentity(owner.tenantId(),UUID.randomUUID(),owner.userId(),"OWNER");
+        assertThatThrownBy(()->tx.execute(s->p.get(other,v.proposalId()))).isInstanceOf(com.bf.inventory.api.InventoryException.class);
+        assertThatThrownBy(()->tx.execute(s->{new InventoryRepository(jdbc).scope(owner);jdbc.update("update inventory_quantity_policy_proposals set stock_unit='kg' where proposal_id=?",v.proposalId());return null;})).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThatThrownBy(()->tx.execute(s->{new InventoryRepository(jdbc).scope(owner);jdbc.update("update inventory_quantity_policy_proposals set status='APPROVED',version=2 where proposal_id=?",v.proposalId());return null;})).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        tx.execute(s->{new InventoryRepository(jdbc).scope(new InventoryIdentity(UUID.randomUUID(),owner.branchId(),owner.userId(),"OWNER"));
+            assertThat(jdbc.queryForObject("select count(*) from inventory_quantity_policy_proposals",Long.class)).isZero();return null;});
+    }
+    @Test void quantityPolicyMovementRollbackDoesNotCreateFalseHistory(){
+        var i=create();var submitted=submittedPolicy(i);var p=policies();
+        assertThatThrownBy(()->tx.execute(s->{service.opening(owner,i.ingredientId(),new Opening(UUID.randomUUID(),BigDecimal.ONE,BigDecimal.ONE));throw new IllegalStateException("rollback fixture");})).isInstanceOf(IllegalStateException.class);
+        var approved=tx.execute(s->p.approve(owner,submitted.proposalId(),"\"1\"","approved",new com.bf.inventory.policy.QuantityPolicyModels.Approval(submitted.contentHash(),"No committed history")));
+        assertThat(approved.policy().status()).isEqualTo("APPROVED");
+    }
+    @Test void quantityPolicyConcurrentFirstMovementFencesSelfApproval()throws Exception{
+        var i=create();var submitted=submittedPolicy(i);var p=policies();
+        var branchB=new InventoryIdentity(owner.tenantId(),UUID.randomUUID(),owner.userId(),"OWNER");
+        var posted=new java.util.concurrent.CountDownLatch(1);var release=new java.util.concurrent.CountDownLatch(1);
+        try(var pool=Executors.newFixedThreadPool(2)){
+            var posting=pool.submit(()->tx.execute(s->{service.opening(branchB,i.ingredientId(),new Opening(UUID.randomUUID(),BigDecimal.ONE,BigDecimal.ONE));posted.countDown();
+                try{if(!release.await(10,java.util.concurrent.TimeUnit.SECONDS))throw new IllegalStateException("latch timeout");}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IllegalStateException(e);}return null;}));
+            try{
+                assertThat(posted.await(10,java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                var approving=pool.submit(()->tx.execute(s->p.approve(owner,submitted.proposalId(),"\"1\"","race",new com.bf.inventory.policy.QuantityPolicyModels.Approval(submitted.contentHash(),"Race"))));
+                assertThatThrownBy(()->approving.get(200,java.util.concurrent.TimeUnit.MILLISECONDS)).isInstanceOf(java.util.concurrent.TimeoutException.class);
+                release.countDown();posting.get(10,java.util.concurrent.TimeUnit.SECONDS);
+                assertThatThrownBy(()->approving.get(10,java.util.concurrent.TimeUnit.SECONDS)).hasCauseInstanceOf(com.bf.inventory.api.InventoryException.class);
+            }finally{release.countDown();}
+        }
+    }
+    @Test void quantityPolicyHttpEndpointsPersistRealApprovalWithoutActivatingStock()throws Exception{
+        var i=create();
+        try(var app=new org.springframework.boot.builder.SpringApplicationBuilder(com.bf.inventory.InventoryServiceApplication.class).run(
+                "--server.port=0","--server.address=127.0.0.1","--spring.flyway.enabled=false",
+                "--spring.datasource.url="+runtime.getJdbcUrl(),"--spring.datasource.username="+role,
+                "--spring.datasource.password="+runtime.getPassword(),"--spring.datasource.hikari.schema="+schema,
+                "--inventory.internal-secret=qa-quantity-http","--inventory.recipe-secret=qa-quantity-read",
+                "--security.internal.secret-key=qa-quantity-http","--ORDER_INVENTORY_SECRET=",
+                "--inventory.receipt-outbox.scopes=","--inventory.stocktake.inventory-only-scopes=");
+            var client=java.net.http.HttpClient.newHttpClient()){
+            int port=app.getEnvironment().getProperty("local.server.port",Integer.class);
+            String root="http://127.0.0.1:"+port+"/api/v1/inventory/consumption-policies";
+            var json=tools.jackson.databind.json.JsonMapper.builder().findAndAddModules().build();
+            java.util.function.Function<String,java.net.http.HttpRequest.Builder> request=url->java.net.http.HttpRequest.newBuilder(java.net.URI.create(url))
+                    .header("X-Internal-Secret","qa-quantity-http").header("X-Tenant-Id",owner.tenantId().toString())
+                    .header("X-Branch-Id",owner.branchId().toString()).header("X-User-Id",owner.userId().toString())
+                    .header("X-User-Role","OWNER").header("Content-Type","application/json");
+            var created=client.send(request.apply(root).header("Idempotency-Key","http-create")
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(json.writeValueAsString(policyInput(i.ingredientId(),"1","1000",com.bf.inventory.policy.QuantityPolicyModels.UsageRule.DIVISIBLE)))).build(),java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+            assertThat(created.headers().firstValue("ETag")).contains("\"0\"");
+            assertThat(client.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(root)).GET().build(),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(401);
+            assertThat(client.send(request.apply(root).setHeader("X-Internal-Secret","wrong-qa-secret").GET().build(),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(401);
+            var legacy=client.send(request.apply("http://127.0.0.1:"+port+"/api/v1/ingredients/"+i.ingredientId()).GET().build(),java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(legacy.statusCode()).as(legacy.body()).isEqualTo(200);
+            var view=json.readTree(created.body()).path("data");UUID id=UUID.fromString(view.path("proposalId").asText());
+            assertThat(client.send(request.apply(root+"/"+id).GET().build(),java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(200);
+            var submitted=client.send(request.apply(root+"/"+id+"/submissions").header("If-Match","\"0\"").header("Idempotency-Key","http-submit")
+                    .POST(java.net.http.HttpRequest.BodyPublishers.noBody()).build(),java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(submitted.statusCode()).as(submitted.body()).isEqualTo(200);
+            var approval=new com.bf.inventory.policy.QuantityPolicyModels.Approval(view.path("contentHash").asText(),"Real persisted QA approval");
+            var approved=client.send(request.apply(root+"/"+id+"/approvals").header("If-Match","\"1\"").header("Idempotency-Key","http-approve")
+                    .POST(java.net.http.HttpRequest.BodyPublishers.ofString(json.writeValueAsString(approval))).build(),java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertThat(approved.statusCode()).as(approved.body()).isEqualTo(200);
+            assertThat(json.readTree(approved.body()).at("/data/status").asText()).isEqualTo("APPROVED");
+            assertThat(json.readTree(approved.body()).at("/data/approvedBy").asText()).isEqualTo(owner.userId().toString());
+        }
+        tx.execute(s->{new InventoryRepository(jdbc).scope(owner);assertThat(jdbc.queryForObject("select count(*) from stock_movements where tenant_id=?",Long.class,owner.tenantId())).isZero();return null;});
+    }
+    @Test void quantityPolicyConcurrentApprovalsCommitOneImmutableDefinition()throws Exception{
+        var i=create();var submitted=submittedPolicy(i);var p=policies();var other=new InventoryIdentity(owner.tenantId(),owner.branchId(),UUID.randomUUID(),"OWNER");
+        var start=new java.util.concurrent.CountDownLatch(1);
+        try(var pool=Executors.newFixedThreadPool(2)){
+            var tasks=List.<java.util.concurrent.Callable<Boolean>>of(
+                ()->{start.await();try{tx.execute(s->p.approve(owner,submitted.proposalId(),"\"1\"","race-A",new com.bf.inventory.policy.QuantityPolicyModels.Approval(submitted.contentHash(),"A")));return true;}catch(com.bf.inventory.api.InventoryException e){assertThat(e.status()).isEqualTo(412);return false;}},
+                ()->{start.await();try{tx.execute(s->p.approve(other,submitted.proposalId(),"\"1\"","race-B",new com.bf.inventory.policy.QuantityPolicyModels.Approval(submitted.contentHash(),"B")));return true;}catch(com.bf.inventory.api.InventoryException e){assertThat(e.status()).isEqualTo(412);return false;}});
+            var a=pool.submit(tasks.get(0));var b=pool.submit(tasks.get(1));start.countDown();
+            assertThat(List.of(a.get(10,java.util.concurrent.TimeUnit.SECONDS),b.get(10,java.util.concurrent.TimeUnit.SECONDS))).containsExactlyInAnyOrder(true,false);
+        }
+        tx.execute(s->{new InventoryRepository(jdbc).scope(owner);assertThat(jdbc.queryForObject("select count(*) from inventory_quantity_policy_definitions where ingredient_id=?",Long.class,i.ingredientId())).isEqualTo(1);return null;});
     }
     @Test void outboxQuarantineReplayKeepsIdentityAndRecordsAudit(){
         var i=create();var p=purchases();var done=confirm(p,tx.execute(s->p.create(owner,UUID.randomUUID(),input(i.ingredientId(),"1","1","PAID",null))),false);var outbox=new ReceiptOutbox(new InventoryRepository(jdbc));

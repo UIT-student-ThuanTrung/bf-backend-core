@@ -1,6 +1,7 @@
 package com.bf.kitchen.entity;
 
 import com.bf.common.multitenancy.BaseBranchEntity;
+import com.bf.kitchen.entity.enums.KitchenItemStatus;
 import com.bf.kitchen.entity.enums.KitchenOrderType;
 import com.bf.kitchen.entity.enums.KitchenTicketStatus;
 import jakarta.persistence.*;
@@ -11,6 +12,7 @@ import org.hibernate.annotations.UpdateTimestamp;
 import org.springframework.data.domain.Persistable;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -54,6 +56,18 @@ public class KitchenTicket extends BaseBranchEntity implements Persistable<UUID>
         if (this.id == null) {
             this.id = UUID.randomUUID();
         }
+        if (this.eventId == null) {
+            this.eventId = UUID.randomUUID();
+        }
+        if (this.ticketNumber == null || this.ticketNumber.isBlank()) {
+            String shortId = this.id.toString().substring(0, 6).toUpperCase();
+            this.ticketNumber = (this.orderType == KitchenOrderType.TAKEAWAY && this.queueNo != null)
+                    ? "#M-" + this.queueNo
+                    : "#B-" + shortId;
+        }
+        if (this.receivedAt == null) {
+            this.receivedAt = Instant.now();
+        }
     }
 
     @Column(name = "order_id", nullable = false)
@@ -66,10 +80,10 @@ public class KitchenTicket extends BaseBranchEntity implements Persistable<UUID>
     @JoinColumn(name = "prep_area_id", nullable = false)
     private PrepArea prepArea;
 
-    @Column(name = "event_id", nullable = false)
+    @Column(name = "event_id")
     private UUID eventId;
 
-    @Column(name = "ticket_number", nullable = false, length = 30)
+    @Column(name = "ticket_number", length = 30)
     private String ticketNumber;
 
     @Builder.Default
@@ -85,6 +99,9 @@ public class KitchenTicket extends BaseBranchEntity implements Persistable<UUID>
 
     @Column(name = "queue_no", length = 30)
     private String queueNo;
+
+    @Column(name = "business_date")
+    private LocalDate businessDate;
 
     @Builder.Default
     @Enumerated(EnumType.STRING)
@@ -108,6 +125,9 @@ public class KitchenTicket extends BaseBranchEntity implements Persistable<UUID>
     @Column(name = "served_at")
     private Instant servedAt;
 
+    @Column(name = "printed_at")
+    private Instant printedAt;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -119,4 +139,47 @@ public class KitchenTicket extends BaseBranchEntity implements Persistable<UUID>
     @Builder.Default
     @OneToMany(mappedBy = "ticket", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private List<KitchenTicketItem> items = new ArrayList<>();
+
+    public UUID getPrepAreaId() {
+        return prepArea != null ? prepArea.getId() : null;
+    }
+
+    public void updateStatusFromItems() {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        boolean allDoneOrCancelled = true;
+        boolean hasInProgress = false;
+        boolean hasQueued = false;
+
+        for (KitchenTicketItem item : items) {
+            KitchenItemStatus s = item.getStatus();
+            if (s == KitchenItemStatus.IN_PROGRESS) {
+                hasInProgress = true;
+            } else if (s == KitchenItemStatus.QUEUED) {
+                hasQueued = true;
+            }
+            if (s != KitchenItemStatus.DONE && s != KitchenItemStatus.SERVED && s != KitchenItemStatus.CANCELLED) {
+                allDoneOrCancelled = false;
+            }
+        }
+
+        Instant now = Instant.now();
+        if (allDoneOrCancelled) {
+            this.status = KitchenTicketStatus.READY;
+            if (this.startedAt == null) {
+                this.startedAt = now;
+            }
+            if (this.completedAt == null) {
+                this.completedAt = now;
+            }
+        } else if (hasInProgress) {
+            this.status = KitchenTicketStatus.IN_PROGRESS;
+            if (this.startedAt == null) {
+                this.startedAt = now;
+            }
+        } else if (hasQueued) {
+            this.status = KitchenTicketStatus.QUEUED;
+        }
+    }
 }

@@ -34,6 +34,8 @@ class InventoryOpenApiTest {
             assertThat(doc.at("/paths/~1api~1v1~1stock-movements~1export/get").isMissingNode()).isFalse();
             assertThat(doc.at("/paths/~1api~1v1~1inventory~1stocktakes/post").isMissingNode()).isFalse();
             assertThat(doc.at("/paths/~1api~1v1~1inventory~1stocktakes~1{id}~1approve/post").isMissingNode()).isFalse();
+            assertThat(doc.at("/paths/~1api~1v1~1inventory~1consumption-policies/post/operationId").asText()).isEqualTo("quantityPolicyCreate");
+            assertThat(doc.at("/paths/~1api~1v1~1inventory~1consumption-policies~1{id}~1approvals/post/operationId").asText()).isEqualTo("quantityPolicyApprove");
             // Adding stocktake controllers must not rename generated client methods.
             assertThat(doc.at("/paths/~1api~1v1~1ingredients/get/operationId").asText()).isEqualTo("list_1");
             assertThat(doc.at("/paths/~1api~1v1~1ingredients/post/operationId").asText()).isEqualTo("create_2");

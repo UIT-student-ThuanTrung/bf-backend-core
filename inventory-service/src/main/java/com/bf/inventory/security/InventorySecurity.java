@@ -25,6 +25,15 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 @Configuration
 public class InventorySecurity {
+    /** Inventory has its own typed identity filter. Do not run the common
+     * servlet filter afterwards and replace InventoryIdentity with a String. */
+    @Bean
+    org.springframework.boot.web.servlet.FilterRegistrationBean<com.bf.common.security.InternalAuthFilter> inventoryCommonIdentityRegistration(
+            com.bf.common.security.InternalAuthFilter filter) {
+        var registration=new org.springframework.boot.web.servlet.FilterRegistrationBean<>(filter);
+        registration.setEnabled(false);
+        return registration;
+    }
     @Bean
     SecurityFilterChain inventoryChain(HttpSecurity http,
             @Value("${inventory.internal-secret}") String gatewaySecret,

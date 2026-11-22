@@ -6,6 +6,7 @@ import com.bf.kitchen.dto.request.UpdateItemStatusRequest;
 import com.bf.kitchen.dto.response.KitchenMetricsSummary;
 import com.bf.kitchen.dto.response.KitchenTicketItemResponse;
 import com.bf.kitchen.dto.response.KitchenTicketResponse;
+import com.bf.kitchen.dto.response.PrintTicketResponse;
 import com.bf.kitchen.dto.response.UndoItemStatusResponse;
 import com.bf.kitchen.entity.enums.KitchenItemStatus;
 import com.bf.kitchen.entity.enums.KitchenTicketStatus;
@@ -14,6 +15,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -27,7 +29,7 @@ import java.util.UUID;
 @RequestMapping("/api/v1/kitchen")
 @RequiredArgsConstructor
 @Slf4j
-@Tag(name = "KDS Ticket & Item Management", description = "Màn hình KDS Bếp/Bar: cập nhật trạng thái 1 chạm, hoàn tác, phục vụ và cảnh báo quá hạn (US-11, EP04)")
+@Tag(name = "KDS Ticket & Item Management", description = "Màn hình KDS Bếp/Bar: cập nhật trạng thái 1 chạm, hoàn tác, phục vụ, in phiếu và cảnh báo quá hạn (US-11, US-31, EP04)")
 public class KitchenTicketController {
 
     private final KitchenTicketService kitchenTicketService;
@@ -127,6 +129,21 @@ public class KitchenTicketController {
         KitchenTicketResponse response = kitchenTicketService.markTicketServed(
                 effectiveBranchId, ticketId, actorId, actorName);
         return ResponseEntity.ok(ApiResponse.success(response, "Đã đánh dấu phục vụ toàn bộ phiếu cho khách"));
+    }
+
+    @Operation(summary = "In phiếu chế biến ESC/POS (US-31)",
+            description = "Sinh nội dung phiếu in và lệnh ESC/POS (Base64) cho máy in nhiệt tại trạm bếp/bar.")
+    @GetMapping(value = "/tickets/{ticketId}/print", produces = MediaType.APPLICATION_JSON_VALUE)
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN', 'CASHIER')")
+    public ResponseEntity<ApiResponse<PrintTicketResponse>> printTicket(
+            @PathVariable("ticketId") UUID ticketId,
+            @RequestParam(value = "branchId", required = false) UUID branchId,
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID headerBranchId,
+            @RequestParam(value = "reprint", required = false, defaultValue = "false") boolean reprint) {
+
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId != null ? branchId : headerBranchId);
+        PrintTicketResponse response = kitchenTicketService.printTicket(effectiveBranchId, ticketId, reprint);
+        return ResponseEntity.ok(ApiResponse.success(response, "Tạo phiếu in chế biến thành công"));
     }
 
     @Operation(summary = "Thống kê tổng quan KDS theo chi nhánh",

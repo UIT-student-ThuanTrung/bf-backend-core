@@ -39,8 +39,11 @@ public class KitchenTicketItem extends BaseBranchEntity {
     @JoinColumn(name = "ticket_id", nullable = false)
     private KitchenTicket ticket;
 
-    @Column(name = "order_id", nullable = false)
+    @Column(name = "order_id")
     private UUID orderId;
+
+    @Column(name = "part_id")
+    private UUID partId;
 
     @Column(name = "order_item_id", nullable = false)
     private UUID orderItemId;
@@ -48,7 +51,7 @@ public class KitchenTicketItem extends BaseBranchEntity {
     @Column(name = "product_name", nullable = false, length = 150)
     private String productName;
 
-    @Column(name = "variant_id", nullable = false)
+    @Column(name = "variant_id")
     private UUID variantId;
 
     @Column(name = "variant_name", length = 100)
@@ -64,6 +67,10 @@ public class KitchenTicketItem extends BaseBranchEntity {
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "options_json", columnDefinition = "jsonb")
     private String optionsJson;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "references_json", columnDefinition = "jsonb")
+    private String referencesJson;
 
     @Column(name = "note", length = 255)
     private String note;

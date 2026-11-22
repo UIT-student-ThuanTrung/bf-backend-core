@@ -10,9 +10,76 @@ dependencies {
     runtimeOnly 'org.postgresql:postgresql'
 }
 
+// The cross-service suite has its own classpath so Order migrations cannot collide
+// with Cashflow migrations in ordinary Cashflow tests.
+sourceSets {
+    financialIntegration {
+        compileClasspath += sourceSets.main.output
+        runtimeClasspath += sourceSets.main.output
+    }
+}
+configurations {
+    financialIntegrationImplementation.extendsFrom testImplementation
+    financialIntegrationRuntimeOnly.extendsFrom testRuntimeOnly
+}
+dependencies {
+    financialIntegrationImplementation project(':order-service')
+}
+
 tasks.named('test') {
+    useJUnitPlatform { excludeTags 'cashflow-postgres' }
     if (project.hasProperty('cashflowOpenApiOutput')) {
         systemProperty 'cashflow.openapi.output', project.property('cashflowOpenApiOutput')
+    }
+}
+
+tasks.register('orderPaymentPostgresTest', Test) {
+    description = 'Mandatory isolated PostgreSQL Order income/HTTP/idempotency suite; zero skips.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform { includeTags 'cashflow-postgres' }
+    failOnNoDiscoveredTests = true
+    outputs.upToDateWhen { false }
+    outputs.doNotCacheIf('Cashflow must query the current PostgreSQL QA instance') { true }
+    doFirst {
+        if (!(System.getenv('CASHFLOW_TEST_JDBC_URL') ==~ /jdbc:postgresql:\/\/(127[.]0[.]0[.]1|localhost):[0-9]+\/cashflow_order_test/)
+                || !System.getenv('CASHFLOW_TEST_DB_USER')?.trim() || !System.getenv('CASHFLOW_TEST_DB_PASSWORD')?.trim()) {
+            throw new GradleException('Mandatory isolated Cashflow PostgreSQL configuration missing; tests cannot be skipped.')
+        }
+    }
+    afterSuite { descriptor, result ->
+        if (descriptor.parent == null && (result.testCount == 0 || result.skippedTestCount != 0)) {
+            throw new GradleException('Cashflow requires discovered PostgreSQL tests with zero skips.')
+        }
+    }
+}
+
+tasks.register('orderCashflowPostgresTest', Test) {
+    if (project.hasProperty('financialReconciliationOutput')) {
+        systemProperty 'financial.reconciliation.output', project.property('financialReconciliationOutput')
+    }
+    description = 'Real Order HTTP -> outbox -> Cashflow HTTP -> PostgreSQL cashbook.'
+    group = 'verification'
+    testClassesDirs = sourceSets.financialIntegration.output.classesDirs
+    classpath = sourceSets.financialIntegration.runtimeClasspath
+    useJUnitPlatform()
+    failOnNoDiscoveredTests = true
+    outputs.upToDateWhen { false }
+    outputs.doNotCacheIf('Real service and database evidence cannot be cached') { true }
+    doFirst {
+        ['ORDER':'order_us19_test','CASHFLOW':'cashflow_order_test'].each { prefix, database ->
+            def url = System.getenv(prefix + '_TEST_JDBC_URL')
+            if (url == null || !(url ==~ /jdbc:postgresql:\/\/(127[.]0[.]0[.]1|localhost):[0-9]+\/${database}/)
+                    || !System.getenv(prefix + '_TEST_DB_USER')?.trim() || !System.getenv(prefix + '_TEST_DB_PASSWORD')?.trim()) {
+                throw new GradleException('Mandatory isolated Order/Cashflow PostgreSQL configuration missing.')
+            }
+        }
+    }
+    afterSuite { descriptor, result ->
+        if (descriptor.parent == null && (result.testCount == 0 || result.skippedTestCount != 0)) {
+            throw new GradleException('Real Order/Cashflow suite requires discovered tests with zero skips.')
+        }
     }
 }
 

@@ -55,3 +55,6 @@ security:
   internal:
     secret-key: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}
 
+recipe:
+  order-secret: ${RECIPE_ORDER_SECRET:recipe-internal-secret}
+

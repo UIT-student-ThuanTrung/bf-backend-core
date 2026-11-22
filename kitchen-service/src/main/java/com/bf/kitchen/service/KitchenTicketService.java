@@ -3,6 +3,7 @@ package com.bf.kitchen.service;
 import com.bf.kitchen.dto.response.KitchenMetricsSummary;
 import com.bf.kitchen.dto.response.KitchenTicketItemResponse;
 import com.bf.kitchen.dto.response.KitchenTicketResponse;
+import com.bf.kitchen.dto.response.PrintTicketResponse;
 import com.bf.kitchen.dto.response.UndoItemStatusResponse;
 import com.bf.kitchen.entity.enums.KitchenItemStatus;
 import com.bf.kitchen.entity.enums.KitchenTicketStatus;
@@ -28,6 +29,8 @@ public interface KitchenTicketService {
     KitchenTicketItemResponse markItemServed(UUID branchId, UUID ticketItemId, UUID actorId, String actorName);
 
     KitchenTicketResponse markTicketServed(UUID branchId, UUID ticketId, UUID actorId, String actorName);
+
+    PrintTicketResponse printTicket(UUID branchId, UUID ticketId, boolean isReprint);
 
     KitchenMetricsSummary getMetricsSummary(UUID branchId);
 }

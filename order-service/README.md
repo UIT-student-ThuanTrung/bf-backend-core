@@ -1,5 +1,24 @@
 # Order service — US-08 / US-27 backend / US-19 foundation
 
+## Current Phase 1 financial subset — 21/11/2026
+
+Each committed payment now queues its own Cashflow event in the same transaction
+as the payment and idempotency response, including partial payments. The persisted
+wire shape is unchanged; occurredAt uses payment.paidAt. Cashflow consumer must
+be deployed first. See `cashflow-service/README.md` for replay/reconciliation.
+
+The first COMPLETED payment locks financial mutations (items, discounts/fees,
+cancel/discard, merge/split). Additional payments and Kitchen/progress/serving
+remain independent. This implements approved D-04/v3.12, not a new tax/fee policy.
+Each new payment rechecks the Cashflow shift authority and requires OPEN in the
+same tenant/branch; committed replay remains independent of owner availability.
+Payment method and integral VND validation use the existing DB money/method domain.
+The close-shift/pay race and late settlement policy are not solved by that check.
+The detached Mốc A section below records its historical approved scope; the
+current legacy runtime fee/discount wiring is not accepted US-30 B. D-02 remains
+BLOCKED – Awaiting Business Approval. Existing PAID/table-release defects and
+Kitchen/Inventory integration gates remain for their planned phases.
+
 Java 21 / Spring Boot 4 / Spring JDBC / PostgreSQL. US-08 adds production Order
 tables and APIs on the scoped US-19 foundation. The foundation fixture remains
 test-only. Owner services are not implemented by this change: missing owner

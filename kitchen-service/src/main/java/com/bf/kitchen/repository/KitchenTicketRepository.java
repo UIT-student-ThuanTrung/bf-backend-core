@@ -29,6 +29,8 @@ public interface KitchenTicketRepository extends JpaRepository<KitchenTicket, UU
 
     List<KitchenTicket> findByBranchIdAndOrderId(UUID branchId, UUID orderId);
 
+    List<KitchenTicket> findByTenantIdAndBranchIdAndOrderId(UUID tenantId, UUID branchId, UUID orderId);
+
     @Query("SELECT t FROM KitchenTicket t WHERE t.branchId = :branchId " +
            "AND (:prepAreaId IS NULL OR t.prepArea.id = :prepAreaId) " +
            "AND (:statuses IS NULL OR t.status IN :statuses) " +

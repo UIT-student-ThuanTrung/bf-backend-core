@@ -27,6 +27,11 @@ class CatalogOpenApiTest {
             assertThat(doc.at("/paths/~1api~1v1~1products").isMissingNode()).isFalse();
             assertThat(doc.path("components").path("schemas").isEmpty()).isFalse();
             assertThat(doc.at("/paths/~1api~1v1~1products~1recipe-owners~1{ownerType}~1{ownerId}/get").isMissingNode()).isFalse();
+            assertThat(doc.at("/paths/~1internal~1catalog~1v1~1recipe-owner-evidence/post").isMissingNode()).isFalse();
+            assertThat(doc.at("/paths/~1internal~1catalog~1v1~1recipe-owner-evidence~1{evidenceId}~1binding-claims/post").isMissingNode()).isFalse();
+            assertThat(doc.at("/components/schemas/CatalogEvidenceCaptureRequest/properties/requestId/format").asText()).isEqualTo("uuid");
+            assertThat(doc.at("/paths/~1api~1v1~1products~1recipe-owners~1{ownerType}~1{ownerId}/get/operationId").asText()).isEqualTo("get");
+            assertThat(doc.at("/paths/~1internal~1catalog~1v1~1recipe-owner-evidence~1{evidenceId}/get/operationId").asText()).isEqualTo("catalogEvidenceGet");
             String output=System.getProperty("catalog.openapi.output");
             if(output!=null) Files.writeString(Path.of(output),response.body());
         }

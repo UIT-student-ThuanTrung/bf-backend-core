@@ -1,60 +1,230 @@
 package com.bf.order.api;
 
 import com.bf.common.dto.ApiResponse;
-import com.bf.order.api.OrderApi.*;
+import com.bf.order.api.OrderApi.ApplyDiscountInput;
+import com.bf.order.api.OrderApi.ApplyServiceFeeInput;
+import com.bf.order.api.OrderApi.CancelItemInput;
+import com.bf.order.api.OrderApi.Create;
+import com.bf.order.api.OrderApi.ItemInput;
+import com.bf.order.api.OrderApi.MergeOrderInput;
+import com.bf.order.api.OrderApi.MoveTableInput;
+import com.bf.order.api.OrderApi.Operation;
+import com.bf.order.api.OrderApi.PaymentInput;
+import com.bf.order.api.OrderApi.Result;
+import com.bf.order.api.OrderApi.Send;
+import com.bf.order.api.OrderApi.SplitOrderInput;
+import com.bf.order.api.OrderApi.View;
 import com.bf.order.domain.OrderFailure;
+import com.bf.order.print.ReceiptPrintService;
 import com.bf.order.service.OrderService;
+
 import jakarta.validation.Valid;
-import java.util.UUID;
+
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.web.bind.annotation.RestController;
+
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/orders")
 public class OrderController {
     private final OrderService service;
-    public OrderController(OrderService service) { this.service = service; }
+    private final ReceiptPrintService printService;
+
+    public OrderController(OrderService service, ReceiptPrintService printService) {
+        this.service = service;
+        this.printService = printService;
+    }
+
     @PostMapping
-    @ResponseStatus(org.springframework.http.HttpStatus.CREATED)
+    @ResponseStatus(HttpStatus.CREATED)
     public ResponseEntity<ApiResponse<Result>> create(
             @RequestHeader("Idempotency-Key") String key, @Valid @RequestBody Create input) {
         return result(201, service.create(key, input));
     }
-    @GetMapping("/{orderId}") public ResponseEntity<ApiResponse<View>> get(@PathVariable UUID orderId) {
+
+    @GetMapping("/{orderId}")
+    public ResponseEntity<ApiResponse<View>> get(@PathVariable UUID orderId) {
         var view = service.get(orderId);
         return ResponseEntity.ok().eTag(etag(view.version())).body(ApiResponse.success(view));
     }
-    @PostMapping("/{orderId}/items") public ResponseEntity<ApiResponse<Result>> add(@PathVariable UUID orderId,
-            @RequestHeader(value = "If-Match", required = false) String version, @RequestHeader("Idempotency-Key") String key,
-            @Valid @RequestBody ItemInput input) { return result(200, service.add(orderId, version(version), key, input)); }
-    @PutMapping("/{orderId}/items/{orderItemId}") public ResponseEntity<ApiResponse<Result>> replace(@PathVariable UUID orderId,
-            @PathVariable UUID orderItemId, @RequestHeader(value = "If-Match", required = false) String version,
-            @RequestHeader("Idempotency-Key") String key, @Valid @RequestBody ItemInput input) {
+
+    @PostMapping("/{orderId}/items")
+    public ResponseEntity<ApiResponse<Result>> add(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody ItemInput input) {
+        return result(200, service.add(orderId, version(version), key, input));
+    }
+
+    @PutMapping("/{orderId}/items/{orderItemId}")
+    public ResponseEntity<ApiResponse<Result>> replace(
+            @PathVariable UUID orderId,
+            @PathVariable UUID orderItemId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody ItemInput input) {
         return result(200, service.replace(orderId, orderItemId, version(version), key, input));
     }
-    @DeleteMapping("/{orderId}/items/{orderItemId}") public ResponseEntity<ApiResponse<Result>> remove(@PathVariable UUID orderId,
-            @PathVariable UUID orderItemId, @RequestHeader(value = "If-Match", required = false) String version,
-            @RequestHeader("Idempotency-Key") String key) { return result(200, service.remove(orderId, orderItemId, version(version), key)); }
-    @PostMapping("/{orderId}/discard") public ResponseEntity<ApiResponse<Result>> discard(@PathVariable UUID orderId,
-            @RequestHeader(value = "If-Match", required = false) String version, @RequestHeader("Idempotency-Key") String key) {
+
+    @DeleteMapping("/{orderId}/items/{orderItemId}")
+    public ResponseEntity<ApiResponse<Result>> remove(
+            @PathVariable UUID orderId,
+            @PathVariable UUID orderItemId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key) {
+        return result(200, service.remove(orderId, orderItemId, version(version), key));
+    }
+
+    @PostMapping("/{orderId}/discard")
+    public ResponseEntity<ApiResponse<Result>> discard(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key) {
         return result(200, service.discard(orderId, version(version), key));
     }
+
     @PostMapping("/{orderId}/send-to-kitchen")
-    @ResponseStatus(org.springframework.http.HttpStatus.ACCEPTED)
-    public ResponseEntity<ApiResponse<Result>> send(@PathVariable UUID orderId,
-            @RequestHeader(value = "If-Match", required = false) String version, @RequestHeader("Idempotency-Key") String key,
-            @Valid @RequestBody Send input) { return result(202, service.send(orderId, version(version), key, input)); }
-    @GetMapping("/{orderId}/operations/{operationId}") public ApiResponse<Operation> operation(@PathVariable UUID orderId,
-            @PathVariable UUID operationId) { return ApiResponse.success(service.operation(orderId, operationId)); }
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public ResponseEntity<ApiResponse<Result>> send(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody Send input) {
+        return result(202, service.send(orderId, version(version), key, input));
+    }
+
+    @PostMapping("/{orderId}/discounts")
+    public ResponseEntity<ApiResponse<Result>> applyDiscounts(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody ApplyDiscountInput input) {
+        return result(200, service.applyDiscounts(orderId, version(version), key, input));
+    }
+
+    @PostMapping("/{orderId}/service-fee")
+    public ResponseEntity<ApiResponse<Result>> applyServiceFee(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody ApplyServiceFeeInput input) {
+        return result(200, service.applyServiceFee(orderId, version(version), key, input));
+    }
+
+    @PostMapping("/{orderId}/pay")
+    @io.swagger.v3.oas.annotations.Operation(
+            summary = "Record one Order payment",
+            description =
+                    "Commits a payment and its Cashflow outbox event atomically, including partial"
+                        + " settlements. Retry the same Idempotency-Key and content to replay the"
+                        + " original result. After the first completed payment, financial edits are"
+                        + " locked; additional valid payments remain allowed. Cashflow delivery is"
+                        + " asynchronous; this response does not prove cashbook reconciliation.")
+    public ResponseEntity<ApiResponse<Result>> pay(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody PaymentInput input) {
+        return result(200, service.pay(orderId, version(version), key, input));
+    }
+
+    @PostMapping("/{orderId}/release-table")
+    public ResponseEntity<ApiResponse<Result>> releaseTable(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key) {
+        return result(200, service.releaseTable(orderId, version(version), key));
+    }
+
+    @PostMapping("/{orderId}/items/{orderItemId}/cancel")
+    public ResponseEntity<ApiResponse<Result>> cancelItem(
+            @PathVariable UUID orderId,
+            @PathVariable UUID orderItemId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody CancelItemInput input) {
+        return result(200, service.cancelItem(orderId, orderItemId, version(version), key, input));
+    }
+
+    @PostMapping("/{orderId}/move-table")
+    public ResponseEntity<ApiResponse<Result>> moveTable(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody MoveTableInput input) {
+        return result(200, service.moveTable(orderId, version(version), key, input));
+    }
+
+    @PostMapping("/{orderId}/merge")
+    public ResponseEntity<ApiResponse<Result>> merge(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody MergeOrderInput input) {
+        return result(200, service.merge(orderId, version(version), key, input));
+    }
+
+    @PostMapping("/{orderId}/split")
+    public ResponseEntity<ApiResponse<Result>> split(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody SplitOrderInput input) {
+        return result(200, service.split(orderId, version(version), key, input));
+    }
+
+    @GetMapping("/{orderId}/print/receipt")
+    public ApiResponse<ReceiptPrintService.PrintReceiptResponse> printReceipt(
+            @PathVariable UUID orderId,
+            @RequestParam(value = "reprint", required = false, defaultValue = "false")
+                    boolean reprint) {
+        return ApiResponse.success(printService.formatReceipt(orderId, "RECEIPT", reprint));
+    }
+
+    @GetMapping("/{orderId}/print/pre-bill")
+    public ApiResponse<ReceiptPrintService.PrintReceiptResponse> printPreBill(
+            @PathVariable UUID orderId) {
+        return ApiResponse.success(printService.formatReceipt(orderId, "PRE_BILL", false));
+    }
+
+    @GetMapping("/{orderId}/operations/{operationId}")
+    public ApiResponse<Operation> operation(
+            @PathVariable UUID orderId, @PathVariable UUID operationId) {
+        return ApiResponse.success(service.operation(orderId, operationId));
+    }
+
     private ResponseEntity<ApiResponse<Result>> result(int code, Result result) {
-        var body = code == 201 ? ApiResponse.created(result, "Order created") : ApiResponse.success(result);
+        var body =
+                code == 201
+                        ? ApiResponse.created(result, "Order created")
+                        : ApiResponse.success(result);
         return ResponseEntity.status(code).eTag(etag(result.order().version())).body(body);
     }
-    static String etag(int version) { return "\"" + version + "\""; }
+
+    static String etag(int version) {
+        return "\"" + version + "\"";
+    }
+
     static int version(String value) {
         if (value == null) throw new OrderFailure(428, "IF_MATCH_REQUIRED");
         if (!value.matches("\"[0-9]+\"")) throw new OrderFailure(400, "INVALID_IF_MATCH");
-        try { return Integer.parseInt(value.substring(1, value.length() - 1)); }
-        catch (NumberFormatException ex) { throw new OrderFailure(400, "INVALID_IF_MATCH"); }
+        try {
+            return Integer.parseInt(value.substring(1, value.length() - 1));
+        } catch (NumberFormatException ex) {
+            throw new OrderFailure(400, "INVALID_IF_MATCH");
+        }
     }
 }
