@@ -60,6 +60,7 @@ public class JwtTokenServiceImpl implements JwtTokenService {
             JWTClaimsSet.Builder claimsBuilder = new JWTClaimsSet.Builder()
                     .subject(staff.getId().toString())
                     .issuer(jwtProperties.getIssuer())
+                    .audience(List.of(staffWebsocketAudience()))
                     .issueTime(Date.from(now))
                     .expirationTime(Date.from(expiresAt))
                     .jwtID(UUID.randomUUID().toString())
@@ -93,6 +94,14 @@ public class JwtTokenServiceImpl implements JwtTokenService {
             log.error("Failed to generate RSA-256 JWT for user '{}': {}", staff.getUsername(), e.getMessage(), e);
             throw new IllegalStateException("Could not generate JWT authentication token", e);
         }
+    }
+
+    private String staffWebsocketAudience() {
+        String audience = jwtProperties.getTableWebsocketAudience();
+        if (audience == null || audience.isBlank()) {
+            throw new IllegalStateException("Staff WebSocket audience is not configured");
+        }
+        return audience;
     }
 
     @Override

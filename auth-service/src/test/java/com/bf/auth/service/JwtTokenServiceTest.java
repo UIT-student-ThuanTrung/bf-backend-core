@@ -2,11 +2,14 @@ package com.bf.auth.service;
 
 import com.bf.auth.config.JwtProperties;
 import com.bf.auth.config.RsaKeyProvider;
+import com.bf.auth.entity.Branch;
 import com.bf.auth.entity.Tenant;
 import com.bf.auth.entity.User;
 import com.bf.auth.entity.enums.SubscriptionPlan;
 import com.bf.auth.entity.enums.TenantStatus;
 import com.bf.auth.entity.enums.UserStatus;
+import com.bf.auth.repository.BranchRepository;
+import com.bf.auth.repository.UserRoleRepository;
 import com.bf.auth.service.impl.JwtTokenServiceImpl;
 import com.nimbusds.jose.crypto.RSASSAVerifier;
 import com.nimbusds.jwt.SignedJWT;
@@ -22,9 +25,12 @@ import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Date;
+import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -94,6 +100,7 @@ class JwtTokenServiceTest {
         var claims = signedJWT.getJWTClaimsSet();
         assertThat(claims.getSubject()).isEqualTo(sampleUserId.toString());
         assertThat(claims.getIssuer()).isEqualTo("bf-auth-service");
+        assertThat(claims.getAudience()).containsExactly("bf-table-ws");
         assertThat(claims.getStringClaim("tenant_id")).isEqualTo(sampleTenantId.toString());
         assertThat(claims.getStringClaim("role")).isEqualTo("CASHIER");
         assertThat(claims.getStringClaim("username")).isEqualTo("thungan");
@@ -139,6 +146,7 @@ class JwtTokenServiceTest {
         assertThat(claims.getStringClaim("role")).isEqualTo("SUPER_ADMIN");
         assertThat(claims.getBooleanClaim("is_platform_admin")).isTrue();
         assertThat(claims.getStringClaim("tenant_id")).isNull();
+        assertThat(claims.getAudience()).isNullOrEmpty();
     }
 
     @Test
@@ -177,8 +185,27 @@ class JwtTokenServiceTest {
         assertThat(claims.getBooleanClaim("is_support_access")).isTrue();
         assertThat(claims.getStringClaim("support_ticket")).isEqualTo(ticketNumber);
         assertThat(claims.getStringClaim("support_session_id")).isEqualTo(sessionId.toString());
+        assertThat(claims.getAudience()).isNullOrEmpty();
 
         long actualDuration = (claims.getExpirationTime().getTime() - claims.getIssueTime().getTime()) / 1000;
         assertThat(actualDuration).isEqualTo(durationSeconds);
+    }
+
+    @Test
+    void staffTokenHasConfiguredAudienceAndSignedBranchScope() throws Exception {
+        UUID branch = UUID.randomUUID();
+        BranchRepository branches = mock(BranchRepository.class);
+        UserRoleRepository roles = mock(UserRoleRepository.class);
+        when(branches.findByTenantIdAndIsDefaultTrue(sampleTenantId))
+                .thenReturn(Optional.of(Branch.builder().id(branch).build()));
+        when(roles.findRoleCodesByUserId(sampleUserId)).thenReturn(List.of("CASHIER"));
+        jwtProperties.setTableWebsocketAudience("test-table-ws");
+        JwtTokenService issuer = new JwtTokenServiceImpl(jwtProperties, rsaKeyProvider, roles, branches);
+        SignedJWT token = SignedJWT.parse(issuer.generateStaffToken(sampleStaff, sampleTenantId));
+        assertThat(token.verify(new RSASSAVerifier(publicKey))).isTrue();
+        assertThat(token.getJWTClaimsSet().getAudience()).containsExactly("test-table-ws");
+        assertThat(token.getJWTClaimsSet().getStringClaim("branch_id")).isEqualTo(branch.toString());
+        assertThat(token.getJWTClaimsSet().getStringClaim("tenant_id")).isEqualTo(sampleTenantId.toString());
+        assertThat(token.getJWTClaimsSet().getSubject()).isEqualTo(sampleUserId.toString());
     }
 }

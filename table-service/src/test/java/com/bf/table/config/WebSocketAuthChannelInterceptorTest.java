@@ -1,113 +1,203 @@
 package com.bf.table.config;
 
-import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
+import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.MessageBuilder;
+import org.springframework.messaging.support.MessageHeaderAccessor;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.oauth2.jwt.BadJwtException;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.WebSocketSession;
+import org.springframework.web.socket.handler.TextWebSocketHandler;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.HashMap;
-import java.util.Map;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 class WebSocketAuthChannelInterceptorTest {
-
-    private final WebSocketAuthChannelInterceptor interceptor = new WebSocketAuthChannelInterceptor();
+    private final UUID tenant = UUID.randomUUID();
+    private final UUID branch = UUID.randomUUID();
+    private final UUID user = UUID.randomUUID();
+    private final Instant expires = Instant.now().plusSeconds(3600);
+    private final AtomicReference<Instant> now = new AtomicReference<>(Instant.now());
     private final MessageChannel channel = mock(MessageChannel.class);
+    private final JwtDecoder decoder = mock(JwtDecoder.class);
+    private final WebSocketSession socket = mock(WebSocketSession.class);
+    private WebSocketSessionLifecycle sessions;
+    private WebSocketAuthChannelInterceptor interceptor;
 
-    @Test
-    @DisplayName("STOMP CONNECT: Trích xuất và lưu tenantId, branchId, userId vào session attributes")
-    void shouldExtractHeadersOnConnect() {
-        UUID tenantId = UUID.randomUUID();
-        UUID branchId = UUID.randomUUID();
+    @BeforeEach
+    void setup() throws Exception {
+        Clock clock = new Clock() {
+            @Override public ZoneId getZone() { return ZoneOffset.UTC; }
+            @Override public Clock withZone(ZoneId zone) { return this; }
+            @Override public Instant instant() { return now.get(); }
+        };
+        sessions = new WebSocketSessionLifecycle(clock);
+        when(socket.getId()).thenReturn("transport");
+        when(socket.isOpen()).thenReturn(true);
+        sessions.decorate(new TextWebSocketHandler()).afterConnectionEstablished(socket);
+        interceptor = new WebSocketAuthChannelInterceptor(decoder, sessions);
+        when(decoder.decode("valid")).thenReturn(Jwt.withTokenValue("valid").header("alg", "RS256")
+                .header("kid", "test").subject(user.toString()).claim("tenant_id", tenant.toString())
+                .claim("branch_id", branch.toString()).claim("aud", List.of("bf-table-ws"))
+                .issuedAt(Instant.now().minusSeconds(10)).expiresAt(expires).build());
+    }
 
-        StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.CONNECT);
-        accessor.addNativeHeader("X-Tenant-Id", tenantId.toString());
-        accessor.addNativeHeader("X-Branch-Id", branchId.toString());
-        accessor.addNativeHeader("X-User-Id", "cashier-01");
+    @AfterEach
+    void cleanup() {
+        sessions.close();
+    }
+
+    private StompHeaderAccessor frame(StompCommand command, String destination, String... authorization) {
+        StompHeaderAccessor accessor = StompHeaderAccessor.create(command);
+        accessor.setSessionId("transport");
         accessor.setSessionAttributes(new HashMap<>());
+        accessor.setDestination(destination);
+        accessor.setLeaveMutable(true);
+        for (String value : authorization) {
+            accessor.addNativeHeader("Authorization", value);
+        }
+        return accessor;
+    }
 
-        Message<?> message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+    private Message<?> send(StompHeaderAccessor accessor) {
+        return interceptor.preSend(MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders()), channel);
+    }
 
-        Message<?> result = interceptor.preSend(message, channel);
+    private void connect() {
+        send(frame(StompCommand.CONNECT, null, "Bearer valid"));
+    }
 
-        assertThat(result).isNotNull();
-        StompHeaderAccessor resultAccessor = StompHeaderAccessor.wrap(result);
-        Map<String, Object> sessionAttributes = resultAccessor.getSessionAttributes();
-        assertThat(sessionAttributes).isNotNull();
-        assertThat(sessionAttributes.get(WebSocketAuthChannelInterceptor.SESSION_TENANT_ID)).isEqualTo(tenantId);
-        assertThat(sessionAttributes.get(WebSocketAuthChannelInterceptor.SESSION_BRANCH_ID)).isEqualTo(branchId);
-        assertThat(sessionAttributes.get(WebSocketAuthChannelInterceptor.SESSION_USER_ID)).isEqualTo("cashier-01");
+    private String topic(UUID tenantId, UUID branchId) {
+        return "/topic/tenants/" + tenantId + "/branches/" + branchId + "/tables";
     }
 
     @Test
-    @DisplayName("AC-06: SUBSCRIBE hợp lệ khi destination trùng khớp chính xác tenantId và branchId trong session")
-    void shouldAllowSubscription_WhenTenantAndBranchMatch() {
-        UUID tenantId = UUID.randomUUID();
-        UUID branchId = UUID.randomUUID();
-
-        StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.SUBSCRIBE);
-        accessor.setDestination("/topic/tenants/" + tenantId + "/branches/" + branchId + "/tables");
-
-        Map<String, Object> sessionAttributes = new HashMap<>();
-        sessionAttributes.put(WebSocketAuthChannelInterceptor.SESSION_TENANT_ID, tenantId);
-        sessionAttributes.put(WebSocketAuthChannelInterceptor.SESSION_BRANCH_ID, branchId);
-        accessor.setSessionAttributes(sessionAttributes);
-
-        Message<?> message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
-
-        Message<?> result = interceptor.preSend(message, channel);
-        assertThat(result).isNotNull();
+    void headerOnlyAndSessionMapCannotCreateAuthority() {
+        StompHeaderAccessor accessor = frame(StompCommand.CONNECT, null);
+        accessor.addNativeHeader("X-Tenant-Id", tenant.toString());
+        accessor.addNativeHeader("X-Branch-Id", branch.toString());
+        accessor.addNativeHeader("X-User-Id", user.toString());
+        assertThatThrownBy(() -> send(accessor)).isInstanceOf(AccessDeniedException.class);
+        StompHeaderAccessor subscribe = frame(StompCommand.SUBSCRIBE, topic(tenant, branch));
+        subscribe.getSessionAttributes().put("SESSION_TENANT_ID", tenant);
+        subscribe.getSessionAttributes().put("SESSION_BRANCH_ID", branch);
+        assertThatThrownBy(() -> send(subscribe)).isInstanceOf(AccessDeniedException.class);
+        verifyNoInteractions(decoder);
     }
 
     @Test
-    @DisplayName("AC-06: Chặn đứng SUBSCRIBE khi cố tình nghe lén Tenant khác (Cross-tenant leak prevention)")
-    void shouldBlockSubscription_WhenTenantDoesNotMatch() {
-        UUID myTenantId = UUID.randomUUID();
-        UUID otherTenantId = UUID.randomUUID();
-        UUID branchId = UUID.randomUUID();
-
-        StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.SUBSCRIBE);
-        accessor.setDestination("/topic/tenants/" + otherTenantId + "/branches/" + branchId + "/tables");
-
-        Map<String, Object> sessionAttributes = new HashMap<>();
-        sessionAttributes.put(WebSocketAuthChannelInterceptor.SESSION_TENANT_ID, myTenantId);
-        sessionAttributes.put(WebSocketAuthChannelInterceptor.SESSION_BRANCH_ID, branchId);
-        accessor.setSessionAttributes(sessionAttributes);
-
-        Message<?> message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
-
-        assertThatThrownBy(() -> interceptor.preSend(message, channel))
-                .isInstanceOf(AccessDeniedException.class)
-                .hasMessageContaining("AC-06");
+    void validConnectBindsPrincipalAndRemovesBearerFromHeaders() {
+        StompHeaderAccessor accessor = frame(StompCommand.CONNECT, null, "Bearer valid");
+        Message<?> result = send(accessor);
+        assertThat(MessageHeaderAccessor.getAccessor(result, StompHeaderAccessor.class).getUser().getName())
+                .isEqualTo(user.toString());
+        assertThat(accessor.getNativeHeader("Authorization")).isNull();
+        assertThat(sessions.requireIdentity("transport").tenantId()).isEqualTo(tenant);
     }
 
     @Test
-    @DisplayName("AC-06: Chặn đứng SUBSCRIBE khi cố tình nghe lén Chi nhánh khác trong cùng quán")
-    void shouldBlockSubscription_WhenBranchDoesNotMatch() {
-        UUID tenantId = UUID.randomUUID();
-        UUID myBranchId = UUID.randomUUID();
-        UUID otherBranchId = UUID.randomUUID();
+    void conflictingNativeScopeDoesNotOverrideSignedClaims() {
+        StompHeaderAccessor accessor = frame(StompCommand.CONNECT, null, "Bearer valid");
+        accessor.addNativeHeader("X-Branch-Id", UUID.randomUUID().toString());
+        assertThatThrownBy(() -> send(accessor)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> sessions.requireIdentity("transport")).isInstanceOf(AccessDeniedException.class);
+    }
 
-        StompHeaderAccessor accessor = StompHeaderAccessor.create(StompCommand.SUBSCRIBE);
-        accessor.setDestination("/topic/tenants/" + tenantId + "/branches/" + otherBranchId + "/tables");
+    @Test
+    void decoderFailureAndDuplicateAuthorizationDenyWithoutHeaderFallback() {
+        when(decoder.decode("bad")).thenThrow(new BadJwtException("invalid"));
+        StompHeaderAccessor bad = frame(StompCommand.CONNECT, null, "Bearer bad");
+        assertThatThrownBy(() -> send(bad)).isInstanceOf(AccessDeniedException.class);
+        assertThat(bad.getNativeHeader("Authorization")).isNull();
+        assertThatThrownBy(() -> send(frame(StompCommand.CONNECT, null, "Bearer valid", "Bearer valid")))
+                .isInstanceOf(AccessDeniedException.class);
+    }
 
-        Map<String, Object> sessionAttributes = new HashMap<>();
-        sessionAttributes.put(WebSocketAuthChannelInterceptor.SESSION_TENANT_ID, tenantId);
-        sessionAttributes.put(WebSocketAuthChannelInterceptor.SESSION_BRANCH_ID, myBranchId);
-        accessor.setSessionAttributes(sessionAttributes);
+    @Test
+    void duplicateConnectCannotSwapIdentity() {
+        connect();
+        assertThatThrownBy(this::connect).isInstanceOf(AccessDeniedException.class);
+    }
 
-        Message<?> message = MessageBuilder.createMessage(new byte[0], accessor.getMessageHeaders());
+    @Test
+    void missingTransportCannotAuthenticateEvenWithAMockedVerifiedJwt() {
+        StompHeaderAccessor accessor = frame(StompCommand.CONNECT, null, "Bearer valid");
+        accessor.setSessionId("not-a-registered-transport");
+        assertThatThrownBy(() -> send(accessor)).isInstanceOf(AccessDeniedException.class);
+    }
 
-        assertThatThrownBy(() -> interceptor.preSend(message, channel))
-                .isInstanceOf(AccessDeniedException.class)
-                .hasMessageContaining("AC-06");
+    @Test
+    void onlyExactAuthorizedTopicIsAllowedAndMapTamperingDoesNotChangeScope() {
+        connect();
+        assertThat(send(frame(StompCommand.SUBSCRIBE, topic(tenant, branch)))).isNotNull();
+        for (String destination : new String[]{null, "/topic/other", topic(tenant, branch) + "/secret",
+                topic(tenant, branch) + ".*", topic(tenant, UUID.randomUUID()), topic(UUID.randomUUID(), branch)}) {
+            StompHeaderAccessor subscribe = frame(StompCommand.SUBSCRIBE, destination);
+            subscribe.getSessionAttributes().put("SESSION_BRANCH_ID", UUID.randomUUID());
+            assertThatThrownBy(() -> send(subscribe)).isInstanceOf(AccessDeniedException.class);
+        }
+    }
+
+    @Test
+    void clientCannotPublishBrokerEvents() {
+        connect();
+        assertThatThrownBy(() -> send(frame(StompCommand.SEND, topic(tenant, branch))))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void expiryRemovesAuthorityClosesTransportAndBlocksOutboundMessages() throws Exception {
+        connect();
+        SimpMessageHeaderAccessor outbound = SimpMessageHeaderAccessor.create(SimpMessageType.MESSAGE);
+        outbound.setSessionId("transport");
+        outbound.setDestination(topic(tenant, branch));
+        Message<?> message = MessageBuilder.createMessage(new byte[0], outbound.getMessageHeaders());
+        assertThat(sessions.preSend(message, channel)).isSameAs(message);
+        now.set(expires.plusMillis(1));
+        assertThat(sessions.preSend(message, channel)).isNull();
+        verify(socket).close(CloseStatus.POLICY_VIOLATION);
+        assertThatThrownBy(() -> send(frame(StompCommand.SUBSCRIBE, topic(tenant, branch))))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void outboundWrongScopeOrUnknownTransportIsDropped() {
+        connect();
+        SimpMessageHeaderAccessor outbound = SimpMessageHeaderAccessor.create(SimpMessageType.MESSAGE);
+        outbound.setSessionId("transport");
+        outbound.setDestination(topic(tenant, UUID.randomUUID()));
+        assertThat(sessions.preSend(MessageBuilder.createMessage(new byte[0], outbound.getMessageHeaders()), channel)).isNull();
+    }
+
+    @Test
+    void disconnectRemovesIdentityAndRequiresANewTransport() {
+        connect();
+        send(frame(StompCommand.DISCONNECT, null));
+        assertThat(sessions.pendingExpirations()).isZero();
+        assertThatThrownBy(() -> sessions.requireIdentity("transport")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(this::connect).isInstanceOf(AccessDeniedException.class);
     }
 }
