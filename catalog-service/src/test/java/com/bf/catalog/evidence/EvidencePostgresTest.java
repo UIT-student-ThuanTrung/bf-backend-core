@@ -257,7 +257,19 @@ class EvidencePostgresTest {
     @Test void freshV4MigrationCreatesNoEvidence(){
         String fresh="cat_fresh_"+UUID.randomUUID().toString().replace("-","");
         try{
-            var result=Flyway.configure().dataSource(admin).schemas(fresh).defaultSchema(fresh).locations("classpath:db/migration").load().migrate();assertThat(result.migrationsExecuted).isEqualTo(4);
+            var result=Flyway.configure().dataSource(admin).schemas(fresh).defaultSchema(fresh).locations("classpath:db/migration").target("4").load().migrate();assertThat(result.migrationsExecuted).isEqualTo(4);
+            assertThat(root.queryForObject("select count(*) from "+fresh+".catalog_owner_evidence",Integer.class)).isZero();
+        }finally{root.execute("drop schema if exists "+fresh+" cascade");}
+    }
+    @Test void freshLatestMigrationCreatesNoEvidence(){
+        String fresh="cat_fresh_"+UUID.randomUUID().toString().replace("-","");
+        try{
+            var flyway=Flyway.configure().dataSource(admin).schemas(fresh).defaultSchema(fresh)
+                    .locations("classpath:db/migration").load();
+            var result=flyway.migrate();
+            assertThat(result.success).isTrue();
+            assertThat(result.migrationsExecuted).isGreaterThan(0);
+            assertThat(flyway.info().pending()).isEmpty();
             assertThat(root.queryForObject("select count(*) from "+fresh+".catalog_owner_evidence",Integer.class)).isZero();
         }finally{root.execute("drop schema if exists "+fresh+" cascade");}
     }

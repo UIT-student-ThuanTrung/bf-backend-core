@@ -33,6 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      postgres: ${{ steps.set-matrix.outputs.postgres }}
       infra: ${{ steps.filter.outputs.infra }}
     steps:
       - name: Checkout code
@@ -46,8 +47,12 @@ jobs:
             root:
               - 'build.gradle'
               - 'settings.gradle'
+              - 'gradle.properties'
+              - 'gradlew'
+              - 'gradlew.bat'
               - 'gradle/**'
               - '.github/workflows/**'
+              - '.github/scripts/**'
             common-library:
               - 'common-library/**'
             infra:
@@ -73,26 +78,20 @@ jobs:
             table-service:
               - 'table-service/**'
 
+      - name: Test affected module selection
+        run: |
+          python3 --version
+          python3 -B -m unittest discover -s .github/scripts/tests -p "test_*.py" -v
+
       - name: Generate matrix
         id: set-matrix
+        env:
+          CHANGED_FILTERS: ${{ steps.filter.outputs.changes }}
         run: |
-          CHANGES='${{ steps.filter.outputs.changes }}'
-          echo "Detected changes: $CHANGES"
-
-          # Danh sách các module và service đang hoạt động (có mã nguồn và kiểm thử)
-          ACTIVE_SERVICES='["common-library","api-gateway","auth-service","catalog-service","recipe-service","order-service"]'
-
-          # Nếu có thay đổi ở root (build config, Gradle wrapper, CI) hoặc common-library,
-          # kích hoạt kiểm thử toàn bộ các active services để đảm bảo không bị regression.
-          if echo "$CHANGES" | grep -q -E '"root"|"common-library"'; then
-            echo "Changes detected in root or common-library. Triggering build for all active services."
-            echo "matrix=$ACTIVE_SERVICES" >> $GITHUB_OUTPUT
-          else
-            # Loại bỏ 'infra' (nếu có) vì infra được kiểm tra ở job validate-infra riêng
-            FILTERED=$(echo "$CHANGES" | jq -c '[.[] | select(. != "infra")]')
-            echo "Filtered service matrix: $FILTERED"
-            echo "matrix=$FILTERED" >> $GITHUB_OUTPUT
-          fi
+          MATRIX=$(python3 -B .github/scripts/affected_modules.py)
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+          POSTGRES=$(python3 -B .github/scripts/affected_modules.py --postgres)
+          echo "postgres=$POSTGRES" >> "$GITHUB_OUTPUT"
 
   validate-infra:
     needs: detect-changes
@@ -170,14 +169,49 @@ jobs:
           distribution: temurin
       - uses: gradle/actions/setup-gradle@v4
       - name: Run isolated PostgreSQL foundation suite
-        run: bash infra/test-order-postgres-docker.sh
+        shell: pwsh
+        run: |
+          ./infra/tests/test-required-postgres.ps1
+          ./infra/test-required-postgres.ps1 -Suite order -JavaHome $env:JAVA_HOME -GradleUserHome "$HOME/.gradle" -Online
       - name: Upload foundation results
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: order-us19-results
           path: |
-            order-service/build/test-results/
-            order-service/build/reports/tests/
+            build/qip-postgres/
+          if-no-files-found: error
+          retention-days: 7
+
+  required-postgres:
+    name: Required PostgreSQL (${{ matrix.suite }})
+    needs: detect-changes
+    if: ${{ needs.detect-changes.outputs.postgres != '[]' && needs.detect-changes.outputs.postgres != '' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.detect-changes.outputs.postgres) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify fixture safety without a database
+        shell: pwsh
+        run: ./infra/tests/test-required-postgres.ps1
+      - name: Run required isolated PostgreSQL suite
+        shell: pwsh
+        env:
+          QA_SUITE: ${{ matrix.suite }}
+        run: ./infra/test-required-postgres.ps1 -Suite $env:QA_SUITE -JavaHome $env:JAVA_HOME -GradleUserHome "$HOME/.gradle" -Online
+      - name: Upload redacted required-suite evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: postgres-${{ matrix.suite }}
+          path: build/qip-postgres/
           if-no-files-found: error
           retention-days: 7
