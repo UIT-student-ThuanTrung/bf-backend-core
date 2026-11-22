@@ -81,11 +81,38 @@ public class OrderSecurity {
                     error(response, 401); return;
                 }
 
-                if (request.getServletPath().startsWith("/internal/v1/orders")) {
-                    var auth = new UsernamePasswordAuthenticationToken("internal-system", null,
-                            List.of(new SimpleGrantedAuthority("ROLE_INTERNAL")));
-                    SecurityContextHolder.getContext().setAuthentication(auth);
-                    chain.doFilter(request, response);
+                String path = request.getServletPath();
+                if (path == null || path.isEmpty()) {
+                    String uri = request.getRequestURI();
+                    String contextPath = request.getContextPath();
+                    path = (contextPath != null && !contextPath.isEmpty() && uri.startsWith(contextPath))
+                            ? uri.substring(contextPath.length())
+                            : uri;
+                }
+
+                if (path.equals("/internal/v1/orders")
+                        || path.startsWith("/internal/v1/orders/")) {
+                    TenantBranchScope internalScope;
+                    try {
+                        internalScope = new TenantBranchScope(
+                                OrderScope.uuid(request.getHeader("X-Tenant-Id")),
+                                OrderScope.uuid(request.getHeader("X-Branch-Id")));
+                    } catch (IllegalArgumentException | NullPointerException ex) {
+                        error(response, 401); return;
+                    }
+                    try {
+                        OrderScopeContext.callInternal(internalScope, () -> {
+                            var auth = new UsernamePasswordAuthenticationToken(internalScope, null,
+                                    List.of(new SimpleGrantedAuthority("ROLE_INTERNAL")));
+                            SecurityContextHolder.getContext().setAuthentication(auth);
+                            try { chain.doFilter(request, response); }
+                            catch (IOException | ServletException ex) { throw new FilterFailure(ex); }
+                            return null;
+                        });
+                    } catch (FilterFailure ex) {
+                        if (ex.getCause() instanceof IOException io) throw io;
+                        throw (ServletException) ex.getCause();
+                    }
                     return;
                 }
 
@@ -98,7 +125,7 @@ public class OrderSecurity {
                     error(response, 401); return;
                 }
                 // Internal callers have no approved route/credential yet, including the Gateway.
-                if (request.getServletPath().equals("/internal") || request.getServletPath().startsWith("/internal/")) {
+                if (path.equals("/internal") || path.startsWith("/internal/")) {
                     error(response, 403); return;
                 }
                 try {

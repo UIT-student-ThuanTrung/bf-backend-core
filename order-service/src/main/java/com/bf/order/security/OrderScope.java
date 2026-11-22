@@ -14,6 +14,10 @@ public record OrderScope(UUID tenantId, UUID branchId, UUID userId, Role role) {
         Objects.requireNonNull(role, "role");
     }
 
+    public TenantBranchScope tenantBranch() {
+        return new TenantBranchScope(tenantId, branchId);
+    }
+
     public boolean sameBranch(OrderScope other) {
         return other != null && tenantId.equals(other.tenantId) && branchId.equals(other.branchId);
     }

@@ -3,6 +3,7 @@ package com.bf.order.context;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.order.security.OrderDownstreamHeaders;
 import com.bf.order.security.OrderScope;
+import com.bf.order.security.TenantBranchScope;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.AfterEach;
@@ -66,5 +67,20 @@ class OrderScopedExecutionTest {
             assertThatThrownBy(()->outgoing.forTarget("qa-gateway-only")).isInstanceOf(IllegalArgumentException.class);
             assertThatThrownBy(()->outgoing.forTarget("bad\r\nheader")).isInstanceOf(IllegalArgumentException.class);return null;
         });
+    }
+
+    @Test void internalScopeProvidesTenantBranchWithoutUserPrincipalAndRestoresAfter(){
+        var tb = new TenantBranchScope(UUID.randomUUID(), UUID.randomUUID());
+        OrderScopeContext.callInternal(tb, () -> {
+            assertThat(OrderScopeContext.requireTenantBranch()).isEqualTo(tb);
+            assertThat(OrderScopeContext.current()).isNull();
+            assertThatThrownBy(OrderScopeContext::require).isInstanceOf(IllegalStateException.class);
+            assertThat(TenantContextHolder.getTenantId()).isEqualTo(tb.tenantId());
+            assertThat(TenantContextHolder.getBranchId()).isEqualTo(tb.branchId());
+            return null;
+        });
+        assertThat(OrderScopeContext.currentTenantBranch()).isNull();
+        assertThat(TenantContextHolder.getTenantId()).isNull();
+        assertThat(TenantContextHolder.getBranchId()).isNull();
     }
 }
