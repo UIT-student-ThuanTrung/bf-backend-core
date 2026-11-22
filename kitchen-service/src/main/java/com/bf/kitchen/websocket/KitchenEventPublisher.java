@@ -13,6 +13,11 @@ import java.util.UUID;
 public class KitchenEventPublisher {
 
     public static final String EVENT_DISH_AVAILABILITY_CHANGED = "DISH_AVAILABILITY_CHANGED";
+    public static final String EVENT_PRINT_JOB_CREATED = "PRINT_JOB_CREATED";
+    public static final String EVENT_PRINT_JOB_RETRIED = "PRINT_JOB_RETRIED";
+    public static final String EVENT_PRINT_JOB_REROUTED = "PRINT_JOB_REROUTED";
+    public static final String EVENT_PRINT_JOB_FAILED = "PRINT_JOB_FAILED";
+    public static final String EVENT_PRINTER_STATUS_CHANGED = "PRINTER_STATUS_CHANGED";
 
     private final SimpMessagingTemplate messagingTemplate;
 
@@ -24,6 +29,21 @@ public class KitchenEventPublisher {
 
         UUID tenantId = event.getTenantId();
         UUID branchId = event.getBranchId();
+
+        // 0. Phân luồng sự kiện máy in & hàng đợi in (US-31)
+        if (EVENT_PRINT_JOB_CREATED.equals(event.getEventType())
+                || EVENT_PRINT_JOB_RETRIED.equals(event.getEventType())
+                || EVENT_PRINT_JOB_REROUTED.equals(event.getEventType())) {
+            String printJobsTopic = String.format("/topic/tenants/%s/branches/%s/print-jobs", tenantId, branchId);
+            sendToTopic(printJobsTopic, event, "branch print jobs topic");
+            return;
+        }
+        if (EVENT_PRINT_JOB_FAILED.equals(event.getEventType())
+                || EVENT_PRINTER_STATUS_CHANGED.equals(event.getEventType())) {
+            String printAlertsTopic = String.format("/topic/tenants/%s/branches/%s/print-alerts", tenantId, branchId);
+            sendToTopic(printAlertsTopic, event, "branch print alerts topic");
+            return;
+        }
 
         // 1. Phân luồng sự kiện trạng thái món ăn (Báo hết / Mở lại món)
         if (EVENT_DISH_AVAILABILITY_CHANGED.equals(event.getEventType())) {

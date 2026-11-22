@@ -36,6 +36,11 @@ public class KitchenRealtimeEvent {
     private String reasonDetail;
     private Instant availableAgainAt;
     private Integer affectedDraftOrdersCount;
+    private UUID printJobId;
+    private UUID printerId;
+    private UUID fallbackPrinterId;
+    private String printDocumentType;
+    private String printErrorCode;
     private boolean hasSoundAlert;
     private boolean callCustomer;
     private String message;

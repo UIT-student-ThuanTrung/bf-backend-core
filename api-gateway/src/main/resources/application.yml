@@ -99,11 +99,11 @@ spring:
               filters:
                 - RewritePath=/v3/api-docs/kitchen-service, /v3/api-docs
 
-            # Route 13: Chuyển tiếp các request nghiệp vụ Kitchen Service
+            # Route 13: Chuyển tiếp các request nghiệp vụ Kitchen Service & Print Hub (US-31)
             - id: kitchen-service-api
               uri: ${KITCHEN_SERVICE_URL:http://localhost:8086}
               predicates:
-                - Path=/api/v1/kitchen/**
+                - Path=/api/v1/kitchen/**, /api/v1/print/**
 
             # Route 14: Chuyển tiếp kết nối WebSocket / SockJS của Kitchen Service
             - id: kitchen-service-ws
@@ -154,3 +154,5 @@ springdoc:
         url: /v3/api-docs/recipe-service
       - name: Table Service
         url: /v3/api-docs/table-service
+      - name: Kitchen Service
+        url: /v3/api-docs/kitchen-service

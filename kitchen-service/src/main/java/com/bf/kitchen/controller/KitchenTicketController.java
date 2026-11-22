@@ -10,6 +10,9 @@ import com.bf.kitchen.dto.response.PrintTicketResponse;
 import com.bf.kitchen.dto.response.UndoItemStatusResponse;
 import com.bf.kitchen.entity.enums.KitchenItemStatus;
 import com.bf.kitchen.entity.enums.KitchenTicketStatus;
+import com.bf.kitchen.print.dto.request.PrintJobActionRequests.PrintTicketJobRequest;
+import com.bf.kitchen.print.dto.response.PrintJobResponse;
+import com.bf.kitchen.print.service.PrintJobService;
 import com.bf.kitchen.service.KitchenTicketService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -33,6 +36,7 @@ import java.util.UUID;
 public class KitchenTicketController {
 
     private final KitchenTicketService kitchenTicketService;
+    private final PrintJobService printJobService;
 
     @Operation(summary = "Lấy danh sách phiếu chế biến (KDS/POS)",
             description = "Tra cứu các phiếu chế biến theo khu vực (prepAreaId) và trạng thái (QUEUED, IN_PROGRESS, READY...)")
@@ -144,6 +148,44 @@ public class KitchenTicketController {
         UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId != null ? branchId : headerBranchId);
         PrintTicketResponse response = kitchenTicketService.printTicket(effectiveBranchId, ticketId, reprint);
         return ResponseEntity.ok(ApiResponse.success(response, "Tạo phiếu in chế biến thành công"));
+    }
+
+    @Operation(summary = "Tạo lệnh in phiếu chế biến vào hàng đợi Print Hub (US-31)",
+            description = "Tự động nhận diện BẢN IN LẠI, ghi Print Audit Log, chọn đúng máy in khu vực 58/80mm và đẩy WebSocket tới máy in.")
+    @PostMapping(value = "/tickets/{ticketId}/print", produces = MediaType.APPLICATION_JSON_VALUE)
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN', 'CASHIER')")
+    public ResponseEntity<ApiResponse<PrintJobResponse>> enqueueKitchenTicketPrint(
+            @PathVariable("ticketId") UUID ticketId,
+            @RequestParam(value = "branchId", required = false) UUID branchId,
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID headerBranchId,
+            @RequestHeader(value = "X-User-Id", required = false) UUID actorId,
+            @RequestBody(required = false) PrintTicketJobRequest request) {
+
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId != null ? branchId : headerBranchId);
+        UUID printerId = request != null ? request.printerId() : null;
+        String reason = request != null ? request.reason() : null;
+        PrintJobResponse job = printJobService.createKitchenTicketPrintJob(
+                effectiveBranchId, ticketId, printerId, reason, actorId, resolveActorName());
+        return ResponseEntity.ok(ApiResponse.success(job, "Đã tạo lệnh in phiếu chế biến vào hàng đợi"));
+    }
+
+    @Operation(summary = "In tem ly tách theo từng ly (US-31 Cup Labels)",
+            description = "Tự động tách mỗi ly đồ uống thành 1 tem riêng (1/N, 2/N...) dạng TSPL/ESC-POS/HTML gửi tới máy in tem ly.")
+    @PostMapping(value = "/tickets/{ticketId}/print-labels", produces = MediaType.APPLICATION_JSON_VALUE)
+    @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN', 'CASHIER')")
+    public ResponseEntity<ApiResponse<PrintJobResponse>> enqueueCupLabelsPrint(
+            @PathVariable("ticketId") UUID ticketId,
+            @RequestParam(value = "branchId", required = false) UUID branchId,
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID headerBranchId,
+            @RequestHeader(value = "X-User-Id", required = false) UUID actorId,
+            @RequestBody(required = false) PrintTicketJobRequest request) {
+
+        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId != null ? branchId : headerBranchId);
+        UUID printerId = request != null ? request.printerId() : null;
+        String reason = request != null ? request.reason() : null;
+        PrintJobResponse job = printJobService.createCupLabelPrintJob(
+                effectiveBranchId, ticketId, printerId, reason, actorId, resolveActorName());
+        return ResponseEntity.ok(ApiResponse.success(job, "Đã tạo lệnh in tem ly vào hàng đợi"));
     }
 
     @Operation(summary = "Thống kê tổng quan KDS theo chi nhánh",

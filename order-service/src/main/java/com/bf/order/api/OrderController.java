@@ -190,14 +190,54 @@ public class OrderController {
     public ApiResponse<ReceiptPrintService.PrintReceiptResponse> printReceipt(
             @PathVariable UUID orderId,
             @RequestParam(value = "reprint", required = false, defaultValue = "false")
-                    boolean reprint) {
-        return ApiResponse.success(printService.formatReceipt(orderId, "RECEIPT", reprint));
+                    boolean reprint,
+            @RequestParam(value = "paperWidth", required = false, defaultValue = "MM_80")
+                    String paperWidth) {
+        return ApiResponse.success(
+                printService.formatReceipt(
+                        orderId,
+                        "RECEIPT",
+                        new ReceiptPrintService.PrintReceiptRequest(
+                                paperWidth, reprint, null, null, null, null, null, false)));
+    }
+
+    @PostMapping("/{orderId}/print/receipt")
+    public ApiResponse<ReceiptPrintService.PrintReceiptResponse> enqueueReceiptPrint(
+            @PathVariable UUID orderId,
+            @RequestBody(required = false) ReceiptPrintService.PrintReceiptRequest request) {
+        var effective =
+                request != null
+                        ? request
+                        : new ReceiptPrintService.PrintReceiptRequest(
+                                "MM_80", false, null, null, null, null, null, true);
+        return ApiResponse.success(printService.formatReceipt(orderId, "RECEIPT", effective));
     }
 
     @GetMapping("/{orderId}/print/pre-bill")
     public ApiResponse<ReceiptPrintService.PrintReceiptResponse> printPreBill(
-            @PathVariable UUID orderId) {
-        return ApiResponse.success(printService.formatReceipt(orderId, "PRE_BILL", false));
+            @PathVariable UUID orderId,
+            @RequestParam(value = "reprint", required = false, defaultValue = "false")
+                    boolean reprint,
+            @RequestParam(value = "paperWidth", required = false, defaultValue = "MM_80")
+                    String paperWidth) {
+        return ApiResponse.success(
+                printService.formatReceipt(
+                        orderId,
+                        "PRE_BILL",
+                        new ReceiptPrintService.PrintReceiptRequest(
+                                paperWidth, reprint, null, null, null, null, null, false)));
+    }
+
+    @PostMapping("/{orderId}/print/pre-bill")
+    public ApiResponse<ReceiptPrintService.PrintReceiptResponse> enqueuePreBillPrint(
+            @PathVariable UUID orderId,
+            @RequestBody(required = false) ReceiptPrintService.PrintReceiptRequest request) {
+        var effective =
+                request != null
+                        ? request
+                        : new ReceiptPrintService.PrintReceiptRequest(
+                                "MM_80", false, null, null, null, null, null, true);
+        return ApiResponse.success(printService.formatReceipt(orderId, "PRE_BILL", effective));
     }
 
     @GetMapping("/{orderId}/operations/{operationId}")

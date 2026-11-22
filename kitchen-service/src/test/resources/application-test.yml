@@ -14,3 +14,9 @@ spring:
 security:
   internal:
     secret-key: test-internal-secret
+
+kitchen:
+  redis:
+    enabled: false
+  print:
+    claim-lock-ttl-seconds: 30
