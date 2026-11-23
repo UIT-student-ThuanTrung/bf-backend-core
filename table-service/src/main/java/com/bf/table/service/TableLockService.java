@@ -5,9 +5,12 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 
-import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -15,89 +18,104 @@ import java.util.UUID;
 @RequiredArgsConstructor
 @Slf4j
 public class TableLockService {
+    // One user owns a key. These are not per-device or per-acquisition fencing tokens.
+    @SuppressWarnings("rawtypes")
+    private static final RedisScript<List> ACQUIRE = new DefaultRedisScript<>("""
+            local holder = redis.call('GET', KEYS[1])
+            if not holder then
+                redis.call('SET', KEYS[1], ARGV[1], 'PX', ARGV[2], 'NX')
+                return {1, ARGV[1]}
+            elseif holder == ARGV[1] then
+                redis.call('PEXPIRE', KEYS[1], ARGV[2])
+                return {2, holder}
+            end
+            return {0, holder}
+            """, List.class);
+    private static final RedisScript<Long> RELEASE = new DefaultRedisScript<>("""
+            local holder = redis.call('GET', KEYS[1])
+            if not holder then return 0 end
+            if holder == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+            return -1
+            """, Long.class);
 
     private final StringRedisTemplate stringRedisTemplate;
     private final TableRealtimePublisher tableRealtimePublisher;
+    @Value("${table.lock.ttl-seconds:60}") private long ttlSeconds;
 
-    @Value("${table.lock.ttl-seconds:60}")
-    private long ttlSeconds;
+    /** The operation may have committed before its response was lost. Never imply rollback. */
+    public static class LockStoreUnavailableException extends RuntimeException {
+        public LockStoreUnavailableException() {
+            super("Table lock outcome unknown; Redis may have applied the operation. Verify state or retry safely.");
+        }
+    }
 
     private String buildLockKey(UUID tenantId, UUID branchId, UUID tableId) {
         return "table:lock:" + tenantId + ":" + branchId + ":" + tableId;
     }
 
-    public TableLockResponse acquireLock(UUID tableId, String lockedBy, UUID tenantId, UUID branchId) {
-        if (tenantId == null || branchId == null || tableId == null || lockedBy == null) {
-            return new TableLockResponse(tableId, false, null, 0L, "Missing table lock identifier parameters (tenantId, branchId, tableId, lockedBy)");
+    private void validate(UUID table, String owner, UUID tenant, UUID branch) {
+        if (table == null || tenant == null || branch == null || owner == null || owner.isBlank()) {
+            throw new IllegalArgumentException("Verified lock owner and scope required");
         }
-
-        String key = buildLockKey(tenantId, branchId, tableId);
-        try {
-            Boolean acquired = stringRedisTemplate.opsForValue()
-                    .setIfAbsent(key, lockedBy, Duration.ofSeconds(ttlSeconds));
-
-            if (Boolean.TRUE.equals(acquired)) {
-                log.info("[TABLE LOCK] Acquired lock on table {} by '{}' in branch {} (TTL: {}s)", tableId, lockedBy, branchId, ttlSeconds);
-                tableRealtimePublisher.broadcastTableLocked(tenantId, branchId, tableId, lockedBy);
-                return new TableLockResponse(tableId, true, lockedBy, ttlSeconds, "Table locked successfully");
-            }
-
-            // Đã có người giữ, kiểm tra xem có phải chính nhân viên này đang giữ không để gia hạn (renew)
-            String currentHolder = stringRedisTemplate.opsForValue().get(key);
-            if (lockedBy.equals(currentHolder)) {
-                stringRedisTemplate.expire(key, Duration.ofSeconds(ttlSeconds));
-                log.debug("[TABLE LOCK] Renewed lock on table {} by '{}' in branch {}", tableId, lockedBy, branchId);
-                return new TableLockResponse(tableId, true, lockedBy, ttlSeconds, "Table lock extended successfully");
-            }
-
-            log.warn("[TABLE LOCK CONFLICT] Table {} is currently held by '{}' (Attempted by '{}')",
-                    tableId, currentHolder, lockedBy);
-            return new TableLockResponse(tableId, false, currentHolder, 0L,
-                    "Table is currently locked by: " + currentHolder);
-
-        } catch (Exception ex) {
-            log.error("[TABLE LOCK ERROR] Redis error acquiring lock for table {}: {}", tableId, ex.getMessage());
-            // Fallback an toàn nếu Redis gặp sự cố: Cho phép đi tiếp với cảnh báo
-            return new TableLockResponse(tableId, true, lockedBy, ttlSeconds, "Temporary table lock (Redis Offline Fallback)");
+        if (!UUID.fromString(owner).toString().equals(owner) || ttlSeconds <= 0) {
+            throw new IllegalArgumentException("Canonical user UUID and positive lock TTL required");
         }
     }
 
-    public void releaseLock(UUID tableId, String lockedBy, UUID tenantId, UUID branchId) {
-        if (tenantId == null || branchId == null || tableId == null) {
-            return;
-        }
-
-        String key = buildLockKey(tenantId, branchId, tableId);
+    public TableLockResponse acquireLock(UUID tableId, String lockedBy, UUID tenantId, UUID branchId) {
+        validate(tableId, lockedBy, tenantId, branchId);
+        long milliseconds = Math.multiplyExact(ttlSeconds, 1000L);
+        List<?> result;
         try {
-            String currentHolder = stringRedisTemplate.opsForValue().get(key);
-            if (currentHolder == null) {
-                return;
+            result = stringRedisTemplate.execute(ACQUIRE, List.of(buildLockKey(tenantId, branchId, tableId)),
+                    lockedBy, Long.toString(milliseconds));
+        } catch (RuntimeException failure) {
+            log.warn("[TABLE LOCK] Acquire/renew outcome unknown for table {} ({})", tableId, failure.getClass().getSimpleName());
+            throw new LockStoreUnavailableException();
+        }
+        if (result == null || result.size() != 2 || !(result.getFirst() instanceof Number status)
+                || !(result.get(1) instanceof String holder)) { throw new LockStoreUnavailableException(); }
+        long code = status.longValue();
+        if (code == 0) {
+            return new TableLockResponse(tableId, false, holder, 0L, "Table is currently locked by: " + holder);
+        }
+        if ((code != 1 && code != 2) || !lockedBy.equals(holder)) { throw new LockStoreUnavailableException(); }
+        if (code == 1) {
+            try { tableRealtimePublisher.broadcastTableLocked(tenantId, branchId, tableId, lockedBy); }
+            catch (RuntimeException publicationFailure) {
+                log.warn("[TABLE LOCK] Redis acquisition confirmed; realtime publication failed for table {}", tableId);
             }
+        }
+        return new TableLockResponse(tableId, true, lockedBy, ttlSeconds,
+                code == 1 ? "Table locked successfully" : "Table lock extended successfully");
+    }
 
-            // Chỉ người đang giữ khóa (hoặc giải phóng không điều kiện) mới được mở khóa
-            if (lockedBy == null || lockedBy.isBlank() || lockedBy.equals(currentHolder)) {
-                stringRedisTemplate.delete(key);
-                log.info("[TABLE LOCK] Released lock on table {} in branch {} (previous holder: '{}')", tableId, branchId, currentHolder);
-                tableRealtimePublisher.broadcastTableUnlocked(tenantId, branchId, tableId);
-            } else {
-                log.warn("[TABLE LOCK] Ignore release lock on table {}: Request by '{}' but held by '{}'",
-                        tableId, lockedBy, currentHolder);
+    public void releaseLock(UUID tableId, String lockedBy, UUID tenantId, UUID branchId) {
+        validate(tableId, lockedBy, tenantId, branchId);
+        Long result;
+        try {
+            result = stringRedisTemplate.execute(RELEASE, List.of(buildLockKey(tenantId, branchId, tableId)), lockedBy);
+        } catch (RuntimeException failure) {
+            log.warn("[TABLE LOCK] Release outcome unknown for table {} ({})", tableId, failure.getClass().getSimpleName());
+            throw new LockStoreUnavailableException();
+        }
+        if (result == null || result < -1 || result > 1) { throw new LockStoreUnavailableException(); }
+        if (result == -1) { throw new AccessDeniedException("Only the verified holder can release this lock"); }
+        if (result == 1) {
+            try { tableRealtimePublisher.broadcastTableUnlocked(tenantId, branchId, tableId); }
+            catch (RuntimeException publicationFailure) {
+                log.warn("[TABLE LOCK] Redis release confirmed; realtime publication failed for table {}", tableId);
             }
-        } catch (Exception ex) {
-            log.error("[TABLE LOCK ERROR] Redis error releasing lock for table {}: {}", tableId, ex.getMessage());
         }
     }
 
     public Optional<String> getLockHolder(UUID tableId, UUID tenantId, UUID branchId) {
-        if (tenantId == null || branchId == null || tableId == null) {
-            return Optional.empty();
-        }
-
+        if (tenantId == null || branchId == null || tableId == null) { return Optional.empty(); }
         try {
-            String key = buildLockKey(tenantId, branchId, tableId);
-            return Optional.ofNullable(stringRedisTemplate.opsForValue().get(key));
-        } catch (Exception ex) {
-            log.debug("[TABLE LOCK] Redis read exception: {}", ex.getMessage());
+            return Optional.ofNullable(stringRedisTemplate.opsForValue().get(buildLockKey(tenantId, branchId, tableId)));
+        } catch (Exception failure) {
+            // Existing read-model fallback retained; it is not authoritative outage reconciliation.
+            log.debug("[TABLE LOCK] Read model unavailable for table {}", tableId);
             return Optional.empty();
         }
     }
