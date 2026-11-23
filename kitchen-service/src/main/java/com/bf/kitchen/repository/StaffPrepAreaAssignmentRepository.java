@@ -13,6 +13,10 @@ import java.util.UUID;
 @Repository
 public interface StaffPrepAreaAssignmentRepository extends JpaRepository<StaffPrepAreaAssignment, UUID> {
 
+    @Query("select a from StaffPrepAreaAssignment a join fetch a.prepArea p where a.tenantId=:tenant and a.branchId=:branch and a.userId=:user")
+    List<StaffPrepAreaAssignment> findByTenantIdAndBranchIdAndUserId(@Param("tenant") UUID tenant,
+            @Param("branch") UUID branch, @Param("user") UUID user);
+
     List<StaffPrepAreaAssignment> findByBranchIdAndUserId(UUID branchId, UUID userId);
 
     List<StaffPrepAreaAssignment> findByBranchIdAndPrepAreaId(UUID branchId, UUID prepAreaId);

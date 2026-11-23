@@ -12,6 +12,10 @@ import java.util.UUID;
 @Repository
 public interface KitchenTicketItemRepository extends JpaRepository<KitchenTicketItem, UUID> {
 
+    Optional<KitchenTicketItem> findByIdAndTenantIdAndBranchId(UUID id, UUID tenantId, UUID branchId);
+
+    List<KitchenTicketItem> findByTenantIdAndBranchIdAndTicketId(UUID tenantId, UUID branchId, UUID ticketId);
+
     Optional<KitchenTicketItem> findByIdAndBranchId(UUID id, UUID branchId);
 
     List<KitchenTicketItem> findByBranchIdAndTicketId(UUID branchId, UUID ticketId);

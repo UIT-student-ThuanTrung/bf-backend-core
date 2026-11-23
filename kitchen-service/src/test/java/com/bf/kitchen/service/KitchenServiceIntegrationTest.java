@@ -346,7 +346,7 @@ class KitchenServiceIntegrationTest {
     }
 
     @Test
-    @DisplayName("TC-09: Security: Cho phép OWNER (quản trị chuỗi) truy cập bất kỳ chi nhánh nào")
+    @DisplayName("TC-09: OWNER requires server-established target branch authority")
     void shouldAllowCrossBranchAccess_WhenOwnerRequestsDifferentBranch() {
         // Giả lập OWNER (quản trị chuỗi)
         SecurityContextHolder.getContext().setAuthentication(
@@ -355,16 +355,12 @@ class KitchenServiceIntegrationTest {
         );
 
         UUID anotherBranchId = UUID.randomUUID();
-
-        // Thao tác với anotherBranchId thành công đối với OWNER
-        List<PrepAreaResponse> areas = prepAreaService.getPrepAreas(anotherBranchId);
-        assertThat(areas).isNotNull();
-
+        assertThatThrownBy(() -> prepAreaService.getPrepAreas(anotherBranchId)).isInstanceOf(AccessDeniedException.class);
+        // A newly server-established branch scope is usable; the role itself does not switch it.
+        TenantContextHolder.setBranchId(anotherBranchId);
         PrepAreaResponse created = prepAreaService.createPrepArea(
-                new CreatePrepAreaRequest("BEP_OWNER", "Bếp Tạo Bởi Owner", null, null, null, null, false, 1),
-                anotherBranchId
-        );
-        assertThat(created).isNotNull();
+                new CreatePrepAreaRequest("BEP_OWNER", "Scoped owner area", null, null, null, null, false, 1),
+                anotherBranchId);
         assertThat(created.branchId()).isEqualTo(anotherBranchId);
     }
 }

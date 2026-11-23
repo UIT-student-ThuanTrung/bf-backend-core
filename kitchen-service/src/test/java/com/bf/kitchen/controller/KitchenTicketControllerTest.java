@@ -1,10 +1,12 @@
 package com.bf.kitchen.controller;
 
-import com.bf.common.exception.ResourceNotFoundException;
+import org.springframework.security.access.AccessDeniedException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.kitchen.entity.KitchenTicket;
 import com.bf.kitchen.entity.KitchenTicketItem;
 import com.bf.kitchen.entity.PrepArea;
+import com.bf.kitchen.entity.StaffPrepAreaAssignment;
+import com.bf.kitchen.repository.StaffPrepAreaAssignmentRepository;
 import com.bf.kitchen.entity.enums.KitchenItemStatus;
 import com.bf.kitchen.entity.enums.KitchenOrderType;
 import com.bf.kitchen.entity.enums.KitchenTicketStatus;
@@ -44,6 +46,8 @@ class KitchenTicketControllerTest {
     private final UUID tenantId = UUID.randomUUID();
     private final UUID branchId = UUID.randomUUID();
     private PrepArea prepArea;
+    private final UUID actorId = UUID.randomUUID();
+    @Autowired private StaffPrepAreaAssignmentRepository assignments;
 
     @BeforeEach
     void setUp() {
@@ -51,7 +55,7 @@ class KitchenTicketControllerTest {
         TenantContextHolder.setBranchId(branchId);
 
         SecurityContextHolder.getContext().setAuthentication(
-                new UsernamePasswordAuthenticationToken("kitchen-staff", null,
+                new UsernamePasswordAuthenticationToken(actorId.toString(), null,
                         List.of(new SimpleGrantedAuthority("ROLE_KITCHEN")))
         );
 
@@ -62,6 +66,8 @@ class KitchenTicketControllerTest {
                 .areaName("Bếp Nóng Test")
                 .printerName("Printer-Kitchen")
                 .build());
+        assignments.saveAndFlush(StaffPrepAreaAssignment.builder().tenantId(tenantId).branchId(branchId)
+                .userId(actorId).prepArea(prepArea).build());
     }
 
     @AfterEach
@@ -120,6 +126,6 @@ class KitchenTicketControllerTest {
         // Cross-branch isolation
         UUID otherBranchId = UUID.randomUUID();
         assertThatThrownBy(() -> ticketService.printTicket(otherBranchId, ticketId, false))
-                .isInstanceOf(ResourceNotFoundException.class);
+                .isInstanceOf(AccessDeniedException.class);
     }
 }

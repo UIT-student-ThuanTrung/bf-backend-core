@@ -22,6 +22,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.security.core.context.SecurityContextHolder;
+import com.bf.common.security.InternalAuthFilter;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.time.Instant;
@@ -49,6 +50,7 @@ class KitchenTicketIntegrationTest {
     void setUp() {
         TenantContextHolder.setTenantId(tenantId);
         TenantContextHolder.setBranchId(branchId);
+        InternalAuthFilter.setAuthenticationContext(UUID.randomUUID().toString(), "OWNER");
 
         // Tạo khu vực chế biến mặc định cho chi nhánh
         PrepAreaResponse barArea = prepAreaService.createPrepArea(
