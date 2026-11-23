@@ -1,12 +1,20 @@
 package com.bf.cashflow;
 
 import com.bf.common.dto.ApiResponse;
+import com.bf.common.multitenancy.TenantContextHolder;
+import org.springframework.security.access.AccessDeniedException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.NotNull;
 import java.math.BigDecimal;
 import java.util.UUID;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/v1/shifts")
@@ -55,7 +63,13 @@ public class CashShiftController {
             @RequestHeader("X-Tenant-Id") UUID tenantId,
             @RequestHeader("X-Branch-Id") UUID branchId
     ) {
-        var shift = shiftService.findCurrentOpenShift(tenantId, branchId)
+        UUID verifiedTenant = TenantContextHolder.getTenantId();
+        UUID verifiedBranch = TenantContextHolder.getBranchId();
+        if (verifiedTenant == null || verifiedBranch == null
+                || !verifiedTenant.equals(tenantId) || !verifiedBranch.equals(branchId)) {
+            throw new AccessDeniedException("Verified tenant and branch scope required");
+        }
+        var shift = shiftService.findCurrentOpenShift(verifiedTenant, verifiedBranch)
                 .orElse(null);
         return ApiResponse.success(shift);
     }
