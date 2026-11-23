@@ -143,10 +143,14 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         }
         List<Map<String, Object>> payloadItems = new java.util.ArrayList<>();
         for (var item : items) {
-            if (item.quote().productId() == null) continue;
+            UUID prodId = item.quote().productId();
+            if (prodId == null) {
+                prodId = item.quote().variantId();
+            }
+            if (prodId == null) continue;
             var entry = new HashMap<String, Object>();
             entry.put("orderItemId", item.orderItemId());
-            entry.put("productId", item.quote().productId());
+            entry.put("productId", prodId);
             if (item.quote().categoryId() != null) {
                 entry.put("categoryId", item.quote().categoryId());
             }

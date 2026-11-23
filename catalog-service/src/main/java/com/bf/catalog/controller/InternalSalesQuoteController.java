@@ -143,6 +143,9 @@ public class InternalSalesQuoteController {
             vatRate = new BigDecimal("8");
         }
 
+        // Note: prepAreaId on products is legacy (P0). Prep area routing is owned exclusively by
+        // kitchen-service US-39 branch mappings (/internal/v1/kitchen/route-items).
+        // Kept here only as a fallback for unmigrated clients.
         UUID prepAreaId = product.getPrepAreaId();
         if (prepAreaId == null) {
             prepAreaId = UUID.nameUUIDFromBytes(("default-prep-area-" + tenantId).getBytes(StandardCharsets.UTF_8));

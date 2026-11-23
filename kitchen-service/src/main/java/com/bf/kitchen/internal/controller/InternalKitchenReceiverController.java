@@ -16,6 +16,7 @@ import com.bf.kitchen.repository.KitchenInboxRepository;
 import com.bf.kitchen.repository.KitchenTicketRepository;
 import com.bf.kitchen.repository.PrepAreaRepository;
 import com.bf.kitchen.service.KdsStationHealthService;
+import com.bf.kitchen.service.PrepAreaMappingService;
 import com.bf.kitchen.websocket.KitchenEventPublisher;
 import com.bf.kitchen.websocket.KitchenRealtimeEvent;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
@@ -118,6 +119,7 @@ public class InternalKitchenReceiverController {
     private final KitchenEventPublisher eventPublisher;
     private final KitchenTicketMapper ticketMapper;
     private final KdsStationHealthService stationHealthService;
+    private final PrepAreaMappingService prepAreaMappingService;
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
     @Value("${kitchen.order-secret:kitchen-internal-secret}")
@@ -128,7 +130,7 @@ public class InternalKitchenReceiverController {
             KitchenInboxRepository inboxRepository,
             PrepAreaRepository prepAreaRepository,
             KitchenEventPublisher eventPublisher) {
-        this(ticketRepository, inboxRepository, prepAreaRepository, eventPublisher, new KitchenTicketMapper(), null);
+        this(ticketRepository, inboxRepository, prepAreaRepository, eventPublisher, new KitchenTicketMapper(), null, null);
     }
 
     @Autowired
@@ -138,13 +140,15 @@ public class InternalKitchenReceiverController {
             PrepAreaRepository prepAreaRepository,
             KitchenEventPublisher eventPublisher,
             KitchenTicketMapper ticketMapper,
-            @Autowired(required = false) KdsStationHealthService stationHealthService) {
+            @Autowired(required = false) KdsStationHealthService stationHealthService,
+            @Autowired(required = false) PrepAreaMappingService prepAreaMappingService) {
         this.ticketRepository = ticketRepository;
         this.inboxRepository = inboxRepository;
         this.prepAreaRepository = prepAreaRepository;
         this.eventPublisher = eventPublisher;
         this.ticketMapper = ticketMapper != null ? ticketMapper : new KitchenTicketMapper();
         this.stationHealthService = stationHealthService;
+        this.prepAreaMappingService = prepAreaMappingService;
     }
 
     @Operation(summary = "Receive dine-in ticket batch (Internal)")
@@ -449,9 +453,27 @@ public class InternalKitchenReceiverController {
         }
 
         PrepArea prepArea = prepAreaRepository.findByIdAndBranchId(prepAreaId, branchId)
-                .or(() -> prepAreaRepository.findById(prepAreaId))
-                .or(() -> prepAreaRepository.findByBranchIdAndIsDefaultTrueAndIsActiveTrue(branchId))
-                .orElseThrow(() -> new ResourceNotFoundException("No valid prep area found for id: " + prepAreaId));
+                .orElseGet(() -> {
+                    // When prepAreaId is not found for this branch (e.g. catalog/legacy unmapped fallback),
+                    // resolve via branch-specific US-39 mapping based on items
+                    if (prepAreaMappingService != null && items != null) {
+                        for (var item : items) {
+                            if (item.quote() instanceof Map<?, ?> qMap) {
+                                UUID prodId = parseUuid(qMap.get("productId"));
+                                UUID catId = parseUuid(qMap.get("categoryId"));
+                                if (prodId != null || catId != null) {
+                                    try {
+                                        return prepAreaMappingService.resolvePrepArea(branchId, prodId, catId);
+                                    } catch (Exception ignored) {}
+                                }
+                            }
+                        }
+                    }
+                    return prepAreaRepository.findByBranchIdAndIsDefaultTrueAndIsActiveTrue(branchId)
+                            .orElseGet(() -> prepAreaRepository.findByBranchIdAndIsActiveTrue(branchId).stream()
+                                    .findFirst()
+                                    .orElseThrow(() -> new ResourceNotFoundException("No valid prep area found for branch: " + branchId)));
+                });
 
         KitchenOrderType resolvedOrderType = "TAKEAWAY".equalsIgnoreCase(orderType)
                 ? KitchenOrderType.TAKEAWAY
@@ -652,6 +674,16 @@ public class InternalKitchenReceiverController {
             parts.add("Ghi chú: " + event.note());
         }
         return parts.isEmpty() ? "Cập nhật món" : String.join(" | ", parts);
+    }
+
+    private UUID parseUuid(Object value) {
+        if (value == null) return null;
+        if (value instanceof UUID u) return u;
+        try {
+            return UUID.fromString(value.toString());
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
     }
 
     private void validateSecret(String supplied) {
