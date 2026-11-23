@@ -26,9 +26,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -142,6 +144,7 @@ class OrderPaymentPostgresTest {
                         + schema
                         + ".cashflow_inbox TO "
                         + role);
+        root.execute("GRANT SELECT,INSERT,UPDATE ON " + schema + ".cash_shifts TO " + role);
         root.execute("GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA " + schema + " TO " + role);
         app =
                 new SpringApplicationBuilder(CashflowServiceApplication.class)
@@ -152,6 +155,8 @@ class OrderPaymentPostgresTest {
                                 "--spring.datasource.password=" + runtimePassword,
                                 "--spring.flyway.enabled=false",
                                 "--cashflow.order-secret=" + secret,
+                                "--security.internal.secret-key=" + secret,
+                                "--server.address=127.0.0.1",
                                 "--cashflow.inventory-secret=qa-expense-only",
                                 "--logging.level.root=WARN");
         service = app.getBean(CashShiftService.class);
@@ -163,7 +168,7 @@ class OrderPaymentPostgresTest {
 
     @BeforeEach
     void clear() {
-        root.execute("TRUNCATE " + schema + ".cashflow_inbox," + schema + ".cashbook_entries");
+        root.execute("TRUNCATE " + schema + ".cashflow_inbox," + schema + ".cashbook_entries," + schema + ".cash_shifts");
     }
 
     @AfterAll
@@ -489,5 +494,96 @@ class OrderPaymentPostgresTest {
                 a.eventId());
         assertThat(post(a.alias()).statusCode()).isEqualTo(200);
         assertThat(count("cashbook_entries")).isEqualTo(1);
+    }
+
+    private static void seedShift(UUID rowTenant, UUID rowBranch, UUID id) {
+        root.update("INSERT INTO " + schema + ".cash_shifts(shift_id,tenant_id,branch_id,opened_by) VALUES (?,?,?,?)",
+                id, rowTenant, rowBranch, UUID.randomUUID());
+    }
+
+    private static HttpRequest.Builder shiftRequest(String path, String userRole, UUID scopedTenant, UUID scopedBranch) {
+        var request = HttpRequest.newBuilder(URI.create(base + path))
+                .timeout(Duration.ofSeconds(15))
+                .header("X-Tenant-Id", scopedTenant.toString())
+                .header("X-Branch-Id", scopedBranch.toString());
+        if (userRole != null) {
+            request.header("X-Internal-Secret", secret)
+                    .header("X-User-Id", UUID.randomUUID().toString()).header("X-User-Role", userRole);
+        }
+        return request;
+    }
+
+    @Test
+    void anonymousShiftReadCannotSelectTenantAndBranch() throws Exception {
+        seedShift(tenant, branch, shift);
+        var response = client.send(shiftRequest("/api/v1/shifts/current", null, tenant, branch).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(401);
+    }
+
+    @Test
+    void verifiedShiftReadUsesDelegatedScopeAndRealNonOwnerRls() throws Exception {
+        seedShift(tenant, branch, shift);
+        UUID otherBranch = UUID.randomUUID(), otherTenant = UUID.randomUUID();
+        seedShift(tenant, otherBranch, UUID.randomUUID());
+        seedShift(otherTenant, branch, UUID.randomUUID());
+        for (String userRole : List.of("OWNER", "MANAGER", "CASHIER", "WAITER")) {
+            var response = client.send(shiftRequest("/api/v1/shifts/current?tenantId=" + otherTenant + "&branchId=" + otherBranch,
+                    userRole, tenant, branch).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(json.readTree(response.body()).at("/data/shiftId").asText()).isEqualTo(shift.toString());
+        }
+        var denied = shiftRequest("/api/v1/shifts/current", "CASHIER", otherTenant, otherBranch)
+                .setHeader("X-Internal-Secret", "wrong-qa-secret");
+        assertThat(client.send(denied.GET().build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(401);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM cash_shifts", Integer.class)).isZero();
+        tx.execute(status -> {
+            jdbc.queryForObject("select set_config('app.tenant_id',?,true)", String.class, tenant.toString());
+            jdbc.queryForObject("select set_config('app.branch_id',?,true)", String.class, branch.toString());
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM cash_shifts", Integer.class)).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM cash_shifts WHERE tenant_id=? OR branch_id=?",
+                    Integer.class, otherTenant, otherBranch)).isZero();
+            return null;
+        });
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema + ".cash_shifts", Integer.class)).isEqualTo(3);
+    }
+
+    @Test
+    void waiterReadCannotOpenOrCloseShifts() throws Exception {
+        seedShift(tenant, branch, shift);
+        assertThat(client.send(shiftRequest("/api/v1/shifts/current", "WAITER", tenant, branch).GET().build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(200);
+        var open = shiftRequest("/api/v1/shifts/open", "WAITER", tenant, UUID.randomUUID())
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString("{}"));
+        var close = shiftRequest("/api/v1/shifts/" + shift + "/close", "WAITER", tenant, branch)
+                .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("actualCashBalance", 0))));
+        assertThat(client.send(open.build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(403);
+        assertThat(client.send(close.build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(403);
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema + ".cash_shifts", Integer.class)).isEqualTo(1);
+        assertThat(root.queryForObject("SELECT status FROM " + schema + ".cash_shifts WHERE shift_id=?", String.class, shift)).isEqualTo("OPEN");
+        assertThat(count("cashbook_entries")).isZero();
+        assertThat(count("cashflow_inbox")).isZero();
+    }
+
+    @Test
+    void existingOperatorOpenCloseAndInternalVerifyRemainCompatible() throws Exception {
+        for (String userRole : List.of("OWNER", "MANAGER", "CASHIER")) {
+            UUID activeBranch = UUID.randomUUID();
+            var open = shiftRequest("/api/v1/shifts/open", userRole, tenant, activeBranch)
+                    .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString("{}"));
+            var opened = client.send(open.build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(opened.statusCode()).isEqualTo(200);
+            UUID id = UUID.fromString(json.readTree(opened.body()).at("/data/shiftId").asText());
+            var verify = HttpRequest.newBuilder(URI.create(base + "/internal/cashflow/verify-shift"))
+                    .timeout(Duration.ofSeconds(15)).header("Content-Type", "application/json")
+                    .header("X-Internal-Secret", secret).header("X-Tenant-Id", tenant.toString())
+                    .header("X-Branch-Id", activeBranch.toString())
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("shiftId", id))));
+            assertThat(client.send(verify.build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(200);
+            var close = shiftRequest("/api/v1/shifts/" + id + "/close", userRole, tenant, activeBranch)
+                    .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("actualCashBalance", 0))));
+            assertThat(client.send(close.build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(200);
+            assertThat(root.queryForObject("SELECT status FROM " + schema + ".cash_shifts WHERE shift_id=?", String.class, id)).isEqualTo("CLOSED");
+        }
     }
 }
