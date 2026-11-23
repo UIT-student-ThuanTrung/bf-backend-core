@@ -4,9 +4,13 @@ import com.bf.table.dto.event.TableLockEvent;
 import com.bf.table.dto.event.TableStatusChangedMessage;
 import com.bf.table.dto.event.TableUnlockEvent;
 import com.bf.table.entity.DiningTable;
+import com.bf.table.dto.response.DiningTableResponse;
 import com.bf.table.entity.enums.TableStatus;
 import com.bf.table.mapper.TableMapper;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.AfterEach;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.mapstruct.factory.Mappers;
 import org.mockito.ArgumentCaptor;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -14,8 +18,14 @@ import org.springframework.messaging.simp.SimpMessagingTemplate;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.ArgumentMatchers.any;
 
 class TableRealtimePublisherTest {
     private final SimpMessagingTemplate messaging = mock(SimpMessagingTemplate.class);
@@ -56,5 +66,53 @@ class TableRealtimePublisherTest {
         assertThat(locked.branchId()).isEqualTo(branch);
         assertThat(unlocked.tenantId()).isEqualTo(tenant);
         assertThat(unlocked.branchId()).isEqualTo(branch);
+    }
+
+    @AfterEach void cleanSynchronization() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
+        TransactionSynchronizationManager.setActualTransactionActive(false);
+    }
+    private DiningTableResponse snapshot() {
+        return Mappers.getMapper(TableMapper.class).toTableResponse(DiningTable.builder().id(tableId)
+                .tenantId(tenant).branchId(branch).tableCode("T1").status(TableStatus.AVAILABLE).build());
+    }
+    private void beginSynchronization() {
+        TransactionSynchronizationManager.initSynchronization();
+        TransactionSynchronizationManager.setActualTransactionActive(true);
+    }
+    @Test void statusWaitsForSuccessfulCommit() {
+        beginSynchronization();publisher.broadcastTableChange(snapshot());verifyNoInteractions(messaging);
+        TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit);
+        verify(messaging).convertAndSend(eq(topic),any(Object.class));
+    }
+    @Test void rollbackCompletionNeverPublishesStatus() {
+        beginSynchronization();publisher.broadcastTableChange(snapshot());
+        TransactionSynchronizationManager.getSynchronizations().forEach(s->s.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+        verifyNoInteractions(messaging);
+    }
+    @Test void synchronizationWithoutActualTransactionKeepsImmediateBehavior() {
+        TransactionSynchronizationManager.initSynchronization();publisher.broadcastTableChange(snapshot());
+        verify(messaging).convertAndSend(eq(topic),any(Object.class));
+        assertThat(TransactionSynchronizationManager.getSynchronizations()).isEmpty();
+    }
+    @Test void actualTransactionWithoutSynchronizationDoesNotPublishEarly() {
+        TransactionSynchronizationManager.setActualTransactionActive(true);publisher.broadcastTableChange(snapshot());
+        verifyNoInteractions(messaging);
+    }
+    @Test void redisLockNotificationsStayImmediateDuringDatabaseRollback() {
+        beginSynchronization();
+        publisher.broadcastTableLocked(tenant,branch,tableId,"cashier");publisher.broadcastTableUnlocked(tenant,branch,tableId);
+        verify(messaging,times(2)).convertAndSend(eq(topic),any(Object.class));
+        TransactionSynchronizationManager.getSynchronizations().forEach(s->s.afterCompletion(TransactionSynchronization.STATUS_ROLLED_BACK));
+        verify(messaging,times(2)).convertAndSend(eq(topic),any(Object.class));
+    }
+    @Test void transportFailureAfterCommitDoesNotEscapeCallback() {
+        doThrow(new IllegalStateException("qa broker unavailable")).when(messaging).convertAndSend(eq(topic),any(Object.class));
+        beginSynchronization();publisher.broadcastTableChange(snapshot());
+        assertThatCode(()->TransactionSynchronizationManager.getSynchronizations().forEach(TransactionSynchronization::afterCommit))
+                .doesNotThrowAnyException();
+        verify(messaging).convertAndSend(eq(topic),any(Object.class));
     }
 }
