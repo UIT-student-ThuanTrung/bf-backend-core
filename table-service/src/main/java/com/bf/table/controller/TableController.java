@@ -11,6 +11,7 @@ import com.bf.table.dto.response.TableLockResponse;
 import com.bf.table.dto.response.TableOverviewResponse;
 import com.bf.table.dto.response.TableQrResponse;
 import com.bf.table.service.TableService;
+import com.bf.table.service.TableLockService.LockStoreUnavailableException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -21,7 +22,17 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 import java.util.UUID;
@@ -118,7 +129,7 @@ public class TableController {
         return ResponseEntity.ok(ApiResponse.success(response, "Table status updated successfully"));
     }
 
-    @Operation(summary = "Temporary table soft-lock", description = "Prevents two cashiers from opening the same table concurrently. TTL 60s with heartbeat extension.")
+    @Operation(summary = "Temporary table soft-lock", description = "Advisory lock owned by the verified user. Client lockedBy is compatibility input. TTL defaults to60s;renew via the same endpoint.503 means the Redis outcome is unknown.")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'CASHIER', 'WAITER')")
     @PostMapping(value = "/{id}/lock", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<TableLockResponse>> lockTable(
@@ -133,7 +144,7 @@ public class TableController {
         return ResponseEntity.ok(ApiResponse.success(response, response.message()));
     }
 
-    @Operation(summary = "Release table lock (Unlock)", description = "Releases table lock when cashier closes popup or cancels table selection.")
+    @Operation(summary = "Release table lock (Unlock)", description = "Releases only the verified user own lock. Optional lockedBy is not authority. Missing lock is idempotent;503 means the outcome is unknown.")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'CASHIER', 'WAITER')")
     @DeleteMapping(value = "/{id}/lock", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<Void>> unlockTable(
@@ -142,5 +153,10 @@ public class TableController {
             @RequestParam(value = "branchId", required = false) UUID branchId) {
         tableService.unlockTable(id, lockedBy, branchId);
         return ResponseEntity.ok(ApiResponse.success(null, "Table unlocked successfully"));
+    }
+    @ExceptionHandler(LockStoreUnavailableException.class)
+    public ResponseEntity<ApiResponse<Void>> lockOutcomeUnknown(LockStoreUnavailableException failure) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .body(ApiResponse.error(HttpStatus.SERVICE_UNAVAILABLE.value(), failure.getMessage()));
     }
 }

@@ -15,6 +15,35 @@ permissions:
   contents: read
 
 jobs:
+  required-table-lock-redis:
+    name: Required Redis table locks (zero skips)
+    needs: detect-changes
+    if: contains(needs.detect-changes.outputs.matrix, '"table-service"') || needs.detect-changes.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable wrapper
+        run: chmod +x gradlew
+      - name: Verify isolated Redis fixture safety
+        shell: pwsh
+        run: ./infra/tests/test-required-table-lock-redis.ps1
+      - name: Run required actual HTTP and Redis ownership suite
+        shell: pwsh
+        run: ./infra/test-required-table-lock-redis.ps1 -JavaHome $env:JAVA_HOME -GradleUserHome "$HOME/.gradle" -Online
+      - name: Upload redacted Redis evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: table-lock-redis-results
+          path: build/qip-lock-redis/
+          if-no-files-found: error
+          retention-days: 7
+
   security-scan:
     name: Secret Scanning (TruffleHog)
     runs-on: ubuntu-latest
