@@ -7,12 +7,23 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 @Repository
 public interface KitchenTicketRepository extends JpaRepository<KitchenTicket, UUID> {
+
+    Optional<KitchenTicket> findByIdAndTenantIdAndBranchId(UUID id, UUID tenantId, UUID branchId);
+
+    @Query("select t from KitchenTicket t where t.tenantId=:tenant and t.branchId=:branch and (:station is null or t.prepArea.id=:station) order by t.receivedAt asc")
+    List<KitchenTicket> findScopedTickets(@Param("tenant") UUID tenant, @Param("branch") UUID branch,
+            @Param("station") UUID station);
+
+    @Query("select t from KitchenTicket t where t.tenantId=:tenant and t.branchId=:branch and t.prepArea.id in :stations order by t.receivedAt asc")
+    List<KitchenTicket> findByTenantIdAndBranchIdAndPrepAreaIdInOrderByReceivedAtAsc(
+            @Param("tenant") UUID tenantId, @Param("branch") UUID branchId, @Param("stations") Collection<UUID> stations);
 
     Optional<KitchenTicket> findByIdAndBranchId(UUID id, UUID branchId);
 

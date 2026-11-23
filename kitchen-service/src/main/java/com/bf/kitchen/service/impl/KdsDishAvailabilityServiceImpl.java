@@ -12,12 +12,13 @@ import com.bf.kitchen.dto.response.DishAvailabilityResponse;
 import com.bf.kitchen.dto.response.PrepAreaDishStatusResponse;
 import com.bf.kitchen.entity.PrepArea;
 import com.bf.kitchen.entity.PrepAreaProductMapping;
+import com.bf.kitchen.entity.enums.PrepTargetType;
 import com.bf.kitchen.repository.PrepAreaProductMappingRepository;
 import com.bf.kitchen.repository.PrepAreaRepository;
+import com.bf.kitchen.security.KitchenScopeGuard;
 import com.bf.kitchen.service.KdsDishAvailabilityService;
 import com.bf.kitchen.websocket.KitchenEventPublisher;
 import com.bf.kitchen.websocket.KitchenRealtimeEvent;
-import com.bf.kitchen.entity.enums.PrepTargetType;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -34,6 +35,7 @@ import java.util.UUID;
 @Slf4j
 public class KdsDishAvailabilityServiceImpl implements KdsDishAvailabilityService {
 
+    private final KitchenScopeGuard scopeGuard;
     private final CatalogIntegrationClient catalogClient;
     private final OrderIntegrationClient orderClient;
     private final KitchenEventPublisher eventPublisher;
@@ -43,6 +45,8 @@ public class KdsDishAvailabilityServiceImpl implements KdsDishAvailabilityServic
     @Override
     public DishAvailabilityResponse markDishOutOfStock(
             UUID branchId, UUID productId, MarkDishOutOfStockRequest request, UUID actorId, String actorName) {
+        actorId = scopeGuard.actor(branchId, "OWNER", "MANAGER", "KITCHEN");
+        scopeGuard.product(branchId, productId, true);
 
         UUID tenantId = TenantContextHolder.requireTenantId();
         log.info("[KDS OUT OF STOCK] Actor '{}' ({}) reporting product '{}' out of stock in branch '{}'",
@@ -120,6 +124,8 @@ public class KdsDishAvailabilityServiceImpl implements KdsDishAvailabilityServic
     @Override
     public DishAvailabilityResponse resumeDish(
             UUID branchId, UUID productId, UUID actorId, String actorName) {
+        actorId = scopeGuard.actor(branchId, "OWNER", "MANAGER", "KITCHEN");
+        scopeGuard.product(branchId, productId, true);
 
         UUID tenantId = TenantContextHolder.requireTenantId();
         log.info("[KDS RESUME DISH] Actor '{}' ({}) resuming product '{}' in branch '{}'",
@@ -186,6 +192,7 @@ public class KdsDishAvailabilityServiceImpl implements KdsDishAvailabilityServic
         TenantContextHolder.requireTenantId();
         PrepArea prepArea = prepAreaRepository.findByIdAndBranchId(prepAreaId, branchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Prep area not found with ID: " + prepAreaId + " in branch: " + branchId));
+        scopeGuard.station(branchId, prepArea);
         String prepAreaName = prepArea.getAreaName();
 
         List<PrepAreaProductMapping> mappings = mappingRepository.findByBranchIdAndPrepAreaId(branchId, prepAreaId);
@@ -223,6 +230,7 @@ public class KdsDishAvailabilityServiceImpl implements KdsDishAvailabilityServic
 
     @Override
     public DishAvailabilityResponse getDishAvailability(UUID branchId, UUID productId) {
+        scopeGuard.product(branchId, productId, false);
         Optional<BranchAvailabilityClientDto> avail = catalogClient.getBranchAvailability(productId, branchId);
         if (avail.isEmpty()) {
             throw new ResourceNotFoundException("Product not found in catalog-service for ID: " + productId);

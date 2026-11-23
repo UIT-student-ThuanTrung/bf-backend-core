@@ -3,6 +3,7 @@ package com.bf.common.security;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.security.access.AccessDeniedException;
@@ -21,6 +22,18 @@ class BranchSecurityResolverTest {
 
     private final UUID branchA = UUID.randomUUID();
     private final UUID branchB = UUID.randomUUID();
+
+    @BeforeEach
+    void verifiedTenant() {
+        TenantContextHolder.setTenantId(UUID.randomUUID());
+    }
+
+    @Test
+    void branchWithoutTenantIsNotAnExplicitServiceScope() {
+        TenantContextHolder.clear();
+        TenantContextHolder.setBranchId(branchA);
+        assertThatThrownBy(() -> BranchSecurityResolver.resolveBranchId(branchA)).isInstanceOf(AccessDeniedException.class);
+    }
 
     @AfterEach
     void tearDown() {
@@ -60,33 +73,30 @@ class BranchSecurityResolverTest {
     }
 
     @Test
-    @DisplayName("UT-04: Cho phép OWNER (quản trị chuỗi) truy cập chi nhánh bất kỳ")
-    void shouldAllowAccess_WhenOwnerRequestsDifferentBranch() {
+    @DisplayName("UT-04: OWNER role alone cannot authorize another branch")
+    void shouldDenyRoleOnlyOwnerCrossBranch() {
         TenantContextHolder.setBranchId(branchA);
         setAuthentication("ROLE_OWNER");
 
-        UUID resolved = BranchSecurityResolver.resolveBranchId(branchB);
-        assertThat(resolved).isEqualTo(branchB);
+        assertThatThrownBy(() -> BranchSecurityResolver.resolveBranchId(branchB)).isInstanceOf(AccessDeniedException.class);
     }
 
     @Test
-    @DisplayName("UT-05: Cho phép ADMIN (quản trị chuỗi) truy cập chi nhánh bất kỳ")
-    void shouldAllowAccess_WhenAdminRequestsDifferentBranch() {
+    @DisplayName("UT-05: ADMIN role alone cannot authorize another branch")
+    void shouldDenyRoleOnlyAdminCrossBranch() {
         TenantContextHolder.setBranchId(branchA);
         setAuthentication("ROLE_ADMIN");
 
-        UUID resolved = BranchSecurityResolver.resolveBranchId(branchB);
-        assertThat(resolved).isEqualTo(branchB);
+        assertThatThrownBy(() -> BranchSecurityResolver.resolveBranchId(branchB)).isInstanceOf(AccessDeniedException.class);
     }
 
     @Test
-    @DisplayName("UT-06: Cho phép SUPER_ADMIN truy cập chi nhánh bất kỳ")
-    void shouldAllowAccess_WhenSuperAdminRequestsDifferentBranch() {
+    @DisplayName("UT-06: SUPER_ADMIN role alone cannot authorize another branch")
+    void shouldDenyRoleOnlySuperAdminCrossBranch() {
         TenantContextHolder.setBranchId(branchA);
         setAuthentication("ROLE_SUPER_ADMIN");
 
-        UUID resolved = BranchSecurityResolver.resolveBranchId(branchB);
-        assertThat(resolved).isEqualTo(branchB);
+        assertThatThrownBy(() -> BranchSecurityResolver.resolveBranchId(branchB)).isInstanceOf(AccessDeniedException.class);
     }
 
     @Test
@@ -96,15 +106,13 @@ class BranchSecurityResolverTest {
         TenantContextHolder.setSystemScope(true);
         setAuthentication("STAFF");
 
-        UUID resolved = BranchSecurityResolver.resolveBranchId(branchB);
-        assertThat(resolved).isEqualTo(branchB);
+        assertThat(BranchSecurityResolver.resolveBranchId(branchB)).isEqualTo(branchB);
     }
 
     @Test
-    @DisplayName("UT-08: Trả về param branch khi context branch chưa có (ví dụ gọi internal)")
-    void shouldReturnParamBranch_WhenContextBranchIsNull() {
-        UUID resolved = BranchSecurityResolver.resolveBranchId(branchA);
-        assertThat(resolved).isEqualTo(branchA);
+    @DisplayName("UT-08: Missing context cannot be replaced by a request parameter")
+    void shouldDenyParamBranch_WhenContextBranchIsNull() {
+        assertThatThrownBy(() -> BranchSecurityResolver.resolveBranchId(branchA)).isInstanceOf(AccessDeniedException.class);
     }
 
     @Test
