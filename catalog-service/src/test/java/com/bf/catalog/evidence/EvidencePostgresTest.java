@@ -2,25 +2,50 @@ package com.bf.catalog.evidence;
 
 import com.bf.catalog.CatalogServiceApplication;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.zaxxer.hikari.*;
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
+import java.io.ByteArrayOutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
-import java.net.http.*;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.sql.Timestamp;
-import java.time.*;
-import java.util.*;
-import java.util.concurrent.*;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.flywaydb.core.Flyway;
-import org.junit.jupiter.api.*;
+import org.hibernate.resource.jdbc.spi.StatementInspector;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import static org.assertj.core.api.Assertions.*;
-import static com.bf.catalog.evidence.EvidenceJson.*;
+
+import static com.bf.catalog.evidence.EvidenceJson.object;
+import static com.bf.catalog.evidence.EvidenceJson.stored;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** Real PostgreSQL + real TCP, never a business database. Non-owner login for every runtime assertion. */
 @EnabledIfEnvironmentVariable(named="CATALOG_TEST_JDBC_URL",matches=".*[/]catalog_evidence_test([?].*)?")
@@ -52,7 +77,7 @@ class EvidencePostgresTest {
         root.execute("grant update on "+schema+".catalog_evidence_requests to "+role);
         var args=new ArrayList<>(List.of("--server.port=0","--spring.datasource.url="+System.getenv("CATALOG_TEST_JDBC_URL")+"?currentSchema="+schema,
             "--spring.datasource.username="+role,"--spring.datasource.password="+password,"--spring.datasource.driver-class-name=org.postgresql.Driver","--spring.jpa.hibernate.ddl-auto=none",
-            "--spring.jpa.show-sql=false","--spring.flyway.enabled=false","--security.internal.secret-key="+gatewaySecret,"--catalog.evidence.storage-attempts=4"));
+            "--spring.jpa.show-sql=false","--spring.jpa.open-in-view=false","--spring.jpa.properties.hibernate.session_factory.statement_inspector=com.bf.catalog.evidence.EvidencePostgresTest$OwnerQuerySqlInspector","--spring.flyway.enabled=false","--security.internal.secret-key="+gatewaySecret,"--catalog.evidence.storage-attempts=4"));
         grant(args,0,secret,"RECIPE_CATALOG_CAPTURE,RECIPE_CATALOG_CLAIM,RECIPE_CATALOG_READ",true);
         grant(args,1,readSecret,"RECIPE_CATALOG_READ",true);grant(args,2,disabledSecret,"RECIPE_CATALOG_READ",false);
         grant(args,3,rotatedSecret,"RECIPE_CATALOG_CAPTURE,RECIPE_CATALOG_CLAIM,RECIPE_CATALOG_READ",true);
@@ -179,12 +204,12 @@ class EvidencePostgresTest {
     }
     @Test void directNonOwnerRlsAndImmutableHistoryAreEnforced(){
         var r=service.capture(SCOPE,capture());assertThat(db.queryForObject("select count(*) from catalog_owner_evidence",Integer.class)).isZero();
-        assertThatThrownBy(()->db.update("insert into catalog_evidence_requests(tenant_id,branch_id,request_id,request_hash,canonical_request) values(?,?,?,?,'{}')",TENANT,BRANCH,UUID.randomUUID(),"a".repeat(64))).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThatThrownBy(()->db.update("insert into catalog_evidence_requests(tenant_id,branch_id,request_id,request_hash,canonical_request) values(?,?,?,?,'{}')",TENANT,BRANCH,UUID.randomUUID(),"a".repeat(64))).isInstanceOf(DataAccessException.class);
         tx.execute(s->{db.queryForObject("select set_config('bf.evidence_tenant',?,true)",String.class,TENANT.toString());db.queryForObject("select set_config('bf.evidence_branch',?,true)",String.class,OTHER_BRANCH.toString());assertThat(db.queryForObject("select count(*) from catalog_owner_evidence",Integer.class)).isZero();return null;});
         fails("EVIDENCE_NOT_FOUND",()->service.get(new EvidenceSettings.Scope(TENANT,OTHER_BRANCH),evidence(r)));
-        assertThatThrownBy(()->root.update("update "+schema+".catalog_owner_evidence set canonical_json='{}' where evidence_id=?",evidence(r))).isInstanceOf(org.springframework.dao.DataAccessException.class);
-        assertThatThrownBy(()->root.execute("truncate "+schema+".catalog_evidence_claims")).isInstanceOf(org.springframework.dao.DataAccessException.class);
-        assertThatThrownBy(()->root.update("delete from "+schema+".catalog_owner_evidence where evidence_id=?",evidence(r))).isInstanceOf(org.springframework.dao.DataAccessException.class);
+        assertThatThrownBy(()->root.update("update "+schema+".catalog_owner_evidence set canonical_json='{}' where evidence_id=?",evidence(r))).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(()->root.execute("truncate "+schema+".catalog_evidence_claims")).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(()->root.update("delete from "+schema+".catalog_owner_evidence where evidence_id=?",evidence(r))).isInstanceOf(DataAccessException.class);
     }
     @Test void tcpCaptureReadClaimRecoveryAndConditionalGet()throws Exception{
         var input=capture();var response=call("POST",EvidenceSecurity.ROOT,secret,BRANCH,input.toString());assertThat(response.statusCode()).isEqualTo(201);
@@ -216,15 +241,15 @@ class EvidencePostgresTest {
     // A proxy forwards the real request to the real server, observes the committed
     // response, then closes its downstream socket without returning an HTTP ACK.
     void loseAck(String path,String body,String... headers)throws Exception{
-        try(var listener=new java.net.ServerSocket(0,1,java.net.InetAddress.getLoopbackAddress());var pool=Executors.newSingleThreadExecutor()){
+        try(var listener=new ServerSocket(0,1,InetAddress.getLoopbackAddress());var pool=Executors.newSingleThreadExecutor()){
             var forwarded=pool.submit(()->{try(var downstream=listener.accept()){
-                var stream=downstream.getInputStream();var received=new java.io.ByteArrayOutputStream();int ch;
+                var stream=downstream.getInputStream();var received=new ByteArrayOutputStream();int ch;
                 while((ch=stream.read())!=-1){received.write(ch);if(received.toString(StandardCharsets.US_ASCII).endsWith("\r\n\r\n"))break;}
                 String head=received.toString(StandardCharsets.US_ASCII);int length=Integer.parseInt(head.split("Content-Length: ")[1].split("\r\n")[0]);
                 String actual=new String(stream.readNBytes(length),StandardCharsets.UTF_8);
                 return call("POST",path,secret,BRANCH,actual,headers).statusCode();
             }});
-            try(var client=new java.net.Socket(java.net.InetAddress.getLoopbackAddress(),listener.getLocalPort())){
+            try(var client=new Socket(InetAddress.getLoopbackAddress(),listener.getLocalPort())){
                 client.setSoTimeout(15000);byte[] bytes=body.getBytes(StandardCharsets.UTF_8);
                 client.getOutputStream().write(("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: "+bytes.length+"\r\n\r\n").getBytes(StandardCharsets.US_ASCII));client.getOutputStream().write(bytes);client.getOutputStream().flush();
                 assertThat(client.getInputStream().read()).isEqualTo(-1);
@@ -250,8 +275,8 @@ class EvidencePostgresTest {
     @Test void validScopeCannotInsertForeignBranchAndTerminalLedgerCannotChange(){
         var input=capture();service.capture(SCOPE,input);
         assertThatThrownBy(()->tx.execute(s->{db.queryForObject("select set_config('bf.evidence_tenant',?,true)",String.class,TENANT.toString());db.queryForObject("select set_config('bf.evidence_branch',?,true)",String.class,BRANCH.toString());
-            return db.update("insert into catalog_evidence_requests(tenant_id,branch_id,request_id,request_hash,canonical_request) values(?,?,?,?,'{}')",TENANT,OTHER_BRANCH,UUID.randomUUID(),"a".repeat(64));})).isInstanceOf(org.springframework.dao.DataAccessException.class);
-        assertThatThrownBy(()->root.update("update "+schema+".catalog_evidence_requests set state='RECEIVED',evidence_id=null where request_id=?",UUID.fromString(input.path("requestId").asText()))).isInstanceOf(org.springframework.dao.DataAccessException.class);
+            return db.update("insert into catalog_evidence_requests(tenant_id,branch_id,request_id,request_hash,canonical_request) values(?,?,?,?,'{}')",TENANT,OTHER_BRANCH,UUID.randomUUID(),"a".repeat(64));})).isInstanceOf(DataAccessException.class);
+        assertThatThrownBy(()->root.update("update "+schema+".catalog_evidence_requests set state='RECEIVED',evidence_id=null where request_id=?",UUID.fromString(input.path("requestId").asText()))).isInstanceOf(DataAccessException.class);
         assertThat(db.queryForObject("select count(*) from catalog_evidence_requests",Integer.class)).isZero();
     }
     @Test void freshV4MigrationCreatesNoEvidence(){
@@ -280,4 +305,132 @@ class EvidencePostgresTest {
         assertThat(stored(first.body()).get("data")).isEqualTo(stored(rotated.body()).get("data"));
         assertThat(call("POST",EvidenceSecurity.ROOT,disabledSecret,BRANCH,input.toString()).statusCode()).isEqualTo(401);
     }
+
+    /** Observes actual Hibernate statements, including the HTTP server thread. */
+    public static class OwnerQuerySqlInspector implements StatementInspector {
+        private static volatile boolean capturing;
+        private static final List<Boolean> observations = new CopyOnWriteArrayList<>();
+
+        @Override
+        public String inspect(String sql) {
+            if (capturing) {
+                observations.add(
+                        TransactionSynchronizationManager.isActualTransactionActive()
+                                && TransactionSynchronizationManager.isCurrentTransactionReadOnly());
+            }
+            return sql;
+        }
+    }
+
+    private HttpResponse<String> ownerQuery(UUID tenant, String type, UUID id, String credential) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port
+                + "/api/v1/products/recipe-owners/" + type + "/" + id))
+                .header("X-Tenant-Id", tenant.toString())
+                .header("X-User-Id", RECIPE_PRINCIPAL.toString());
+        if (credential != null) request.header("X-Internal-Secret", credential);
+        return http.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private Map<String, String> ownerQueryDatabaseSnapshot() {
+        var result = new LinkedHashMap<String, String>();
+        for (String table : List.of("categories", "products", "product_variants", "option_groups",
+                "option_items", "product_option_groups", "catalog_evidence_requests",
+                "catalog_owner_evidence", "catalog_evidence_claims", "catalog_evidence_audit")) {
+            result.put(table, root.queryForObject("select coalesce(jsonb_agg(j order by j::text)::text,'[]') "
+                    + "from (select to_jsonb(t) j from " + schema + "." + table + " t) snapshot", String.class));
+        }
+        return result;
+    }
+
+    @Test
+    void ownerQueryMaterializesReadOnlyGraphWithoutOsivAndDoesNotWrite() throws Exception {
+        var before = ownerQueryDatabaseSnapshot();
+        OwnerQuerySqlInspector.observations.clear();
+        OwnerQuerySqlInspector.capturing = true;
+        HttpResponse<String> response;
+        try {
+            response = ownerQuery(TENANT, "PRODUCT_VARIANT", variant, gatewaySecret);
+        } finally {
+            OwnerQuerySqlInspector.capturing = false;
+        }
+        assertThat(response.statusCode()).isEqualTo(200);
+        var result = stored(response.body()).path("data");
+        assertThat(result.path("ownerId").asText()).isEqualTo(variant.toString());
+        assertThat(result.path("productId").asText()).isEqualTo(product.toString());
+        assertThat(result.path("active").asBoolean()).isTrue();
+        assertThat(result.path("allowedOptionItemIds").get(0).asText()).isEqualTo(option.toString());
+        assertThat(result.at("/optionGroups/0/options/0/optionItemId").asText()).isEqualTo(option.toString());
+        assertThat(OwnerQuerySqlInspector.observations).isNotEmpty().containsOnly(true);
+        System.out.println("AR14 ownerQuery SQL statements=" + OwnerQuerySqlInspector.observations.size());
+        assertThat(ownerQueryDatabaseSnapshot()).isEqualTo(before);
+        assertThat(ownerQuery(TENANT, "OPTION_ITEM", option, gatewaySecret).statusCode()).isEqualTo(200);
+        assertThat(ownerQueryDatabaseSnapshot()).isEqualTo(before);
+    }
+
+    @Test
+    void ownerQueryRejectsCredentialsMissingAndForeignIdentitiesWithoutWrites() throws Exception {
+        var before = ownerQueryDatabaseSnapshot();
+        assertThat(ownerQuery(TENANT, "PRODUCT_VARIANT", variant, null).statusCode()).isEqualTo(401);
+        assertThat(ownerQuery(TENANT, "PRODUCT_VARIANT", variant, "invalid-qa-only").statusCode()).isEqualTo(401);
+        assertThat(ownerQuery(UUID.randomUUID(), "PRODUCT_VARIANT", variant, gatewaySecret).statusCode()).isEqualTo(404);
+        assertThat(ownerQuery(UUID.randomUUID(), "OPTION_ITEM", option, gatewaySecret).statusCode()).isEqualTo(404);
+        assertThat(ownerQuery(TENANT, "PRODUCT_VARIANT", UUID.randomUUID(), gatewaySecret).statusCode()).isEqualTo(404);
+        assertThat(ownerQuery(TENANT, "UNKNOWN", variant, gatewaySecret).statusCode()).isEqualTo(400);
+        assertThat(ownerQueryDatabaseSnapshot()).isEqualTo(before);
+        // A rejected/foreign call must not contaminate the next authenticated request.
+        assertThat(ownerQuery(TENANT, "PRODUCT_VARIANT", variant, gatewaySecret).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void ownerQueryPreservesLinkedActiveSelectionMetadataAndToppingSemantics() throws Exception {
+        UUID hidden = UUID.randomUUID(), plain = UUID.randomUUID();
+        root.update("insert into " + schema + ".option_items(id,tenant_id,option_group_id,item_code,item_name,is_active) values(?,?,?,?,?,false)",
+                hidden, TENANT, group, hidden.toString().substring(0, 20), "hidden");
+        root.update("insert into " + schema + ".option_items(id,tenant_id,option_group_id,item_code,item_name) values(?,?,?,?,?)",
+                plain, TENANT, group, plain.toString().substring(0, 20), "display");
+        root.update("update " + schema + ".option_groups set selection_type='MULTI',min_select=1,max_select=3,is_required=true where id=?", group);
+        var data = stored(ownerQuery(TENANT, "PRODUCT_VARIANT", variant, gatewaySecret).body()).path("data");
+        assertThat(data.path("allowedOptionItemIds").size()).isEqualTo(1);
+        assertThat(data.at("/optionGroups/0/options").size()).isEqualTo(2);
+        assertThat(data.at("/optionGroups/0/selectionType").asText()).isEqualTo("MULTI");
+        assertThat(data.at("/optionGroups/0/minSelect").asInt()).isEqualTo(1);
+        assertThat(data.at("/optionGroups/0/maxSelect").asInt()).isEqualTo(3);
+        assertThat(data.at("/optionGroups/0/required").asBoolean()).isTrue();
+        assertThat(ownerQuery(TENANT, "OPTION_ITEM", plain, gatewaySecret).statusCode()).isEqualTo(404);
+        var topping = stored(ownerQuery(TENANT, "OPTION_ITEM", option, gatewaySecret).body()).path("data");
+        assertThat(topping.path("productId").isNull()).isTrue();
+        assertThat(topping.path("optionGroups").isEmpty()).isTrue();
+        root.update("update " + schema + ".option_groups set is_active=false where id=?", group);
+        assertThat(stored(ownerQuery(TENANT, "PRODUCT_VARIANT", variant, gatewaySecret).body())
+                .at("/data/optionGroups").isEmpty()).isTrue();
+        assertThat(stored(ownerQuery(TENANT, "OPTION_ITEM", option, gatewaySecret).body())
+                .at("/data/active").asBoolean()).isFalse();
+    }
+
+    @Test
+    void ownerQueryPreservesExistingStatusPredicateWithoutApprovingQuotePolicy() throws Exception {
+        // Characterize this endpoint only: OUT_OF_STOCK != INACTIVE is existing legacy behavior.
+        root.update("update " + schema + ".products set status='OUT_OF_STOCK' where id=?", product);
+        assertThat(stored(ownerQuery(TENANT, "PRODUCT_VARIANT", variant, gatewaySecret).body())
+                .at("/data/active").asBoolean()).isTrue();
+        root.update("update " + schema + ".products set status='INACTIVE' where id=?", product);
+        assertThat(stored(ownerQuery(TENANT, "PRODUCT_VARIANT", variant, gatewaySecret).body())
+                .at("/data/active").asBoolean()).isFalse();
+        root.update("update " + schema + ".products set status='ACTIVE' where id=?", product);
+        root.update("update " + schema + ".product_variants set is_active=false where id=?", variant);
+        assertThat(stored(ownerQuery(TENANT, "PRODUCT_VARIANT", variant, gatewaySecret).body())
+                .at("/data/active").asBoolean()).isFalse();
+    }
+
+    @Test
+    void ownerQueryRejectsForeignRelatedProductAndGroup() throws Exception {
+        root.update("update " + schema + ".products set tenant_id=? where id=?", UUID.randomUUID(), product);
+        assertThat(ownerQuery(TENANT, "PRODUCT_VARIANT", variant, gatewaySecret).statusCode()).isEqualTo(404);
+        root.update("update " + schema + ".products set tenant_id=? where id=?", TENANT, product);
+        root.update("update " + schema + ".option_groups set tenant_id=? where id=?", UUID.randomUUID(), group);
+        assertThat(stored(ownerQuery(TENANT, "PRODUCT_VARIANT", variant, gatewaySecret).body())
+                .at("/data/optionGroups").isEmpty()).isTrue();
+        assertThat(ownerQuery(TENANT, "OPTION_ITEM", option, gatewaySecret).statusCode()).isEqualTo(404);
+    }
+
 }
