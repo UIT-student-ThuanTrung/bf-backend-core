@@ -13,6 +13,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -37,6 +39,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -44,6 +47,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import static com.bf.catalog.evidence.EvidenceJson.object;
 import static com.bf.catalog.evidence.EvidenceJson.stored;
+import static com.bf.catalog.evidence.EvidenceJson.canonical;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -98,6 +102,12 @@ class EvidencePostgresTest {
         if(root!=null){if(schema!=null)root.execute("drop schema if exists "+schema+" cascade");if(role!=null)root.execute("drop role if exists "+role);}if(admin!=null)admin.close();
     }
     EvidenceSettings settings(Duration window){return new EvidenceSettings(null,List.of(new EvidenceSettings.Admission(TENANT,BRANCH,"1","QA-explicit-only",Instant.EPOCH,window,true)),4);}
+    EvidenceService fixtureService(EvidenceSettings settings) {
+        return fixtureService(settings, new EvidenceGraphReader(db));
+    }
+    EvidenceService fixtureService(EvidenceSettings settings, EvidenceGraphReader graph) {
+        return new EvidenceService(new EvidenceRepository(db, graph), new EvidenceTransactions(db, settings), settings);
+    }
     @BeforeEach void fixture(){
         service=app.getBean(EvidenceService.class);product=UUID.randomUUID();variant=UUID.randomUUID();group=UUID.randomUUID();option=UUID.randomUUID();UUID category=UUID.randomUUID();
         root.update("insert into "+schema+".categories(id,tenant_id,category_code,category_name) values(?,?,?,?)",category,TENANT,category.toString().substring(0,20),"QA");
@@ -124,7 +134,7 @@ class EvidencePostgresTest {
     }
     @Test void lostCaptureResponseReplaysWithoutLiveGraphOrConfig(){
         var input=capture();var first=service.capture(SCOPE,input);root.update("update "+schema+".products set status='INACTIVE' where id=?",product);
-        var replay=new EvidenceService(db,new EvidenceSettings(null,null,null)).capture(SCOPE,input);
+        var replay=fixtureService(new EvidenceSettings(null,null,null)).capture(SCOPE,input);
         assertThat(replay.data()).isEqualTo(first.data());assertThat(replay.created()).isFalse();
         assertThat(service.get(SCOPE,evidence(first)).data()).isEqualTo(first.data());
         fails("OWNER_NOT_ELIGIBLE",()->service.capture(SCOPE,capture()));
@@ -132,7 +142,7 @@ class EvidencePostgresTest {
     @Test void rrSnapshotIsCoherentDuringCommittedGraphMutation(){
         var writerTx=new TransactionTemplate(new DataSourceTransactionManager(admin));
         var reader=new EvidenceGraphReader(db){@Override protected void afterVariantRead(){writerTx.execute(s->{root.update("update "+schema+".products set status='INACTIVE' where id=?",product);root.update("update "+schema+".option_items set is_active=false where id=?",option);return null;});}};
-        var receipt=new EvidenceService(db,settings(Duration.ofMinutes(1)),reader).capture(SCOPE,capture());
+        var receipt=fixtureService(settings(Duration.ofMinutes(1)),reader).capture(SCOPE,capture());
         var payload=stored(receipt.data().get("canonicalJson").toString());assertThat(payload.at("/ownerGraph/productStatus").asText()).isEqualTo("ACTIVE");
         assertThat(payload.at("/ownerGraph/groups/0/options/0/active").asBoolean()).isTrue();
         fails("OWNER_NOT_ELIGIBLE",()->service.capture(SCOPE,capture()));
@@ -159,15 +169,15 @@ class EvidencePostgresTest {
         b.put("quantity",2);fails("REQUEST_HASH_CONFLICT",()->service.capture(SCOPE,b));
     }
     @Test void missingAdmissionConfigFailsClosedAndCanRecoverSamePendingIdentity(){
-        var input=capture();var disabled=new EvidenceService(db,new EvidenceSettings(null,null,null));fails("EVIDENCE_ADMISSION_UNCONFIGURED",()->disabled.capture(SCOPE,input));
+        var input=capture();var disabled=fixtureService(new EvidenceSettings(null,null,null));fails("EVIDENCE_ADMISSION_UNCONFIGURED",()->disabled.capture(SCOPE,input));
         assertThat(service.capture(SCOPE,input).created()).isTrue();
     }
     @Test void expiredUnclaimedCannotBeClaimedButHistoryRemainsReadable(){
-        var input=capture();var shortWindow=new EvidenceService(db,settings(Duration.ofNanos(1000)));var r=shortWindow.capture(SCOPE,input);
+        var input=capture();var shortWindow=fixtureService(settings(Duration.ofNanos(1000)));var r=shortWindow.capture(SCOPE,input);
         fails("EVIDENCE_ADMISSION_EXPIRED",()->service.claim(SCOPE,evidence(r),claim(input,r),r.etag()));assertThat(service.get(SCOPE,evidence(r)).data()).isEqualTo(r.data());
     }
     @Test void lostClaimResponseRetriesAfterExpiryAndDoesNotRenewOrRelease(){
-        var input=capture();var shortWindow=new EvidenceService(db,settings(Duration.ofSeconds(2)));var r=shortWindow.capture(SCOPE,input);var c=claim(input,r);
+        var input=capture();var shortWindow=fixtureService(settings(Duration.ofSeconds(2)));var r=shortWindow.capture(SCOPE,input);var c=claim(input,r);
         var first=service.claim(SCOPE,evidence(r),c,r.etag());
         root.queryForObject("select pg_sleep(greatest(0,extract(epoch from (?::timestamptz-clock_timestamp())))+0.01)",Object.class,r.data().get("expiresAt"));
         var replay=service.claim(SCOPE,evidence(r),c,r.etag());assertThat(replay.created()).isFalse();assertThat(replay.data()).isEqualTo(first.data());
@@ -267,7 +277,7 @@ class EvidencePostgresTest {
     }
     @Test void transientGraphFailureLeavesNoPartialEvidenceAndRecoversSameIdentity(){
         var input=capture();var broken=new EvidenceGraphReader(db){@Override protected void afterVariantRead(){throw new EvidenceFailure(503,"AUTHORITY_UNAVAILABLE");}};
-        fails("AUTHORITY_UNAVAILABLE",()->new EvidenceService(db,settings(Duration.ofMinutes(1)),broken).capture(SCOPE,input));
+        fails("AUTHORITY_UNAVAILABLE",()->fixtureService(settings(Duration.ofMinutes(1)),broken).capture(SCOPE,input));
         assertThat(root.queryForObject("select state from "+schema+".catalog_evidence_requests where request_id=?",String.class,UUID.fromString(input.path("requestId").asText()))).isEqualTo("RECEIVED");
         assertThat(root.queryForObject("select count(*) from "+schema+".catalog_owner_evidence where request_id=?",Integer.class,UUID.fromString(input.path("requestId").asText()))).isZero();
         assertThat(service.capture(SCOPE,input).created()).isTrue();
@@ -304,6 +314,287 @@ class EvidencePostgresTest {
         assertThat(first.statusCode()).isEqualTo(201);assertThat(rotated.statusCode()).isEqualTo(200);
         assertThat(stored(first.body()).get("data")).isEqualTo(stored(rotated.body()).get("data"));
         assertThat(call("POST",EvidenceSecurity.ROOT,disabledSecret,BRANCH,input.toString()).statusCode()).isEqualTo(401);
+    }
+
+    @Test void captureAndClaimCommitIndependentlyOfAmbientRollback() {
+        var input = capture();
+        var captured = tx.execute(status -> {
+            db.queryForObject("select set_config('bf.evidence_tenant',?,true)", String.class, TENANT.toString());
+            db.queryForObject("select set_config('bf.evidence_branch',?,true)", String.class, OTHER_BRANCH.toString());
+            var receipt = service.capture(SCOPE, input);
+            assertThat(db.queryForObject("select current_setting('bf.evidence_branch')", String.class))
+                    .isEqualTo(OTHER_BRANCH.toString());
+            status.setRollbackOnly();
+            return receipt;
+        });
+        assertThat(service.get(SCOPE, evidence(captured)).data()).isEqualTo(captured.data());
+        var command = claim(input, captured);
+        var claimed = tx.execute(status -> {
+            var receipt = service.claim(SCOPE, evidence(captured), command, captured.etag());
+            status.setRollbackOnly();
+            return receipt;
+        });
+        assertThat(service.getClaim(SCOPE, evidence(captured), UUID.fromString(command.path("claimRequestId").asText())).data())
+                .isEqualTo(claimed.data());
+        assertThat(root.queryForObject("select count(*) from " + schema
+                + ".catalog_evidence_audit where request_id=?", Integer.class,
+                UUID.fromString(input.path("requestId").asText()))).isEqualTo(2);
+    }
+
+    @Test void injectedStorageRetriesUseFreshScopedRepeatableReadTransactions() {
+        var attempts = new ArrayList<String>();
+        var reader = new EvidenceGraphReader(db) {
+            @Override protected void afterVariantRead() {
+                attempts.add(db.queryForObject("select txid_current()::text", String.class));
+                assertThat(db.queryForObject("show transaction_isolation", String.class)).isEqualTo("repeatable read");
+                assertThat(db.queryForObject("select current_setting('bf.evidence_tenant')", String.class)).isEqualTo(TENANT.toString());
+                assertThat(db.queryForObject("select current_setting('bf.evidence_branch')", String.class)).isEqualTo(BRANCH.toString());
+                if (attempts.size() < 3) {
+                    throw new DataAccessResourceFailureException("QA injected serialization failure", new SQLException("QA", "40001"));
+                }
+            }
+        };
+        var input = capture();
+        var receipt = fixtureService( settings(Duration.ofMinutes(1)), reader).capture(SCOPE, input);
+        assertThat(attempts).hasSize(3).doesNotHaveDuplicates();
+        assertThat(service.get(SCOPE, evidence(receipt)).data()).isEqualTo(receipt.data());
+        assertThat(root.queryForObject("select count(*) from " + schema
+                + ".catalog_owner_evidence where request_id=?", Integer.class,
+                UUID.fromString(input.path("requestId").asText()))).isEqualTo(1);
+        assertThat(root.queryForObject("select count(*) from " + schema
+                + ".catalog_evidence_audit where request_id=?", Integer.class,
+                UUID.fromString(input.path("requestId").asText()))).isEqualTo(1);
+    }
+
+    @Test void rejectedAndUnavailableCapturesRestoreAmbientScopeWithoutPartialHistory() {
+        var rejected = capture();
+        var unavailable = capture();
+        root.update("update " + schema + ".option_items set is_active=false where id=?", option);
+        tx.execute(status -> {
+            db.queryForObject("select set_config('bf.evidence_tenant',?,true)", String.class, TENANT.toString());
+            db.queryForObject("select set_config('bf.evidence_branch',?,true)", String.class, OTHER_BRANCH.toString());
+            fails("OPTION_SELECTION_INVALID", () -> service.capture(SCOPE, rejected));
+            fails("EVIDENCE_ADMISSION_UNCONFIGURED", () -> fixtureService(
+                    new EvidenceSettings(null, null, null)).capture(SCOPE, unavailable));
+            assertThat(db.queryForObject("select current_setting('bf.evidence_branch')", String.class)).isEqualTo(OTHER_BRANCH.toString());
+            assertThat(db.queryForObject("select count(*) from catalog_evidence_requests", Integer.class)).isZero();
+            status.setRollbackOnly();
+            return null;
+        });
+        UUID rejectedId = UUID.fromString(rejected.path("requestId").asText());
+        UUID unavailableId = UUID.fromString(unavailable.path("requestId").asText());
+        assertThat(root.queryForObject("select state from " + schema + ".catalog_evidence_requests where request_id=?", String.class, rejectedId)).isEqualTo("REJECTED");
+        assertThat(root.queryForObject("select state from " + schema + ".catalog_evidence_requests where request_id=?", String.class, unavailableId)).isEqualTo("RECEIVED");
+        assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_owner_evidence where request_id in (?,?)", Integer.class, rejectedId, unavailableId)).isZero();
+        assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_evidence_audit where request_id=?", Integer.class, rejectedId)).isEqualTo(1);
+        assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_evidence_audit where request_id=?", Integer.class, unavailableId)).isZero();
+        assertThat(db.queryForObject("select count(*) from catalog_evidence_requests", Integer.class)).isZero();
+    }
+
+    @Test void injectedUniqueFailureExhaustionAndAbsentBudgetLeaveRecoverableReceived() {
+        for (Integer budget : new Integer[]{null, 2}) {
+            var input = capture();
+            var attempts = new ArrayList<String>();
+            var reader = new EvidenceGraphReader(db) {
+                @Override protected void afterVariantRead() {
+                    attempts.add(db.queryForObject("select txid_current()::text", String.class));
+                    throw new DataAccessResourceFailureException("QA injected unique failure", new SQLException("QA", "23505"));
+                }
+            };
+            var config = new EvidenceSettings(null, settings(Duration.ofMinutes(1)).admissions(), budget);
+            fails("RETRYABLE_STORAGE_FAILURE", () -> fixtureService(config, reader).capture(SCOPE, input));
+            assertThat(attempts).hasSize(budget == null ? 1 : budget).doesNotHaveDuplicates();
+            UUID request = UUID.fromString(input.path("requestId").asText());
+            assertThat(root.queryForObject("select state from " + schema + ".catalog_evidence_requests where request_id=?", String.class, request)).isEqualTo("RECEIVED");
+            assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_owner_evidence where request_id=?", Integer.class, request)).isZero();
+            assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_evidence_audit where request_id=?", Integer.class, request)).isZero();
+            assertThat(service.capture(SCOPE, input).created()).isTrue();
+        }
+        var invalid = capture();
+        fails("RETRYABLE_STORAGE_FAILURE", () -> fixtureService(new EvidenceSettings(null, null, 0)).capture(SCOPE, invalid));
+        assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_evidence_requests where request_id=?", Integer.class,
+                UUID.fromString(invalid.path("requestId").asText()))).isZero();
+    }
+
+    @Test void legacyPreExtractionReceiptsReplayWithoutLiveGraphOrAdmission() {
+        // Captured by the original service on PostgreSQL before extraction; synthetic QA data only.
+        var golden = stored(GOLDEN);
+        var input = (ObjectNode) golden.path("captureRequest");
+        var command = (ObjectNode) golden.path("claimRequest");
+        String bytes = golden.path("evidence").asText(), digest = golden.path("evidenceDigest").asText();
+        String claimBytes = golden.path("claim").asText(), claimDigest = golden.path("claimDigest").asText();
+        var payload = stored(bytes);
+        var claimPayload = stored(claimBytes);
+        UUID tenant = UUID.fromString(payload.at("/scope/tenantId").asText());
+        UUID branch = UUID.fromString(payload.at("/scope/branchId").asText());
+        UUID request = UUID.fromString(input.path("requestId").asText());
+        UUID evidenceId = UUID.fromString(payload.path("evidenceId").asText());
+        UUID claimRequest = UUID.fromString(command.path("claimRequestId").asText());
+        var legacyScope = new EvidenceSettings.Scope(tenant, branch);
+        var captureEnvelope = object().put("method", "POST").put("path", EvidenceSecurity.ROOT);
+        captureEnvelope.set("scope", payload.path("scope"));
+        captureEnvelope.set("body", input);
+        var claimEnvelope = object().put("method", "POST").put("path", EvidenceSecurity.ROOT + "/" + evidenceId + "/binding-claims")
+                .put("ifMatch", "\"ce1:" + digest + "\"");
+        claimEnvelope.set("scope", payload.path("scope"));
+        claimEnvelope.set("body", command);
+        root.update("insert into " + schema + ".catalog_evidence_requests(tenant_id,branch_id,request_id,request_hash,canonical_request) values(?,?,?,?,?)",
+                tenant, branch, request, payload.path("requestHash").asText(), canonical(captureEnvelope));
+        root.update("insert into " + schema + ".catalog_owner_evidence(tenant_id,branch_id,evidence_id,request_id,binding_request_id,order_id,send_part_id,digest,canonical_json,captured_at,expires_at) values(?,?,?,?,?,?,?,?,?,?,?)",
+                tenant, branch, evidenceId, request, UUID.fromString(input.path("bindingRequestId").asText()),
+                UUID.fromString(input.path("orderId").asText()), UUID.fromString(input.path("sendPartId").asText()),
+                digest, bytes, Timestamp.from(Instant.parse(payload.path("capturedAt").asText())),
+                Timestamp.from(Instant.parse(payload.path("expiresAt").asText())));
+        root.update("update " + schema + ".catalog_evidence_requests set state='CAPTURED',evidence_id=? where request_id=?", evidenceId, request);
+        root.update("insert into " + schema + ".catalog_evidence_claims(tenant_id,branch_id,claim_request_id,claim_id,evidence_id,request_hash,canonical_request,binding_request_id,order_id,send_part_id,binding_content_digest,digest,canonical_json,claimed_at) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                tenant, branch, claimRequest, UUID.fromString(claimPayload.path("claimId").asText()), evidenceId,
+                claimPayload.path("requestHash").asText(), canonical(claimEnvelope), UUID.fromString(input.path("bindingRequestId").asText()),
+                UUID.fromString(input.path("orderId").asText()), UUID.fromString(input.path("sendPartId").asText()),
+                command.path("bindingContentDigest").asText(), claimDigest, claimBytes,
+                Timestamp.from(Instant.parse(claimPayload.path("claimedAt").asText())));
+        var noAdmission = fixtureService(new EvidenceSettings(null, null, null));
+        String etag = "\"ce1:" + digest + "\"";
+        var captured = noAdmission.capture(legacyScope, input);
+        var claimed = noAdmission.claim(legacyScope, evidenceId, command, etag);
+        assertThat(captured.created()).isFalse();
+        assertThat(captured.etag()).isEqualTo(etag);
+        assertThat(captured.data().get("canonicalJson")).isEqualTo(bytes);
+        assertThat(captured.data().get("digest")).isEqualTo(digest);
+        assertThat(claimed.created()).isFalse();
+        assertThat(claimed.etag()).isEqualTo("\"cc1:" + claimDigest + "\"");
+        assertThat(claimed.data().get("canonicalJson")).isEqualTo(claimBytes);
+        assertThat(claimed.data().get("digest")).isEqualTo(claimDigest);
+        assertThat(noAdmission.get(legacyScope, evidenceId).data()).isEqualTo(captured.data());
+        assertThat(noAdmission.getClaim(legacyScope, evidenceId, claimRequest).data()).isEqualTo(claimed.data());
+        assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_evidence_audit where request_id=?", Integer.class, request)).isZero();
+    }
+
+    private static final String GOLDEN = """
+            {
+              "captureRequest": {
+                "schemaVersion": 1,
+                "requestId": "9b947abc-d01d-4fce-9d15-f7cfa7e52f4f",
+                "bindingRequestId": "1f0a6f66-1d22-4d1b-8944-2fe7ef9aa4c5",
+                "orderId": "57ac08ed-306b-49cb-96db-1ea1de06dd1c",
+                "sendPartId": "abba0e7a-735b-4560-bff4-ad2ea615d45d",
+                "variantId": "1b02e476-1357-4390-8be8-153cc24de760",
+                "quantity": 1,
+                "selectedOptionItemIds": [
+                  "753a702c-e8cf-4703-9d82-2312e1f17ef2"
+                ]
+              },
+              "claimRequest": {
+                "schemaVersion": 1,
+                "claimRequestId": "5a040a62-58c6-4dfa-8525-55a3308f78c1",
+                "bindingRequestId": "1f0a6f66-1d22-4d1b-8944-2fe7ef9aa4c5",
+                "orderId": "57ac08ed-306b-49cb-96db-1ea1de06dd1c",
+                "sendPartId": "abba0e7a-735b-4560-bff4-ad2ea615d45d",
+                "evidenceDigest": "73ef8fb98f511a07947a05a1755b207e9a0aa6a1f51c6d71580603b220922ab8",
+                "bindingContentDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              },
+              "evidence": "{\\"admissionApprovalReference\\":\\"QA-only-explicit-fixture\\",\\"admissionPolicyRevision\\":\\"1\\",\\"canonicalizationRevision\\":\\"BF_US18_CANON_V2\\",\\"capturedAt\\":\\"2026-11-24T02:17:32.395759000Z\\",\\"evidenceId\\":\\"fb2cf4e7-521c-43a6-9f4f-14dfd847bf82\\",\\"expiresAt\\":\\"2026-11-24T02:47:32.395759000Z\\",\\"ownerGraph\\":{\\"groups\\":[{\\"active\\":true,\\"maxSelect\\":1,\\"minSelect\\":0,\\"optionGroupId\\":\\"923c3ca1-f974-43d5-bb39-6808db760405\\",\\"options\\":[{\\"active\\":true,\\"isDefault\\":false,\\"optionItemId\\":\\"753a702c-e8cf-4703-9d82-2312e1f17ef2\\",\\"topping\\":true}],\\"required\\":false,\\"selectionType\\":\\"SINGLE\\"}],\\"productId\\":\\"8f92809f-b6b7-42c3-8dc8-90956d87b963\\",\\"productStatus\\":\\"ACTIVE\\",\\"variantActive\\":true,\\"variantId\\":\\"1b02e476-1357-4390-8be8-153cc24de760\\"},\\"purpose\\":{\\"bindingRequestId\\":\\"1f0a6f66-1d22-4d1b-8944-2fe7ef9aa4c5\\",\\"orderId\\":\\"57ac08ed-306b-49cb-96db-1ea1de06dd1c\\",\\"quantity\\":1,\\"selectedOptionItemIds\\":[\\"753a702c-e8cf-4703-9d82-2312e1f17ef2\\"],\\"sendPartId\\":\\"abba0e7a-735b-4560-bff4-ad2ea615d45d\\",\\"variantId\\":\\"1b02e476-1357-4390-8be8-153cc24de760\\"},\\"requestHash\\":\\"6f07f44eb042b16099e617e6749aca563ee8be71a60632e2e0bd776c5179f450\\",\\"requestId\\":\\"9b947abc-d01d-4fce-9d15-f7cfa7e52f4f\\",\\"revision\\":\\"1\\",\\"schemaVersion\\":1,\\"scope\\":{\\"branchId\\":\\"d15e2a22-1418-4eb4-9b7b-1a4ec0f68949\\",\\"tenantId\\":\\"974c668b-7c59-4aad-89ae-dc27844eef58\\"}}",
+              "evidenceDigest": "73ef8fb98f511a07947a05a1755b207e9a0aa6a1f51c6d71580603b220922ab8",
+              "claim": "{\\"bindingContentDigest\\":\\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\",\\"bindingRequestId\\":\\"1f0a6f66-1d22-4d1b-8944-2fe7ef9aa4c5\\",\\"canonicalizationRevision\\":\\"BF_US18_CANON_V2\\",\\"claimId\\":\\"274281b9-3d4a-4639-b2ff-5712a4e3afac\\",\\"claimRequestId\\":\\"5a040a62-58c6-4dfa-8525-55a3308f78c1\\",\\"claimedAt\\":\\"2026-11-24T02:17:32.426408000Z\\",\\"evidenceDigest\\":\\"73ef8fb98f511a07947a05a1755b207e9a0aa6a1f51c6d71580603b220922ab8\\",\\"evidenceId\\":\\"fb2cf4e7-521c-43a6-9f4f-14dfd847bf82\\",\\"orderId\\":\\"57ac08ed-306b-49cb-96db-1ea1de06dd1c\\",\\"requestHash\\":\\"a912515dc15850010c703cf1f9e534f5f646c353285934182388661b3683c0a0\\",\\"schemaVersion\\":1,\\"scope\\":{\\"branchId\\":\\"d15e2a22-1418-4eb4-9b7b-1a4ec0f68949\\",\\"tenantId\\":\\"974c668b-7c59-4aad-89ae-dc27844eef58\\"},\\"sendPartId\\":\\"abba0e7a-735b-4560-bff4-ad2ea615d45d\\"}",
+              "claimDigest": "bae971ac4d7bf642a0e9015a4158ac9ee325ff0a1ada5e79b628e829da167f33"
+            }
+            """;
+
+    @Test void scopedTransactionsRestoreConnectionAndAmbientContextAfterRetryAndFailure() {
+        var transactions = new EvidenceTransactions(db, settings(Duration.ofMinutes(1)));
+        var identities = new ArrayList<String>();
+        tx.execute(outer -> {
+            db.queryForObject("select set_config('bf.evidence_tenant',?,true)", String.class, TENANT.toString());
+            db.queryForObject("select set_config('bf.evidence_branch',?,true)", String.class, OTHER_BRANCH.toString());
+            String outerId = db.queryForObject("select txid_current()::text", String.class);
+            transactions.readCommitted(SCOPE, () -> {
+                assertThat(db.queryForObject("show transaction_isolation", String.class)).isEqualTo("read committed");
+                assertThat(db.queryForObject("show transaction_read_only", String.class)).isEqualTo("off");
+                identities.add(db.queryForObject("select txid_current()::text", String.class));
+                return null;
+            });
+            transactions.repeatableRead(new EvidenceSettings.Scope(TENANT, OTHER_BRANCH), () -> {
+                identities.add(db.queryForObject("select txid_current()::text", String.class));
+                assertThat(db.queryForObject("select current_setting('bf.evidence_branch')", String.class)).isEqualTo(OTHER_BRANCH.toString());
+                if (identities.size() < 4) throw new DataAccessResourceFailureException("QA injected deadlock", new SQLException("QA", "40P01"));
+                return null;
+            });
+            fails("QA_BUSINESS", () -> transactions.readCommitted(SCOPE, () -> { throw new EvidenceFailure(409, "QA_BUSINESS"); }));
+            assertThat(db.queryForObject("select txid_current()::text", String.class)).isEqualTo(outerId);
+            assertThat(db.queryForObject("select current_setting('bf.evidence_branch')", String.class)).isEqualTo(OTHER_BRANCH.toString());
+            assertThat(identities).hasSize(4).doesNotHaveDuplicates().doesNotContain(outerId);
+            return null;
+        });
+        // Borrow multiple pooled connections: transaction-local GUCs cannot authorize later work.
+        try (var first = db.getDataSource().getConnection(); var second = db.getDataSource().getConnection()) {
+            for (var connection : List.of(first, second)) {
+                try (var statement = connection.createStatement(); var rows = statement.executeQuery("select nullif(current_setting('bf.evidence_tenant',true),'') is null and nullif(current_setting('bf.evidence_branch',true),'') is null")) {
+                    assertThat(rows.next()).isTrue();
+                    assertThat(rows.getBoolean(1)).isTrue();
+                }
+            }
+        } catch (SQLException exception) {
+            throw new AssertionError(exception);
+        }
+        fails("RETRYABLE_STORAGE_FAILURE", () -> transactions.readCommitted(SCOPE,
+                () -> new EvidenceRepository(db).loadRequest(SCOPE, UUID.randomUUID(), false)));
+        assertThat(db.queryForObject("select count(*) from catalog_evidence_requests", Integer.class)).isZero();
+    }
+
+    @Test void captureAndClaimAuditFailuresRollbackTheirWholeTransition() {
+        var repository = new EvidenceRepository(db) {
+            @Override void appendAudit(EvidenceSettings.Scope scope, UUID request, String action, AuditActor actor) {
+                super.appendAudit(scope, request, action, actor);
+                throw new EvidenceFailure(503, "QA_AFTER_AUDIT");
+            }
+        };
+        var failing = new EvidenceService(repository, new EvidenceTransactions(db, settings(Duration.ofMinutes(1))), settings(Duration.ofMinutes(1)));
+        var input = capture();
+        UUID request = UUID.fromString(input.path("requestId").asText());
+        fails("QA_AFTER_AUDIT", () -> failing.capture(SCOPE, input));
+        assertThat(root.queryForObject("select state from " + schema + ".catalog_evidence_requests where request_id=?", String.class, request)).isEqualTo("RECEIVED");
+        assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_owner_evidence where request_id=?", Integer.class, request)).isZero();
+        assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_evidence_audit where request_id=?", Integer.class, request)).isZero();
+        var captured = service.capture(SCOPE, input);
+        var command = claim(input, captured);
+        fails("QA_AFTER_AUDIT", () -> failing.claim(SCOPE, evidence(captured), command, captured.etag()));
+        assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_evidence_claims where evidence_id=?", Integer.class, evidence(captured))).isZero();
+        assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_evidence_audit where request_id=?", Integer.class, request)).isEqualTo(1);
+        assertThat(service.claim(SCOPE, evidence(captured), command, captured.etag()).created()).isTrue();
+    }
+
+    @Test void firstClaimChecksClockAfterWaitingForParentLock() throws Exception {
+        var input = capture();
+        var captured = fixtureService(settings(Duration.ofSeconds(2))).capture(SCOPE, input);
+        var command = claim(input, captured);
+        UUID request = UUID.fromString(input.path("requestId").asText());
+        var parent = new TransactionTemplate(new DataSourceTransactionManager(admin));
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var pending = parent.execute(status -> {
+                root.queryForObject("select request_id from " + schema + ".catalog_evidence_requests where request_id=? for update", UUID.class, request);
+                var result = pool.submit(() -> {
+                    try {
+                        service.claim(SCOPE, evidence(captured), command, captured.etag());
+                        return "UNEXPECTED_SUCCESS";
+                    } catch (EvidenceFailure failure) {
+                        return failure.code;
+                    }
+                });
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                boolean blocked = false;
+                while (System.nanoTime() < deadline) {
+                    blocked = Boolean.TRUE.equals(root.queryForObject("select exists(select 1 from pg_stat_activity where usename=? and wait_event_type='Lock' and cardinality(pg_blocking_pids(pid))>0)", Boolean.class, role));
+                    if (blocked) break;
+                    Thread.yield();
+                }
+                assertThat(blocked).as("claim observed waiting on parent lock").isTrue();
+                // Wait for the DB admission deadline, not a fixed synchronization sleep.
+                root.queryForObject("select pg_sleep(greatest(0,extract(epoch from (?::timestamptz-clock_timestamp())))+0.001)", Object.class, captured.data().get("expiresAt"));
+                return result;
+            });
+            assertThat(pending.get(10, TimeUnit.SECONDS)).isEqualTo("EVIDENCE_ADMISSION_EXPIRED");
+        }
+        assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_evidence_claims where evidence_id=?", Integer.class, evidence(captured))).isZero();
+        assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_evidence_audit where request_id=?", Integer.class, request)).isEqualTo(1);
     }
 
     /** Observes actual Hibernate statements, including the HTTP server thread. */
