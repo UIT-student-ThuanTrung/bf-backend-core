@@ -45,6 +45,8 @@ order:
       sales-quote-url: ${ORDER_DEP_CATALOG_SALES_QUOTE_URL:http://localhost:8081/internal/catalog/sales-quote}
       secret: ${ORDER_DEP_CATALOG_SECRET:catalog-internal-secret}
     recipe:
+      reference-set-v2-url: ${ORDER_DEP_RECIPE_REFERENCE_SET_V2_URL:}
+      service-credential: ${ORDER_DEP_RECIPE_SERVICE_CREDENTIAL:}
       reference-set-url: ${ORDER_DEP_RECIPE_REFERENCE_SET_URL:http://localhost:8084/internal/recipes/reference-set}
       secret: ${ORDER_DEP_RECIPE_SECRET:recipe-internal-secret}
     kitchen:

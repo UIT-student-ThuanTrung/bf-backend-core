@@ -63,4 +63,31 @@ class RoutingVerificationTest(unittest.TestCase):
         with self.assertRaises(ValueError): self.check()
 
 
+class ReferenceVerificationTest(RoutingVerificationTest):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.directory = self.root / "order-service/build/test-results/referenceProvidersTest"
+        self.directory.mkdir(parents=True)
+        self.started = time.time() - 2
+        self.node = ET.Element("testsuite", name="com.bf.order.integration.ReferenceProvidersPostgresTest",
+                              tests=str(len(verifier.REFERENCE_METHODS)), failures="0", errors="0", skipped="0")
+        for method in sorted(verifier.REFERENCE_METHODS):
+            ET.SubElement(self.node, "testcase", name=method + "()", classname=self.node.attrib["name"])
+
+    def check(self):
+        return verifier.verify(self.root, "references", "order-service:referenceProvidersTest", self.started)
+
+    def test_complete_manifest_admitted(self):
+        self.write()
+        self.assertEqual(self.check()["tests"], 28)
+
+    def test_duplicated_case_rejected(self):
+        first = self.node.find("testcase")
+        ET.SubElement(self.node, "testcase", name=first.attrib["name"], classname=first.attrib["classname"])
+        self.node.set("tests", str(len(self.node.findall("testcase"))))
+        self.write()
+        with self.assertRaises(ValueError): self.check()
+
 if __name__ == "__main__": unittest.main()

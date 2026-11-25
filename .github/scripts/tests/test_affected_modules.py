@@ -202,5 +202,18 @@ class RepositoryConsistencyTests(unittest.TestCase):
                       "needs.detect-changes.outputs.infra == 'true'", workflow)
 
 
+    def test_required_references_job_covers_recipe_and_existing_provider_changes(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = workflow.split("  required-references:", 1)[1].split("\n  required-postgres:", 1)[0]
+        trigger = next(line for line in job.splitlines() if line.startswith("    if:"))
+        for module in ("recipe-service", "catalog-service", "order-service", "kitchen-service"):
+            self.assertIn(module, trigger)
+        self.assertIn("needs.detect-changes.outputs.infra", trigger)
+        self.assertIn("-Suite references", job)
+        self.assertIn("if-no-files-found: error", job)
+        self.assertIn("  required-routing:", workflow)
+        self.assertIn("reference-provider-results", job)
+
+
 if __name__ == "__main__":
     unittest.main()

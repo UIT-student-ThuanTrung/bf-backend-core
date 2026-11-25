@@ -58,7 +58,7 @@ class RoutingProvidersPostgresTest {
     static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
     static final UUID TENANT = UUID.randomUUID(), BRANCH = UUID.randomUUID(), ACTOR = UUID.randomUUID();
     static final UUID SHIFT = UUID.randomUUID();
-    static final String GATEWAY = token(), CREDENTIAL = token(), KREDENTIAL = token(), LEGACY = token();
+    static final String GATEWAY = token(), CREDENTIAL = token(), KREDENTIAL = token(), LEGACY = token(), RREDENTIAL = token();
     static final List<Provider> OWNED = new ArrayList<>();
     static Provider catalog, kitchen, kitchenReplica, order;
     static HttpServer prerequisites, forwarding;
@@ -93,7 +93,7 @@ class RoutingProvidersPostgresTest {
         Provider(String module, String prefix) throws Exception {
             this.module = module;
             url = System.getenv(prefix + "_TEST_JDBC_URL");
-            if (url == null || !url.matches("jdbc:postgresql://127[.]0[.]0[.]1:[0-9]+/(order_us19_test|catalog_evidence_test|kitchen_routing_test)"))
+            if (url == null || !url.matches("jdbc:postgresql://127[.]0[.]0[.]1:[0-9]+/(order_us19_test|catalog_evidence_test|kitchen_routing_test|recipe_reference_test)"))
                 throw new IllegalStateException("Owned loopback database required");
             root = new JdbcTemplate(new DriverManagerDataSource(url, System.getenv(prefix + "_TEST_DB_USER"), System.getenv(prefix + "_TEST_DB_PASSWORD")));
             schema = "route_" + UUID.randomUUID().toString().replace("-", ""); role = schema; password = token();
@@ -200,7 +200,10 @@ class RoutingProvidersPostgresTest {
             Object data;
             if (exchange.getRequestURI().getPath().endsWith("shift")) data = Map.of("shiftId", SHIFT, "tenantId", TENANT, "branchId", BRANCH, "status", "OPEN");
             else if (exchange.getRequestURI().getPath().endsWith("table")) data = Map.of("tableId", body.path("tableId").asText(), "tenantId", TENANT, "branchId", BRANCH, "active", true, "status", "AVAILABLE");
-            else if (exchange.getRequestURI().getPath().endsWith("recipe")) data = Map.of("recipes", List.of(Map.of("recipeId", UUID.randomUUID(), "ownerType", "PRODUCT_VARIANT", "ownerId", body.path("variantId").asText(), "version", 1)));
+            else if (exchange.getRequestURI().getPath().endsWith("recipe")) data = Map.of("recipes", List.of(Map.of("recipeId", UUID.randomUUID(), "ownerType", "PRODUCT_VARIANT", "ownerId", body.path("variantId").asText(), "version", 1)),
+                    "capture", Map.of("schemaVersion", 2, "requestId", body.path("requestId"), "tenantId", body.path("tenantId"),
+                            "branchId", body.path("branchId"), "variantId", body.path("variantId"), "selectedOptionItemIds", body.path("optionItemIds"),
+                            "toppingOptionItemIds", List.of(), "resolvedAt", Instant.now().toString(), "status", "COMPLETE", "problems", List.of()));
             else data = Map.of("eventId", body.path("eventId").asText(), "durable", true);
             byte[] bytes = JSON.writeValueAsBytes(Map.of("success", true, "data", data));
             exchange.getResponseHeaders().add("Content-Type", "application/json"); exchange.sendResponseHeaders(200, bytes.length); exchange.getResponseBody().write(bytes); exchange.close();
@@ -242,7 +245,8 @@ class RoutingProvidersPostgresTest {
         order.extra.put("ORDER_DEPENDENCIES_KITCHEN_SERVICE_CREDENTIAL", KREDENTIAL);
         order.extra.put("ORDER_DEP_KITCHEN_RECEIVE_URL", "http://127.0.0.1:" + forwarding.getAddress().getPort() + "/receive");
         order.extra.put("ORDER_DEP_CASHFLOW_VERIFY_SHIFT_URL", qa + "shift"); order.extra.put("ORDER_DEP_TABLE_VERIFY_TABLE_URL", qa + "table");
-        order.extra.put("ORDER_DEP_TABLE_RECEIVE_URL", qa + "ack"); order.extra.put("ORDER_DEP_RECIPE_REFERENCE_SET_URL", qa + "recipe");
+        order.extra.put("ORDER_DEP_TABLE_RECEIVE_URL", qa + "ack"); order.extra.put("ORDER_DEP_RECIPE_REFERENCE_SET_V2_URL", qa + "recipe");
+        order.extra.put("ORDER_DEP_RECIPE_SERVICE_CREDENTIAL", RREDENTIAL);
         order.start();
         for (var provider : List.of(catalog, kitchen, order)) {
             var exported = HTTP.send(HttpRequest.newBuilder(URI.create(provider.base() + "/v3/api-docs")).GET().build(), HttpResponse.BodyHandlers.ofString());

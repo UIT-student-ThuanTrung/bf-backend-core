@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('routing')]
+    [ValidateSet('routing','references')]
     [string]$Suite = 'routing',
     [string]$DockerPath = 'docker',
     [string]$Image = 'postgres:15-alpine',
@@ -17,6 +17,7 @@ $script:QaContextArguments = @()
 function Get-QaBatch([string]$Name) {
     switch ($Name) {
         'routing' { return @{ Databases=@{ORDER='order_us19_test';CATALOG='catalog_evidence_test';KITCHEN='kitchen_routing_test'}; Tasks=@('order-service:routingProvidersTest') } }
+        'references' { return @{ Databases=@{ORDER='order_us19_test';CATALOG='catalog_evidence_test';KITCHEN='kitchen_routing_test';RECIPE='recipe_reference_test'}; Tasks=@('order-service:referenceProvidersTest') } }
         default { throw 'Unknown required PostgreSQL suite.' }
     }
 }

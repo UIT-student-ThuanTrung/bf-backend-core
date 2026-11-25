@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.bf.order.context.OrderScopeContext;
+import com.bf.order.domain.Order;
 import com.bf.order.domain.OrderFailure;
 import com.bf.order.domain.TakeawayPolicy;
 import com.bf.order.api.OrderApi.ItemInput;
@@ -21,6 +22,7 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.net.InetSocketAddress;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.LocalTime;
@@ -31,6 +33,42 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 class OrderHttpDependenciesTest {
+    @Test void recipeV2RequiresCorrelatedCompleteOrExplicitIncompleteMetadata() throws Exception {
+        var tamper = new AtomicReference<>("");
+        UUID variant = UUID.randomUUID();
+        server.createContext("/refs-v2", exchange -> {
+            var request = json.readTree(exchange.getRequestBody().readAllBytes());
+            receivedHeaders.set(Map.copyOf(exchange.getRequestHeaders()));
+            var capture = json.createObjectNode().put("schemaVersion", 2).put("requestId", request.path("requestId").asText())
+                    .put("tenantId", scope.tenantId().toString()).put("branchId", scope.branchId().toString())
+                    .put("variantId", variant.toString()).put("resolvedAt", Instant.now().toString()).put("status", "INCOMPLETE");
+            capture.putArray("selectedOptionItemIds"); capture.putArray("toppingOptionItemIds");
+            capture.putArray("problems").addObject().put("code", "MISSING_EFFECTIVE_FORMULA")
+                    .put("ownerType", "PRODUCT_VARIANT").put("ownerId", variant.toString());
+            if (tamper.get().equals("correlation")) capture.put("requestId", UUID.randomUUID().toString());
+            if (tamper.get().equals("scope")) capture.put("branchId", UUID.randomUUID().toString());
+            if (tamper.get().equals("coverage")) capture.put("status", "COMPLETE");
+            var data = json.createObjectNode(); data.putArray("recipes"); data.set("capture", capture);
+            if (tamper.get().equals("legacy")) data.remove("capture");
+            byte[] body = json.writeValueAsBytes(Map.of("success", true, "data", data));
+            exchange.sendResponseHeaders(200, body.length); exchange.getResponseBody().write(body); exchange.close();
+        });
+        String endpoint = "http://127.0.0.1:" + server.getAddress().getPort() + "/refs-v2";
+        env.withProperty("order.dependencies.recipe.reference-set-v2-url", endpoint)
+                .withProperty("order.dependencies.recipe.service-credential", "R".repeat(43));
+        var quote = new Order.Quote(variant, BigDecimal.TEN, BigDecimal.valueOf(8), UUID.randomUUID(), "qa", Instant.now(), List.of());
+        var item = new Order.Item(UUID.randomUUID(), quote, 1, null, Order.Progress.DRAFT, scope.userId(), Instant.now());
+        var result = OrderScopeContext.call(scope, () -> client.references(item));
+        assertThat(result.verificationStatus()).isEqualTo("INCOMPLETE");
+        assertThat(result.recipes()).isEmpty();
+        assertThat(receivedHeaders.get().keySet()).noneMatch(key -> key.equalsIgnoreCase("X-User-Id") || key.equalsIgnoreCase("X-Internal-Secret"));
+        for (String mode : List.of("correlation", "scope", "coverage", "legacy")) {
+            tamper.set(mode);
+            assertThatThrownBy(() -> OrderScopeContext.call(scope, () -> client.references(item))).isInstanceOf(OrderFailure.class);
+        }
+        env.withProperty("order.dependencies.recipe.reference-set-v2-url", "");
+        assertThatThrownBy(() -> OrderScopeContext.call(scope, () -> client.references(item))).hasMessage("DEPENDENCY_NOT_CONFIGURED");
+    }
     @Test void serviceModeForbidsHttpOutsideQaAndNeverUsesLegacyCredential() {
         env.withProperty("order.dependencies.kitchen.receive-url", url)
                 .withProperty("order.dependencies.kitchen.secret", "legacy-only");
