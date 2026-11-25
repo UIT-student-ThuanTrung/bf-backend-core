@@ -2,6 +2,9 @@ package com.bf.kitchen.service.impl;
 
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.security.BranchSecurityResolver;
+import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.kitchen.security.OrderRoutingSecurityConfig;
+import org.springframework.security.core.context.SecurityContextHolder;
 import com.bf.kitchen.dto.request.AssignMappingRequest;
 import com.bf.kitchen.dto.response.PrepAreaMappingResponse;
 import com.bf.kitchen.entity.PrepArea;
@@ -97,37 +100,42 @@ public class PrepAreaMappingServiceImpl implements PrepAreaMappingService {
     @Override
     @Transactional(readOnly = true)
     public PrepArea resolvePrepArea(UUID branchId, UUID productId, UUID categoryId) {
-        UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
-
-        // Priority 1: Match by Product ID
-        if (productId != null) {
-            Optional<PrepAreaProductMapping> productMapping = prepAreaProductMappingRepository
-                    .findByBranchIdAndTargetTypeAndTargetId(effectiveBranchId, PrepTargetType.PRODUCT, productId);
-            if (productMapping.isPresent() && productMapping.get().getPrepArea().isActive()) {
-                return productMapping.get().getPrepArea();
-            }
-        }
-
-        // Priority 2: Match by Category ID
-        if (categoryId != null) {
-            Optional<PrepAreaProductMapping> categoryMapping = prepAreaProductMappingRepository
-                    .findByBranchIdAndTargetTypeAndTargetId(effectiveBranchId, PrepTargetType.CATEGORY, categoryId);
-            if (categoryMapping.isPresent() && categoryMapping.get().getPrepArea().isActive()) {
-                return categoryMapping.get().getPrepArea();
-            }
-        }
-
-        // Priority 3: Fallback to Default Prep Area
-        Optional<PrepArea> defaultArea = prepAreaRepository
-                .findByBranchIdAndIsDefaultTrueAndIsActiveTrue(effectiveBranchId);
-        if (defaultArea.isPresent()) {
-            return defaultArea.get();
-        }
-
-        // Priority 4: Fallback to any active prep area
-        return prepAreaRepository.findByBranchIdAndIsActiveTrue(effectiveBranchId).stream()
-                .findFirst()
-                .orElseThrow(() -> new ResourceNotFoundException(
-                        "No active preparation area configured for branch: " + effectiveBranchId));
+        return resolveRoute(branchId, productId, categoryId).area();
     }
+
+    public record ResolvedRoute(PrepArea area, String matchedBy) {}
+
+    @Transactional(readOnly = true)
+    public ResolvedRoute resolveRoute(UUID branchId, UUID productId, UUID categoryId) {
+        var authentication = SecurityContextHolder.getContext().getAuthentication();
+        boolean service = authentication != null && authentication.getPrincipal() instanceof OrderRoutingSecurityConfig.ServicePrincipal;
+        UUID effectiveBranchId;
+        if (service) {
+            var who = OrderRoutingSecurityConfig.require("KITCHEN_ROUTE_RESOLVE");
+            if (!who.branchId().equals(branchId)) throw new RoutingFailure("SERVICE_SCOPE_FORBIDDEN");
+            effectiveBranchId = who.branchId();
+        } else {
+            effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
+        }
+        UUID tenant = TenantContextHolder.requireTenantId();
+        var mappings = prepAreaProductMappingRepository.findScopedMappings(tenant, effectiveBranchId);
+        var productMatches = mappings.stream().filter(mapping -> mapping.getTargetType() == PrepTargetType.PRODUCT
+                && productId != null && productId.equals(mapping.getTargetId()) && mapping.getPrepArea().isActive()).toList();
+        if (productMatches.size() > 1) throw new RoutingFailure("ROUTING_AMBIGUOUS");
+        if (!productMatches.isEmpty()) return new ResolvedRoute(productMatches.getFirst().getPrepArea(), "PRODUCT");
+        var categoryMatches = mappings.stream().filter(mapping -> mapping.getTargetType() == PrepTargetType.CATEGORY
+                && categoryId != null && categoryId.equals(mapping.getTargetId()) && mapping.getPrepArea().isActive()).toList();
+        if (categoryMatches.size() > 1) throw new RoutingFailure("ROUTING_AMBIGUOUS");
+        if (!categoryMatches.isEmpty()) return new ResolvedRoute(categoryMatches.getFirst().getPrepArea(), "CATEGORY");
+        var defaults = prepAreaRepository.findByTenantIdAndBranchIdAndIsActiveTrue(tenant, effectiveBranchId).stream()
+                .filter(PrepArea::isDefault).toList();
+        if (defaults.size() > 1) throw new RoutingFailure("ROUTING_AMBIGUOUS");
+        if (defaults.isEmpty()) throw new RoutingFailure("ROUTING_NOT_CONFIGURED");
+        return new ResolvedRoute(defaults.getFirst(), "DEFAULT");
+    }
+
+    public static final class RoutingFailure extends RuntimeException {
+        public RoutingFailure(String code) { super(code); }
+    }
+
 }

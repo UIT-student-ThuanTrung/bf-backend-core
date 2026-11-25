@@ -35,6 +35,18 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class InternalSalesQuoteControllerTest {
+    @Test void quoteNeverFabricatesPreparationArea() {
+        var service = mock(SalesQuoteSelectionService.class);
+        var branch = mock(ProductBranchSettingRepository.class);
+        UUID tenant = UUID.randomUUID(), variant = UUID.randomUUID();
+        when(service.select(tenant, variant, List.of())).thenReturn(new SalesQuoteSelectionService.Selection(
+                variant, UUID.randomUUID(), UUID.randomUUID(), BigDecimal.TEN, new BigDecimal("8"), null, Instant.EPOCH, List.of()));
+        var controller = new InternalSalesQuoteController(service, branch);
+        ReflectionTestUtils.setField(controller, "orderSecret", "QA-route-reproduction");
+        assertThatThrownBy(() -> controller.getSalesQuote("QA-route-reproduction", tenant, UUID.randomUUID(),
+                new InternalSalesQuoteController.SalesQuoteRequest(variant, 1, List.of(), null)))
+                .isInstanceOf(RuntimeException.class);
+    }
     private final String secret = "test-secret";
     private final UUID tenantId = UUID.randomUUID(), branchId = UUID.randomUUID(), variantId = UUID.randomUUID();
     private final UUID optionId = UUID.randomUUID(), productId = UUID.randomUUID(), prepArea = UUID.randomUUID();
@@ -52,7 +64,7 @@ class InternalSalesQuoteControllerTest {
     }
 
     private SalesQuoteSelectionService.Selection selection() {
-        return new SalesQuoteSelectionService.Selection(variantId, productId, new BigDecimal("45000"),
+        return new SalesQuoteSelectionService.Selection(variantId, productId, UUID.randomUUID(), new BigDecimal("45000"),
                 new BigDecimal("8.00"), prepArea, Instant.EPOCH,
                 List.of(new SalesQuoteSelectionService.Option(optionId, new BigDecimal("5000"))));
     }

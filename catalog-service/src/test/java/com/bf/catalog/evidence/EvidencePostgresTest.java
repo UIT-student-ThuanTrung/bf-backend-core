@@ -117,6 +117,7 @@ class EvidencePostgresTest {
         service=app.getBean(EvidenceService.class);product=UUID.randomUUID();variant=UUID.randomUUID();group=UUID.randomUUID();option=UUID.randomUUID();UUID category=UUID.randomUUID();
         root.update("insert into "+schema+".categories(id,tenant_id,category_code,category_name) values(?,?,?,?)",category,TENANT,category.toString().substring(0,20),"QA");
         root.update("insert into "+schema+".products(id,tenant_id,category_id,product_code,product_name,price,unit) values(?,?,?,?,?,10,'cup')",product,TENANT,category,product.toString(),"QA");
+        root.update("update " + schema + ".products set prep_area_id=? where id=?", UUID.randomUUID(), product); // Explicit QA legacy hint; never authoritative Kitchen route.
         root.update("insert into "+schema+".product_variants(id,tenant_id,product_id,size_code,size_name,base_price) values(?,?,?,'M','M',10)",variant,TENANT,product);
         root.update("insert into "+schema+".option_groups(id,tenant_id,group_code,group_name,selection_type) values(?,?,?,?,'SINGLE')",group,TENANT,group.toString().substring(0,20),"QA");
         root.update("insert into "+schema+".product_option_groups(id,tenant_id,product_id,option_group_id) values(?,?,?,?)",UUID.randomUUID(),TENANT,product,group);
