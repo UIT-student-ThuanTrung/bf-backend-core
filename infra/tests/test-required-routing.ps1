@@ -44,6 +44,11 @@ function Invoke-QaDocker([string[]]$Arguments) {
     }
 }
 try {
+    $references=Get-QaBatch 'references'
+    Check ($references.Databases.Count -eq 4 -and $references.Databases.RECIPE -eq 'recipe_reference_test') 'References require four exact QA databases.'
+    Check ($references.Tasks.Count -eq 1 -and $references.Tasks[0] -eq 'order-service:referenceProvidersTest') 'References require their dedicated task.'
+    Check ((Get-QaBatch 'routing').Databases.Count -eq 3) 'Existing routing fixture remains three-provider.'
+    Reject { Get-QaBatch 'unrecognized' }
     Assert-QaLocalEndpoint 'unix:///var/run/docker.sock'
     Assert-QaLocalEndpoint 'npipe:////./pipe/docker_engine'
     Assert-QaJavaVersion 'openjdk version "21.0.12"'

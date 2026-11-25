@@ -1,81 +1,59 @@
 package com.bf.recipe.controller;
 
 import com.bf.common.dto.ApiResponse;
-import com.bf.recipe.versioned.Recipe;
-import com.bf.recipe.versioned.RecipeOwnerType;
-import com.bf.recipe.versioned.VersionedRecipeRepository;
+import com.bf.recipe.reference.RecipeReferenceService;
+import com.bf.recipe.reference.RecipeReferenceService.ReferenceFailure;
+import com.bf.recipe.security.RecipeReferenceSecurity;
 import io.swagger.v3.oas.annotations.Operation;
-import io.swagger.v3.oas.annotations.tags.Tag;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
+import io.swagger.v3.oas.annotations.enums.SecuritySchemeType;
+import io.swagger.v3.oas.annotations.enums.SecuritySchemeIn;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.security.SecurityScheme;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotNull;
+import java.util.Map;
 import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.web.bind.annotation.*;
-
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.util.*;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.ResponseStatus;
 
 @RestController
-@RequestMapping("/internal/recipes")
 @RequiredArgsConstructor
-@Slf4j
-@PreAuthorize("hasAnyRole('SERVICE_ORDER', 'SERVICE_INVENTORY')")
-@Tag(name = "Internal Recipe References", description = "Internal APIs for order-service to resolve immutable recipe reference sets")
+@SecurityScheme(name = "legacyRecipeReferenceService", type = SecuritySchemeType.APIKEY, in = SecuritySchemeIn.HEADER,
+        paramName = "X-Internal-Secret", description = "Retired profile only: configured legacy service secret and tenant header; returns410. Never accepted by v2.")
 public class InternalRecipeReferenceController {
+    private final RecipeReferenceService service;
 
-    public record ReferenceSetRequest(
-            @NotNull UUID variantId,
-            List<UUID> optionItemIds
-    ) {}
+    @PostMapping("/internal/recipes/reference-set")
+    @ResponseStatus(HttpStatus.GONE)
+    @PreAuthorize("hasAnyRole('SERVICE_ORDER', 'SERVICE_INVENTORY')")
+    @Operation(operationId = "getReferenceSet", deprecated = true, summary = "Retired reference profile; migrate new sends to scoped v2",
+            security = @SecurityRequirement(name = "legacyRecipeReferenceService"))
+    @Parameter(name = "X-Tenant-Id", in = ParameterIn.HEADER, required = true, description = "Legacy syntactic tenant context; this retired operation reads no Recipe data.")
+    public ResponseEntity<ApiResponse<Void>> retired() {
+        return ResponseEntity.status(410).body(ApiResponse.error(410, "Recipe reference profile retired",
+                Map.of("errorCode", "RECIPE_REFERENCE_PROFILE_RETIRED")));
+    }
 
-    public record Reference(
-            UUID recipeId,
-            RecipeOwnerType ownerType,
-            UUID ownerId,
-            int version
-    ) {}
+    @PostMapping("/internal/recipes/v2/reference-set")
+    @Operation(operationId = "recipeOrderReferenceSetV2", summary = "Immutable complete or incomplete reference metadata; no stock instruction",
+            security = @SecurityRequirement(name = "recipeReferenceService"))
+    @Parameter(name = "X-Tenant-Id", in = ParameterIn.HEADER, required = true, description = "Provisioned tenant scope; must match body.")
+    @Parameter(name = "X-Branch-Id", in = ParameterIn.HEADER, required = true, description = "Provisioned branch scope; must match body.")
+    public ApiResponse<RecipeReferenceService.ReferenceSet> getReferenceSet(
+            @Valid @RequestBody RecipeReferenceService.Request request) {
+        return ApiResponse.success(service.resolve(request, RecipeReferenceSecurity.require("RECIPE_ORDER_REFERENCE_READ")));
+    }
 
-    public record ReferenceSetResponse(
-            List<Reference> recipes
-    ) {}
-
-    private final VersionedRecipeRepository recipeRepository;
-
-    @Operation(summary = "Get immutable recipe reference set for variant and options (Internal)")
-    @PostMapping("/reference-set")
-    public ResponseEntity<ApiResponse<ReferenceSetResponse>> getReferenceSet(
-            @RequestHeader("X-Tenant-Id") UUID tenantId,
-            @Valid @RequestBody ReferenceSetRequest request) {
-
-        List<Reference> references = new ArrayList<>();
-        Instant now = Instant.now();
-
-        var variantRecipe = recipeRepository
-                .findFirstByTenantIdAndOwnerTypeAndOwnerIdAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescVersionDesc(
-                        tenantId, RecipeOwnerType.PRODUCT_VARIANT, request.variantId(), "ACTIVE", now
-                );
-
-        if (variantRecipe.isPresent()) {
-            Recipe r = variantRecipe.get();
-            references.add(new Reference(r.getRecipeId(), RecipeOwnerType.PRODUCT_VARIANT, request.variantId(), r.getVersion()));
-        } else {
-            UUID defaultRecipeId = UUID.nameUUIDFromBytes(("recipe-variant-" + request.variantId()).getBytes(StandardCharsets.UTF_8));
-            references.add(new Reference(defaultRecipeId, RecipeOwnerType.PRODUCT_VARIANT, request.variantId(), 1));
-        }
-
-        if (request.optionItemIds() != null) {
-            for (UUID optionId : request.optionItemIds()) {
-                var optionRecipe = recipeRepository
-                        .findFirstByTenantIdAndOwnerTypeAndOwnerIdAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescVersionDesc(
-                                tenantId, RecipeOwnerType.OPTION_ITEM, optionId, "ACTIVE", now
-                        );
-                optionRecipe.ifPresent(r -> references.add(new Reference(r.getRecipeId(), RecipeOwnerType.OPTION_ITEM, optionId, r.getVersion())));
-            }
-        }
-
-        return ResponseEntity.ok(ApiResponse.success(new ReferenceSetResponse(references)));
+    @ExceptionHandler(ReferenceFailure.class)
+    public ResponseEntity<ApiResponse<Void>> rejected(ReferenceFailure failure) {
+        return ResponseEntity.status(failure.status()).body(ApiResponse.error(failure.status(),
+                "Recipe reference request rejected", Map.of("errorCode", failure.code())));
     }
 }

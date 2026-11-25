@@ -151,7 +151,7 @@ class OrderIntegrationE2ETest {
         });
 
         // Mock 4: Recipe reference-set
-        server.createContext("/internal/recipes/reference-set", exchange -> {
+        server.createContext("/internal/recipes/v2/reference-set", exchange -> {
             var body = json.readTree(exchange.getRequestBody().readAllBytes());
             UUID variantId = UUID.fromString(body.path("variantId").asText());
             byte[] res = json.writeValueAsBytes(Map.of("success", true, "data", Map.of(
@@ -160,7 +160,9 @@ class OrderIntegrationE2ETest {
                             "ownerType", "PRODUCT_VARIANT",
                             "ownerId", variantId,
                             "version", 1
-                    ))
+                    )), "capture", Map.of("schemaVersion", 2, "requestId", body.path("requestId"), "tenantId", body.path("tenantId"),
+                            "branchId", body.path("branchId"), "variantId", body.path("variantId"), "selectedOptionItemIds", body.path("optionItemIds"),
+                            "toppingOptionItemIds", List.of(), "resolvedAt", Instant.now().toString(), "status", "COMPLETE", "problems", List.of())
             )));
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, res.length);
@@ -232,8 +234,8 @@ class OrderIntegrationE2ETest {
                 .withProperty("order.dependencies.table.secret", "table-secret")
                 .withProperty("order.dependencies.catalog.sales-quote-v2-url", baseUrl + "/internal/catalog/v2/sales-quote")
                 .withProperty("order.dependencies.catalog.service-credential", catalogCredential)
-                .withProperty("order.dependencies.recipe.reference-set-url", baseUrl + "/internal/recipes/reference-set")
-                .withProperty("order.dependencies.recipe.secret", "recipe-secret")
+                .withProperty("order.dependencies.recipe.reference-set-v2-url", baseUrl + "/internal/recipes/v2/reference-set")
+                .withProperty("order.dependencies.recipe.service-credential", "R".repeat(43))
                 .withProperty("order.dependencies.kitchen.receive-url", baseUrl + "/internal/kitchen/receive")
                 .withProperty("order.dependencies.kitchen.receive-takeaway-url", baseUrl + "/internal/kitchen/receive-takeaway")
                 .withProperty("order.dependencies.kitchen.route-items-v2-url", baseUrl + "/internal/v2/kitchen/route-items")

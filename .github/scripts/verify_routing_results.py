@@ -8,7 +8,8 @@ import sys
 import xml.etree.ElementTree as ET
 
 
-TASKS = {"routing": {"order-service:routingProvidersTest": ["com.bf.order.integration.RoutingProvidersPostgresTest"]}}
+TASKS = {"routing": {"order-service:routingProvidersTest": ["com.bf.order.integration.RoutingProvidersPostgresTest"]},
+         "references": {"order-service:referenceProvidersTest": ["com.bf.order.integration.ReferenceProvidersPostgresTest"]}}
 REQUIRED_METHODS = {
     "productCategoryAndConfiguredDefaultPrecedence", "missingAmbiguousAndInactiveRoutingFailClosed",
     "serviceCredentialsEnforceIdentityPurposeScopeAndNoFallback", "rotationRevocationAndRegistryExpiryFailClosed",
@@ -21,6 +22,9 @@ REQUIRED_METHODS = {
     "missingForeignInactiveAndMismatchingNewTargetsHaveNoSideEffects", "committedOrderReplayPreservesRouteWithoutCallingLiveProviders",
     "missingAndAmbiguousRoutesDoNotPersistFailedMutationOrReplay", "legacyAndNewValidationProfilesCannotBypassEachOther"
 }
+
+
+REFERENCE_METHODS = set(['actualPublishedRecipeIdentityAndVersion', 'missingBaseProducesIncompleteWithoutFabricatedIdentity', 'futureAndInactiveRecipesAreNotEffective', 'missingSelectedToppingRemainsExplicitlyIncomplete', 'displayOnlyNormalOptionNeedsNoIndependentRecipe', 'adjustsBaseAndNoChangeUseFrozenOptionConfiguration', 'missingAndNewNormalOptionConfigurationIsNotImplicitNoChange', 'invalidSelectionAndCardinalityNeverBecomeMissingFormula', 'corruptOwnerAndRecipeMetadataFailsClosed', 'crossTenantAndBranchCallsHaveNoMutation', 'missingAndInvalidCredentialsAreRejected', 'wrongServiceAudienceActionAndScopeAreRejected', 'expiredRevokedAndStaleRegistriesFailClosed', 'credentialRotationPreservesAuthorityWithoutCrossPurposeReuse', 'legacyAndEmployeeProfilesCannotBypassV2', 'providerOutageAndTimeoutNeverBecomeIncompleteSuccess', 'tamperedCorrelationAndScopeResponsesAreRejected', 'completeCaptureMatchesCommittedPartOutboxAndKitchen', 'incompleteSaleStoresWarningsAndNoInventedReferences', 'committedReplayNeverResolvesLatestRecipe', 'incompleteReplayStaysIncompleteAfterPublication', 'lostKitchenAckRetriesOriginalCapturedPayload', 'takeawayUsesSameCaptureAndDurableAckSemantics', 'orderCommitRollbackLeavesNoPartialReferencesOrEvents', 'legacyHistoryAndStoredReplayRemainUnchanged', 'changedCaptureWithSameEventIdentityConflicts', 'concurrentPublicationDoesNotMixRecipeSnapshotVersions', 'referenceReadsNeverWriteStockOrFinancialState'])
 
 
 def verify(root, suite, task, started):
@@ -50,11 +54,16 @@ def verify(root, suite, task, started):
             if cls not in TASKS[suite][task] or cls != node.attrib["name"]:
                 raise ValueError("Wrong required test class")
             classes.add(cls)
-            methods.setdefault(cls, set()).add(case.attrib["name"].split("(", 1)[0])
+            method = case.attrib["name"].split("(", 1)[0]
+            if method in methods.setdefault(cls, set()):
+                raise ValueError("Duplicate required testcase")
+            methods[cls].add(method)
         total += len(cases)
     if classes != set(TASKS[suite][task]):
         raise ValueError("Required class missing")
-    if not REQUIRED_METHODS <= methods.get("com.bf.order.integration.RoutingProvidersPostgresTest", set()):
+    expected = REQUIRED_METHODS if suite == "routing" else REFERENCE_METHODS
+    required_class = TASKS[suite][task][0]
+    if expected != methods.get(required_class, set()):
         raise ValueError("Required routing acceptance methods missing")
     return {"suite": suite, "task": task, "tests": total, "skipped": 0,
             "xml": [str(p.relative_to(root)) for p in files]}

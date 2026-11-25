@@ -103,6 +103,7 @@ public class OrderRoutingSecurityConfig {
         if (!"POST".equals(request.getMethod())) throw new TrustFailure(403, "PURPOSE_FORBIDDEN");
         return switch (request.getRequestURI()) {
             case "/internal/catalog/v2/sales-quote" -> "CATALOG_SALES_QUOTE";
+            case "/internal/catalog/v2/recipe-owner-context" -> "CATALOG_RECIPE_OWNER_READ";
             default -> throw new TrustFailure(403, "PURPOSE_FORBIDDEN");
         };
     }
@@ -166,7 +167,8 @@ public class OrderRoutingSecurityConfig {
                     || now.isBefore(Instant.parse(grant.path("notBefore").asText()))
                     || !now.isBefore(Instant.parse(grant.path("expiresAt").asText())))
                 throw new TrustFailure(401, "SERVICE_AUTH_REQUIRED");
-            if (!"order-service".equals(grant.path("serviceId").asText()))
+            String expectedService = "CATALOG_RECIPE_OWNER_READ".equals(action) ? "recipe-service" : "order-service";
+            if (!expectedService.equals(grant.path("serviceId").asText()))
                 throw new TrustFailure(403, "PURPOSE_FORBIDDEN");
             var actions = new HashSet<String>();
             grant.path("actions").forEach(value -> actions.add(value.asText()));
@@ -178,7 +180,7 @@ public class OrderRoutingSecurityConfig {
                     permitted = true;
             }
             if (!permitted) throw new TrustFailure(403, "SERVICE_SCOPE_FORBIDDEN");
-            var principal = new ServicePrincipal("order-service", tenant, branch,
+            var principal = new ServicePrincipal(expectedService, tenant, branch,
                     grant.path("credentialId").asText(), Set.copyOf(actions));
             TenantContextHolder.setTenantId(tenant);
             TenantContextHolder.setBranchId(branch);

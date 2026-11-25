@@ -141,21 +141,21 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
 
     @Override
     public RecipeReferenceSet references(Order.Item item) {
-        var refs =
-                call(
-                        "recipe",
-                        "reference-set",
-                        Map.of(
-                                "variantId",
-                                item.quote().variantId(),
-                                "optionItemIds",
-                                item.quote().options().stream()
-                                        .map(Order.Option::optionItemId)
-                                        .toList()),
-                        RecipeReferenceSet.class);
-        refs.requireVariant(item.quote().variantId());
-        return refs;
+        var scope = OrderScopeContext.require();
+        var requestId = UUID.randomUUID();
+        var selected = item.quote().options().stream().map(Order.Option::optionItemId).toList();
+        try {
+            var refs = call("recipe", "reference-set-v2", new ReferenceRequest(2, requestId, scope.tenantId(),
+                    scope.branchId(), item.quote().variantId(), selected), RecipeReferenceSet.class, true);
+            refs.requireV2(requestId, scope.tenantId(), scope.branchId(), item.quote().variantId(), selected);
+            return refs;
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            throw new OrderFailure(503, "INVALID_RECIPE_REFERENCE_CAPTURE");
+        }
     }
+
+    private record ReferenceRequest(int schemaVersion, UUID requestId, UUID tenantId, UUID branchId,
+                                    UUID variantId, List<UUID> optionItemIds) {}
 
     public record DurableAck(UUID eventId, boolean durable) {}
 
@@ -249,6 +249,14 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                     if (response.statusCode()==401 || response.statusCode()==403)
                         throw new OrderFailure(response.statusCode(), "SERVICE_AUTHORIZATION_REJECTED");
                     var error = json.readTree(response.body()).path("errors").path("errorCode").asText();
+                    if ("recipe".equals(owner)) {
+                        if ((response.statusCode() == 400 || response.statusCode() == 404)
+                                && List.of("INVALID_REFERENCE_SELECTION", "REFERENCE_OWNER_NOT_FOUND", "INVALID_REFERENCE_REQUEST").contains(error))
+                            throw new OrderFailure(response.statusCode(), error);
+                        if (response.statusCode() == 503 && List.of("REFERENCE_METADATA_INVALID", "SERVICE_TRUST_UNAVAILABLE").contains(error))
+                            throw new OrderFailure(503, error);
+                        throw new OrderFailure(503, "RECIPE_REFERENCE_UNAVAILABLE");
+                    }
                     if (response.statusCode()==409 && List.of("ROUTING_NOT_CONFIGURED","ROUTING_AMBIGUOUS",
                             "LEGACY_REPLAY_RECONCILIATION_REQUIRED","EVENT_CONTENT_CONFLICT").contains(error))
                         throw new OrderFailure(409,error);
@@ -260,13 +268,15 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
             if (!envelope.path("success").asBoolean()
                     || envelope.path("data").isMissingNode()
                     || envelope.path("data").isNull())
-                throw new OrderFailure(503, "DEPENDENCY_INVALID_RESPONSE");
+                throw new OrderFailure(503, "recipe".equals(owner) ? "REFERENCE_METADATA_INVALID" : "DEPENDENCY_INVALID_RESPONSE");
             return json.treeToValue(envelope.path("data"), type);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new OrderFailure(503, "DEPENDENCY_INTERRUPTED");
-        } catch (IOException | JacksonException ex) {
-            throw new OrderFailure(503, service ? "ROUTING_UNAVAILABLE" : "DEPENDENCY_UNAVAILABLE");
+        } catch (JacksonException ex) {
+            throw new OrderFailure(503, "recipe".equals(owner) ? "REFERENCE_METADATA_INVALID" : service ? "ROUTING_UNAVAILABLE" : "DEPENDENCY_UNAVAILABLE");
+        } catch (IOException ex) {
+            throw new OrderFailure(503, service ? ("recipe".equals(owner) ? "RECIPE_REFERENCE_UNAVAILABLE" : "ROUTING_UNAVAILABLE") : "DEPENDENCY_UNAVAILABLE");
         }
     }
 

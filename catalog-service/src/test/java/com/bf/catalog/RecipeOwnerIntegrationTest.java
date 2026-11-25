@@ -14,10 +14,13 @@ import com.bf.catalog.repository.ProductOptionGroupRepository;
 import com.bf.catalog.repository.ProductRepository;
 import com.bf.catalog.repository.ProductVariantRepository;
 import com.bf.catalog.service.RecipeOwnerQueryService;
+import com.bf.catalog.service.RecipeReferenceOwnerQueryService;
 import com.bf.common.exception.ResourceNotFoundException;
+import com.bf.common.exception.BadRequestException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import java.math.BigDecimal;
 import java.util.UUID;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -42,6 +45,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @ActiveProfiles("test")
 class RecipeOwnerIntegrationTest {
     @Autowired RecipeOwnerController controller;
+    @Autowired RecipeReferenceOwnerQueryService referenceOwners;
     @Autowired CategoryRepository categories;
     @Autowired ProductRepository products;
     @Autowired ProductVariantRepository variants;
@@ -69,6 +73,12 @@ class RecipeOwnerIntegrationTest {
         links.save(ProductOptionGroup.builder().product(product).optionGroup(group).build());
         var result = controller.get(PRODUCT_VARIANT,variant.getId()).data();
         assertThat(result.allowedOptionItemIds()).containsExactly(topping.getId());
+        var referenceContext = referenceOwners.get(variant.getId(), List.of(ice.getId()));
+        assertThat(referenceContext.ownerId()).isEqualTo(variant.getId());
+        assertThat(referenceContext.productId()).isEqualTo(product.getId());
+        assertThat(referenceContext.allowedOptionItemIds()).containsExactly(topping.getId());
+        assertThatThrownBy(() -> referenceOwners.get(variant.getId(), List.of(UUID.randomUUID())))
+                .isInstanceOf(BadRequestException.class);
         assertThat(result.optionGroups()).hasSize(1);
         assertThat(result.optionGroups().getFirst().options()).extracting(item -> item.optionItemId())
                 .containsExactlyInAnyOrder(topping.getId(), ice.getId()).doesNotContain(hidden.getId());
