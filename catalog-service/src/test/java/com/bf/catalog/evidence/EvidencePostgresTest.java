@@ -1,6 +1,7 @@
 package com.bf.catalog.evidence;
 
 import com.bf.catalog.CatalogServiceApplication;
+import com.bf.catalog.service.SalesQuoteSelectionService;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -28,6 +29,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.flywaydb.core.Flyway;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.AfterAll;
@@ -59,6 +61,7 @@ class EvidencePostgresTest {
     static JdbcTemplate db,root;
     static TransactionTemplate tx;
     static String schema,role,secret,readSecret,disabledSecret,rotatedSecret,gatewaySecret;
+    static String quoteSecret;
     static int port;
     static final UUID TENANT=UUID.randomUUID(),BRANCH=UUID.randomUUID(),OTHER_BRANCH=UUID.randomUUID();
     static final UUID RECIPE_PRINCIPAL=UUID.randomUUID();
@@ -82,6 +85,8 @@ class EvidencePostgresTest {
         var args=new ArrayList<>(List.of("--server.port=0","--spring.datasource.url="+System.getenv("CATALOG_TEST_JDBC_URL")+"?currentSchema="+schema,
             "--spring.datasource.username="+role,"--spring.datasource.password="+password,"--spring.datasource.driver-class-name=org.postgresql.Driver","--spring.jpa.hibernate.ddl-auto=none",
             "--spring.jpa.show-sql=false","--spring.jpa.open-in-view=false","--spring.jpa.properties.hibernate.session_factory.statement_inspector=com.bf.catalog.evidence.EvidencePostgresTest$OwnerQuerySqlInspector","--spring.flyway.enabled=false","--security.internal.secret-key="+gatewaySecret,"--catalog.evidence.storage-attempts=4"));
+        quoteSecret = UUID.randomUUID().toString();
+        args.add("--catalog.order-secret=" + quoteSecret);
         grant(args,0,secret,"RECIPE_CATALOG_CAPTURE,RECIPE_CATALOG_CLAIM,RECIPE_CATALOG_READ",true);
         grant(args,1,readSecret,"RECIPE_CATALOG_READ",true);grant(args,2,disabledSecret,"RECIPE_CATALOG_READ",false);
         grant(args,3,rotatedSecret,"RECIPE_CATALOG_CAPTURE,RECIPE_CATALOG_CLAIM,RECIPE_CATALOG_READ",true);
@@ -597,13 +602,260 @@ class EvidencePostgresTest {
         assertThat(root.queryForObject("select count(*) from " + schema + ".catalog_evidence_audit where request_id=?", Integer.class, request)).isEqualTo(1);
     }
 
+    @Test void quoteValidSelectionPreservesConfiguredSnapshots() throws Exception {
+        UUID configuredPrepArea = UUID.randomUUID();
+        root.update("update " + schema + ".products set vat_rate=8,prep_area_id=?,updated_at=? where id=?",
+                configuredPrepArea, Timestamp.from(Instant.EPOCH), product);
+        root.update("update " + schema + ".product_variants set base_price=45000 where id=?", variant);
+        root.update("update " + schema + ".option_items set price_delta=5000 where id=?", option);
+        var before = ownerQueryDatabaseSnapshot();
+        var input = object().put("variantId", variant.toString()).put("quantity", 2);
+        input.putArray("optionItemIds").add(option.toString());
+        var response = call("POST", "/internal/catalog/sales-quote", quoteSecret, BRANCH, input.toString(), "Content-Type", "application/json");
+        assertThat(response.statusCode()).isEqualTo(200);
+        var data = stored(response.body()).path("data");
+        assertThat(data.path("unitPriceSnapshot").asInt()).isEqualTo(45000);
+        assertThat(data.path("vatRate").asInt()).isEqualTo(8);
+        assertThat(data.path("prepAreaId").asText()).isEqualTo(configuredPrepArea.toString());
+        assertThat(data.path("revision").asText()).isEqualTo("v0");
+        assertThat(data.at("/options/0/priceDeltaSnapshot").asInt()).isEqualTo(5000);
+        assertThat(data.path("options").size()).isEqualTo(1);
+        assertThat(ownerQueryDatabaseSnapshot()).isEqualTo(before);
+        assertQuote(quoteInput(quoteOption(TENANT, group, false)), 200);
+        assertQuote(quoteInput(), 200);
+    }
+
+    private static final String QUOTE_PATH = "/internal/catalog/sales-quote";
+
+    private ObjectNode quoteInput(UUID... selected) {
+        var input = object().put("variantId", variant.toString()).put("quantity", 2);
+        var options = input.putArray("optionItemIds");
+        for (UUID id : selected) {
+            if (id == null) options.addNull(); else options.add(id.toString());
+        }
+        return input;
+    }
+
+    private Map<String, String> quoteDatabaseSnapshot() {
+        var snapshot = new LinkedHashMap<String, String>();
+        for (String table : root.queryForList("select table_name from information_schema.tables where table_schema=? and table_type='BASE TABLE' order by table_name", String.class, schema)) {
+            if (!table.matches("[a-z_0-9]+")) throw new AssertionError("Unexpected fixture table name");
+            snapshot.put(table, root.queryForObject("select coalesce(jsonb_agg(j order by j::text)::text,'[]') from (select to_jsonb(t) j from " + schema + "." + table + " t) snapshot", String.class));
+        }
+        return snapshot;
+    }
+
+    private HttpResponse<String> assertQuote(ObjectNode input, int expected) throws Exception {
+        var before = quoteDatabaseSnapshot();
+        var response = call("POST", QUOTE_PATH, quoteSecret, BRANCH, input.toString(), "Content-Type", "application/json");
+        assertThat(response.statusCode()).as("quote status").isEqualTo(expected);
+        assertThat(stored(response.body()).path("success").asBoolean()).isEqualTo(expected == 200);
+        assertThat(quoteDatabaseSnapshot()).isEqualTo(before);
+        return response;
+    }
+
+    private UUID quoteGroup(UUID tenant, String type, int min, int max, boolean required) {
+        UUID id = UUID.randomUUID();
+        root.update("insert into " + schema + ".option_groups(id,tenant_id,group_code,group_name,selection_type,min_select,max_select,is_required) values(?,?,?,?,?,?,?,?)",
+                id, tenant, id.toString().substring(0, 20), "QA quote group", type, min, max, required);
+        return id;
+    }
+
+    private UUID quoteOption(UUID tenant, UUID parent, boolean topping) {
+        UUID id = UUID.randomUUID();
+        root.update("insert into " + schema + ".option_items(id,tenant_id,option_group_id,item_code,item_name,price_delta,is_topping) values(?,?,?,?,?,5000,?)",
+                id, tenant, parent, id.toString().substring(0, 20), "QA quote option", topping);
+        return id;
+    }
+
+    private void quoteLink(UUID tenant, UUID parentProduct, UUID parentGroup) {
+        root.update("insert into " + schema + ".product_option_groups(id,tenant_id,product_id,option_group_id) values(?,?,?,?)",
+                UUID.randomUUID(), tenant, parentProduct, parentGroup);
+    }
+
+    @Test void quoteSelectionRejectsUnlinkedAndForeignOptions() throws Exception {
+        UUID unlinked = quoteGroup(TENANT, "SINGLE", 0, 1, false);
+        assertQuote(quoteInput(quoteOption(TENANT, unlinked, false)), 400);
+        UUID otherProduct = UUID.randomUUID();
+        root.update("insert into " + schema + ".products(id,tenant_id,category_id,product_code,product_name,price,unit) select ?,tenant_id,category_id,?,'QA other',price,unit from " + schema + ".products where id=?",
+                otherProduct, otherProduct.toString(), product);
+        quoteLink(TENANT, otherProduct, unlinked);
+        assertQuote(quoteInput(quoteOption(TENANT, unlinked, true)), 400);
+        UUID foreign = UUID.randomUUID(), foreignGroup = quoteGroup(foreign, "SINGLE", 0, 1, false);
+        assertQuote(quoteInput(quoteOption(foreign, foreignGroup, true)), 400);
+        assertQuote(quoteInput(UUID.randomUUID()), 400);
+        root.update("update " + schema + ".option_items set tenant_id=? where id=?", foreign, option);
+        assertQuote(quoteInput(option), 400);
+        root.update("update " + schema + ".option_items set tenant_id=? where id=?", TENANT, option);
+        root.update("update " + schema + ".products set tenant_id=? where id=?", foreign, product);
+        assertQuote(quoteInput(option), 404);
+        root.update("update " + schema + ".products set tenant_id=? where id=?", TENANT, product);
+        root.update("update " + schema + ".product_variants set tenant_id=? where id=?", foreign, variant);
+        assertQuote(quoteInput(option), 404);
+        root.update("update " + schema + ".product_variants set tenant_id=? where id=?", TENANT, variant);
+        root.update("update " + schema + ".product_option_groups set tenant_id=? where product_id=?", foreign, product);
+        assertQuote(quoteInput(option), 400);
+    }
+
+    @Test void quoteSelectionRejectsInactiveGroupsItemsAndParents() throws Exception {
+        root.update("update " + schema + ".option_groups set is_active=false,is_required=true where id=?", group);
+        assertQuote(quoteInput(option), 400);
+        assertQuote(quoteInput(), 200);
+        root.update("update " + schema + ".option_groups set is_active=true,is_required=false where id=?", group);
+        root.update("update " + schema + ".option_items set is_active=false where id=?", option);
+        assertQuote(quoteInput(option), 400);
+        root.update("update " + schema + ".option_items set is_active=true where id=?", option);
+        for (String status : List.of("INACTIVE", "OUT_OF_STOCK")) {
+            root.update("update " + schema + ".products set status=? where id=?", status, product);
+            assertQuote(quoteInput(option), 400);
+        }
+        root.update("update " + schema + ".products set status='ACTIVE' where id=?", product);
+        root.update("update " + schema + ".product_variants set is_active=false where id=?", variant);
+        assertQuote(quoteInput(option), 400);
+    }
+
+    @Test void quoteSelectionEnforcesRequiredAndSingleCounts() throws Exception {
+        root.update("update " + schema + ".option_groups set is_required=true,min_select=0 where id=?", group);
+        assertQuote(quoteInput(), 400);
+        assertQuote(quoteInput(option), 200);
+        UUID second = quoteOption(TENANT, group, false);
+        assertQuote(quoteInput(option, second), 400);
+        root.update("update " + schema + ".option_groups set max_select=5 where id=?", group);
+        assertQuote(quoteInput(option, second), 400);
+        assertQuote(quoteInput(option), 200);
+    }
+
+    @Test void quoteSelectionEnforcesMultiBoundsPerGroup() throws Exception {
+        root.update("update " + schema + ".option_groups set selection_type='MULTI',min_select=2,max_select=3,is_required=true where id=?", group);
+        UUID second = quoteOption(TENANT, group, false), third = quoteOption(TENANT, group, true), fourth = quoteOption(TENANT, group, false);
+        assertQuote(quoteInput(), 400);
+        assertQuote(quoteInput(option), 400);
+        assertQuote(quoteInput(option, second), 200);
+        assertQuote(quoteInput(option, second, third), 200);
+        assertQuote(quoteInput(option, second, third, fourth), 400);
+        UUID otherGroup = quoteGroup(TENANT, "MULTI", 1, 2, true);
+        quoteLink(TENANT, product, otherGroup);
+        UUID otherItem = quoteOption(TENANT, otherGroup, false);
+        assertQuote(quoteInput(option, second, third), 400);
+        assertQuote(quoteInput(option, second, otherItem), 200);
+    }
+
+    @Test void quoteSelectionAllowsOptionalOmissionWithoutDefaults() throws Exception {
+        root.update("update " + schema + ".option_groups set selection_type='MULTI',min_select=2,max_select=3,is_required=false where id=?", group);
+        root.update("update " + schema + ".option_items set is_default=true where id=?", option);
+        var empty = assertQuote(quoteInput(), 200);
+        assertThat(stored(empty.body()).at("/data/options").size()).isZero();
+        assertQuote(quoteInput(option), 400);
+        assertQuote(quoteInput(option, quoteOption(TENANT, group, false)), 200);
+    }
+
+    @Test void quoteSelectionRejectsDuplicateNullAndMalformedInputs() throws Exception {
+        assertQuote(quoteInput(option, option), 400);
+        assertQuote(quoteInput((UUID) null), 400);
+        var missingList = quoteInput(); missingList.putNull("optionItemIds");
+        assertQuote(missingList, 400);
+        assertQuote(quoteInput(option).put("quantity", 0), 400);
+        var missingVariant = quoteInput(option); missingVariant.remove("variantId");
+        assertQuote(missingVariant, 400);
+        assertQuote(quoteInput(UUID.randomUUID()), 400);
+    }
+
+    @Test void quoteSelectionFailsClosedOnInvalidMetadata() throws Exception {
+        root.update("update " + schema + ".option_groups set selection_type='UNKNOWN' where id=?", group);
+        var invalid = assertQuote(quoteInput(option), 500);
+        assertThat(stored(invalid.body()).path("message").asText()).isEqualTo("An unexpected error occurred. Please try again later.");
+        root.update("update " + schema + ".option_groups set selection_type='MULTI',min_select=-1 where id=?", group);
+        assertQuote(quoteInput(option), 500);
+        root.update("update " + schema + ".option_groups set selection_type='SINGLE',min_select=2,max_select=3 where id=?", group);
+        assertQuote(quoteInput(option), 500);
+        root.update("update " + schema + ".option_groups set min_select=0,max_select=0,is_required=true where id=?", group);
+        assertQuote(quoteInput(), 500);
+        root.update("update " + schema + ".option_groups set min_select=0,max_select=1,is_required=false,tenant_id=? where id=?", UUID.randomUUID(), group);
+        assertQuote(quoteInput(option), 500);
+    }
+
+    @Test void quoteSelectionMaterializesReadOnlyRepeatableReadWithoutOsiv() throws Exception {
+        var before = quoteDatabaseSnapshot();
+        OwnerQuerySqlInspector.quoteObservations.clear();
+        OwnerQuerySqlInspector.quoteCapturing = true;
+        SalesQuoteSelectionService.Selection selected;
+        try {
+            selected = app.getBean(SalesQuoteSelectionService.class).select(TENANT, variant, List.of(option));
+        } finally {
+            OwnerQuerySqlInspector.quoteCapturing = false;
+        }
+        assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+        assertThat(selected.variantId()).isEqualTo(variant);
+        assertThat(selected.productId()).isEqualTo(product);
+        assertThat(selected.options()).extracting(SalesQuoteSelectionService.Option::optionItemId).containsExactly(option);
+        assertThatThrownBy(() -> selected.options().clear()).isInstanceOf(UnsupportedOperationException.class);
+        assertThat(OwnerQuerySqlInspector.quoteObservations).isNotEmpty().allMatch(value -> value.equals("repeatable read:on:true:true"));
+        assertThat(quoteDatabaseSnapshot()).isEqualTo(before);
+        assertQuote(quoteInput(option), 200);
+    }
+
+    @Test void quoteSelectionUsesCoherentSnapshotDuringCommittedMutation() throws Exception {
+        var mutations = new AtomicInteger();
+        OwnerQuerySqlInspector.quoteBeforeItems = () -> {
+            root.update("update " + schema + ".option_items set is_active=false where id=?", option);
+            root.update("update " + schema + ".option_groups set max_select=0 where id=?", group);
+            root.update("delete from " + schema + ".product_option_groups where product_id=? and option_group_id=?", product, group);
+            mutations.incrementAndGet();
+        };
+        HttpResponse<String> response;
+        try {
+            response = call("POST", QUOTE_PATH, quoteSecret, BRANCH, quoteInput(option).toString(), "Content-Type", "application/json");
+        } finally {
+            OwnerQuerySqlInspector.quoteBeforeItems = null;
+        }
+        assertThat(mutations.get()).isEqualTo(1);
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(stored(response.body()).at("/data/options/0/optionItemId").asText()).isEqualTo(option.toString());
+        assertThat(root.queryForObject("select is_active from " + schema + ".option_items where id=?", Boolean.class, option)).isFalse();
+        assertQuote(quoteInput(option), 400);
+    }
+
+    @Test void quoteAuthenticationScopeAndBranchAvailabilityRemainEnforced() throws Exception {
+        var before = quoteDatabaseSnapshot();
+        for (String credential : new String[]{null, "QA-wrong-secret", gatewaySecret, secret}) {
+            assertThat(call("POST", QUOTE_PATH, credential, BRANCH, quoteInput(option).toString(), "Content-Type", "application/json").statusCode()).isEqualTo(401);
+        }
+        for (UUID tenant : new UUID[]{null, UUID.randomUUID()}) {
+            var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + QUOTE_PATH))
+                    .header("X-Internal-Secret", quoteSecret).header("Content-Type", "application/json");
+            if (tenant != null) request.header("X-Tenant-Id", tenant.toString());
+            var response = http.send(request.POST(HttpRequest.BodyPublishers.ofString(quoteInput(option).toString())).build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).isEqualTo(tenant == null ? 401 : 404);
+        }
+        assertThat(quoteDatabaseSnapshot()).isEqualTo(before);
+        root.update("insert into " + schema + ".product_branch_settings(tenant_id,branch_id,product_id,is_available,unavailable_reason) values(?,?,?,false,'OUT_OF_STOCK')",
+                TENANT, BRANCH, product);
+        assertQuote(quoteInput(option), 400);
+        var afterSetting = quoteDatabaseSnapshot();
+        assertThat(call("POST", QUOTE_PATH, quoteSecret, OTHER_BRANCH, quoteInput(option).toString(), "Content-Type", "application/json").statusCode()).isEqualTo(200);
+        assertThat(quoteDatabaseSnapshot()).isEqualTo(afterSetting);
+    }
+
     /** Observes actual Hibernate statements, including the HTTP server thread. */
     public static class OwnerQuerySqlInspector implements StatementInspector {
         private static volatile boolean capturing;
+        private static volatile boolean quoteCapturing;
+        private static volatile Runnable quoteBeforeItems;
+        private static final List<String> quoteObservations = new CopyOnWriteArrayList<>();
         private static final List<Boolean> observations = new CopyOnWriteArrayList<>();
 
         @Override
         public String inspect(String sql) {
+            if (quoteCapturing) {
+                String state = db.queryForObject("select current_setting('transaction_isolation')||':'||current_setting('transaction_read_only')", String.class);
+                quoteObservations.add(state + ":" + TransactionSynchronizationManager.isActualTransactionActive()
+                        + ":" + TransactionSynchronizationManager.isCurrentTransactionReadOnly());
+            }
+            var hook = quoteBeforeItems;
+            if (hook != null && sql.contains("option_items")) {
+                quoteBeforeItems = null;
+                hook.run();
+            }
             if (capturing) {
                 observations.add(
                         TransactionSynchronizationManager.isActualTransactionActive()
