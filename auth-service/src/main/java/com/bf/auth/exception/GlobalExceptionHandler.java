@@ -1,6 +1,7 @@
 package com.bf.auth.exception;
 
 import com.bf.common.dto.ApiResponse;
+import java.util.Map;
 import com.bf.common.exception.BaseGlobalExceptionHandler;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -16,6 +17,14 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler extends BaseGlobalExceptionHandler {
+
+    @ExceptionHandler(IdentityOperationException.class)
+    public ResponseEntity<ApiResponse<Void>> identityOperation(IdentityOperationException ex) {
+        var response = ResponseEntity.status(ex.status()).header("Cache-Control", "no-store");
+        if (ex.status() == 429) response.header("Retry-After", Long.toString(Math.max(1, ex.retryAfterSeconds())));
+        return response.body(ApiResponse.error(ex.status(),
+                "Identity operation rejected", Map.of("reason", ex.reason())));
+    }
 
     @ExceptionHandler(ReceiptApprovalUnavailableException.class)
     public ResponseEntity<ApiResponse<Void>> receiptApprovalUnavailable(ReceiptApprovalUnavailableException ex) {

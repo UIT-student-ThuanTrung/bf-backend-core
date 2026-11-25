@@ -16,7 +16,7 @@ public record CreateStoreRequest(
     String storeName,
 
     @NotBlank(message = "Tenant code must not be blank")
-    @Size(min = 3, max = 50, message = "Tenant code must be between 3 and 50 characters")
+    @Size(min = 4, max = 30, message = "Tenant code must be between 4 and 30 characters")
     @Pattern(
         regexp = "^[a-z0-9\\-]+$",
         message = "Tenant code must only contain lowercase letters, numbers, and hyphens (-)"
@@ -24,6 +24,8 @@ public record CreateStoreRequest(
     String tenantCode,
 
     @NotBlank(message = "Password must not be blank")
-    @Size(min = 6, max = 50, message = "Password must be between 6 and 50 characters")
+    @Size(min = 8, max = 50, message = "Password must be between 8 and 50 characters")
     String password
-) {}
+) {
+    @Override public String toString() { return "CreateStoreRequest[REDACTED]"; }
+}

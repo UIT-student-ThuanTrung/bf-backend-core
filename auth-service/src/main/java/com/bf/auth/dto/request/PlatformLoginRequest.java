@@ -8,5 +8,7 @@ public record PlatformLoginRequest(
 
         @NotBlank(message = "Password is required")
         String password
-) {}
+) {
+    @Override public String toString() { return "PlatformLoginRequest[REDACTED]"; }
+}
 

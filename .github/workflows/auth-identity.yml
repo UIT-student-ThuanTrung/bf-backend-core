@@ -1,0 +1,53 @@
+name: Required Auth identity lifecycle
+on:
+  pull_request:
+    paths:
+      - 'auth-service/**'
+      - 'api-gateway/**'
+      - 'common-library/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'gradle/**'
+      - 'infra/test-required-auth-identity.ps1'
+      - 'infra/test-required-postgres.ps1'
+      - 'infra/tests/test-required-auth-identity.ps1'
+      - '.github/scripts/verify_auth_identity_results.py'
+      - '.github/scripts/tests/test_auth_identity_verification.py'
+      - '.github/workflows/auth-identity.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Fixture and result-validator guards
+        shell: pwsh
+        run: |
+          ./infra/tests/test-required-auth-identity.ps1
+          python3 -B -m unittest discover -s .github/scripts/tests -p test_auth_identity_verification.py
+      - name: Prepare official isolated QA images
+        run: |
+          docker pull postgres:15-alpine
+          docker pull redis:7-alpine
+      - name: Actual Gateway Auth PostgreSQL verification
+        shell: pwsh
+        run: ./infra/test-required-auth-identity.ps1 -Slice All -DockerPath docker -JavaHome $env:JAVA_HOME -GradleUserHome "$HOME/.gradle" -PythonPath python3 -Online
+      - name: Redacted acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: auth-identity-evidence
+          path: |
+            build/qip-d02/registration/
+            build/qip-d02/all/
+          if-no-files-found: error

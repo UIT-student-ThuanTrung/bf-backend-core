@@ -16,6 +16,8 @@ public interface TenantRegistrationMapper {
     @Mapping(target = "email", source = "user.email")
     @Mapping(target = "status", source = "user.status")
     @Mapping(target = "createdAt", source = "user.createdAt")
+    @Mapping(target = "registrationProof", ignore = true)
+    @Mapping(target = "registrationProofExpiresAt", ignore = true)
     RegisterAccountResponse toRegisterAccountResponse(User user);
 
     @Mapping(target = "tenantId", source = "tenant.id")

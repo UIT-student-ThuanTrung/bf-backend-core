@@ -26,7 +26,8 @@ import java.util.UUID;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 
 @ExtendWith(MockitoExtension.class)
 class TenantRegistrationControllerTest {
@@ -122,9 +123,9 @@ class TenantRegistrationControllerTest {
                 Instant.now()
         );
 
-        when(tenantRegistrationService.createStore(any(CreateStoreRequest.class))).thenReturn(response);
+        when(tenantRegistrationService.createStore(any(CreateStoreRequest.class), any())).thenReturn(response);
 
-        mockMvc.perform(post("/api/v1/auth/registration/store")
+        mockMvc.perform(post("/api/v1/auth/registration/store").header("X-Registration-Proof", "fixture-proof")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isCreated())
@@ -143,7 +144,7 @@ class TenantRegistrationControllerTest {
                 "secretpassword"
         );
 
-        mockMvc.perform(post("/api/v1/auth/registration/store")
+        mockMvc.perform(post("/api/v1/auth/registration/store").header("X-Registration-Proof", "fixture-proof")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isBadRequest())
