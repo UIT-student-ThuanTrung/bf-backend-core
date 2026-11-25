@@ -1,6 +1,10 @@
 package com.bf.auth.repository;
 
 import com.bf.auth.entity.User;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
@@ -9,6 +13,18 @@ import java.util.UUID;
 
 @Repository
 public interface UserRepository extends JpaRepository<User, UUID> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u from User u where u.id = :id")
+    Optional<User> lockById(@Param("id") UUID id);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u from User u where u.roleCode = 'SUPER_ADMIN' and u.email = :identifier")
+    Optional<User> lockPlatformAccountByEmail(@Param("identifier") String identifier);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u from User u where u.roleCode = 'SUPER_ADMIN' and u.username = :identifier")
+    Optional<User> lockPlatformAccountByUsername(@Param("identifier") String identifier);
 
     boolean existsByEmail(String email);
 

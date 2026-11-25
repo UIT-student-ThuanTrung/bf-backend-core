@@ -5,5 +5,7 @@ public record PlatformLoginResponse(
         boolean setupRequired,
         String tempToken,
         String message
-) {}
+) {
+    @Override public String toString() { return "PlatformLoginResponse[REDACTED]"; }
+}
 

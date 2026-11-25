@@ -10,5 +10,7 @@ public record Verify2FaRequest(
         @NotBlank(message = "2FA verification code is required")
         @Pattern(regexp = "^\\d{6}$", message = "2FA code must be exactly 6 digits")
         String code
-) {}
+) {
+    @Override public String toString() { return "Verify2FaRequest[REDACTED]"; }
+}
 

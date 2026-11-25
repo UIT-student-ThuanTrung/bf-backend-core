@@ -11,5 +11,14 @@ public record RegisterAccountResponse(
     String phone,
     String email,
     UserStatus status,
-    Instant createdAt
-) {}
+    Instant createdAt,
+    String registrationProof,
+    Instant registrationProofExpiresAt
+) {
+    public RegisterAccountResponse(UUID userId, String fullName, String phone, String email,
+                                   UserStatus status, Instant createdAt) {
+        this(userId, fullName, phone, email, status, createdAt, null, null);
+    }
+
+    @Override public String toString() { return "RegisterAccountResponse[REDACTED]"; }
+}

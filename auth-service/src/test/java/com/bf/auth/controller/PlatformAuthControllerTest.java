@@ -9,6 +9,9 @@ import com.bf.auth.dto.response.PlatformAuthTokenResponse;
 import com.bf.auth.dto.response.PlatformLoginResponse;
 import com.bf.auth.dto.response.Setup2FaResponse;
 import com.bf.auth.exception.GlobalExceptionHandler;
+import com.bf.auth.exception.IdentityOperationException;
+import com.bf.auth.service.IdentityProofs;
+import static org.assertj.core.api.Assertions.assertThat;
 import com.bf.auth.service.PlatformAuthService;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.UnauthorizedException;
@@ -32,6 +35,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("WebMvc Test: PlatformAuthController")
@@ -69,6 +73,7 @@ class PlatformAuthControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.mfaRequired").value(true))
                 .andExpect(jsonPath("$.data.setupRequired").value(false))
@@ -102,6 +107,7 @@ class PlatformAuthControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.secret").value("JBSWY3DPEHPK3PXP"))
                 .andExpect(jsonPath("$.data.qrCodeUri").isNotEmpty());
@@ -126,6 +132,7 @@ class PlatformAuthControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.accessToken").value("mock.jwt.token"))
                 .andExpect(jsonPath("$.data.profile.role").value("SUPER_ADMIN"));
@@ -150,6 +157,7 @@ class PlatformAuthControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.accessToken").value("mock.jwt.token"));
 
@@ -186,5 +194,20 @@ class PlatformAuthControllerTest {
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.success").value(false))
                 .andExpect(jsonPath("$.message").value("Invalid or expired 2FA code"));
+    }
+    @Test
+    void rateLimitResponseIncludesRetryHintAndRedactsTheChallenge() throws Exception {
+        String proof=new IdentityProofs().issue();
+        when(platformAuthService.verify2Fa(any(),any(),any()))
+                .thenThrow(new IdentityOperationException(429,"MFA_ATTEMPTS_EXHAUSTED",17));
+        var response=mockMvc.perform(post("/api/v1/platform/auth/verify-2fa")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new Verify2FaRequest(proof,"123456"))))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After","17"))
+                .andExpect(header().string("Cache-Control","no-store"))
+                .andExpect(jsonPath("$.errors.reason").value("MFA_ATTEMPTS_EXHAUSTED"))
+                .andReturn();
+        assertThat(response.getResponse().getContentAsString().contains(proof)).isFalse();
     }
 }

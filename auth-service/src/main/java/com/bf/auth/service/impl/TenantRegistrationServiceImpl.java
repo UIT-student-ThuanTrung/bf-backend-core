@@ -18,13 +18,22 @@ import com.bf.auth.repository.TenantRepository;
 import com.bf.auth.repository.UserRepository;
 import com.bf.auth.repository.UserRoleRepository;
 import com.bf.auth.service.TenantRegistrationService;
+import com.bf.auth.service.AuthIdentityTransactions;
+import com.bf.auth.service.IdentityChallengeStore;
+import com.bf.auth.service.IdentityProofs;
+import com.bf.auth.exception.IdentityOperationException;
+import com.bf.common.multitenancy.TenantContextHolder;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.bf.common.exception.DuplicateResourceException;
-import com.bf.common.exception.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Set;
+import java.util.Locale;
 
 @Service
 @RequiredArgsConstructor
@@ -38,10 +47,17 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
     private final BranchRepository branchRepository;
     private final PasswordEncoder passwordEncoder;
     private final TenantRegistrationMapper tenantRegistrationMapper;
+    private final AuthIdentityTransactions transactions;
+    private final IdentityChallengeStore challenges;
+    private final IdentityProofs proofs;
+    private final ObjectMapper receipts = new ObjectMapper().findAndRegisterModules();
 
     @Override
-    @Transactional
     public RegisterAccountResponse registerAccount(RegisterAccountRequest request) {
+        return transactions.required(() -> TenantContextHolder.executeAsSystem(() -> registerPendingAccount(request)));
+    }
+
+    private RegisterAccountResponse registerPendingAccount(RegisterAccountRequest request) {
         log.info("Processing step 1: Registering owner account with email: {}", request.email());
 
         if (userRepository.existsByEmail(request.email())) {
@@ -53,27 +69,77 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
         }
 
         User user = User.builder()
-                .username(request.email().toLowerCase().trim())
-                .email(request.email().toLowerCase().trim())
+                .username(request.email().toLowerCase(Locale.ROOT).trim())
+                .email(request.email().toLowerCase(Locale.ROOT).trim())
                 .phone(request.phone().trim())
                 .fullName(request.fullName().trim())
                 .status(UserStatus.PENDING_STORE)
                 .build();
 
-        User savedUser = userRepository.save(user);
+        User savedUser = userRepository.saveAndFlush(user);
         log.info("Registered owner account with ID: {}", savedUser.getId());
 
-        return tenantRegistrationMapper.toRegisterAccountResponse(savedUser);
+        String proof = proofs.issue();
+        long revision = challenges.lockState(savedUser.getId());
+        Instant deadline = challenges.now().plus(Duration.ofMinutes(30));
+        challenges.issue(proofs.hash(proof), savedUser.getId(), "FIRST_STORE", revision, deadline);
+        return new RegisterAccountResponse(savedUser.getId(), savedUser.getFullName(), savedUser.getPhone(),
+                savedUser.getEmail(), savedUser.getStatus(), savedUser.getCreatedAt(), proof, deadline);
     }
 
     @Override
-    @Transactional
-    public CreateStoreResponse createStore(CreateStoreRequest request) {
-        log.info("Processing step 2: Creating store '{}' (code: '{}') for user ID: {}",
-                request.storeName(), request.tenantCode(), request.userId());
+    public CreateStoreResponse createStore(CreateStoreRequest request, String proof) {
+        String hash = proofs.hash(proof);
+        String fingerprint = proofs.fingerprint(proof, request);
+        return transactions.required(() -> TenantContextHolder.executeAsSystem(() -> {
+            var candidate = challenges.find(hash, false);
+            if (!candidate.userId().equals(request.userId())) {
+                throw new IdentityOperationException(401, "INVALID_IDENTITY_PROOF");
+            }
+            User user = userRepository.lockById(candidate.userId())
+                    .orElseThrow(() -> new IdentityOperationException(401, "INVALID_IDENTITY_PROOF"));
+            long revision = challenges.lockState(user.getId());
+            var challenge = challenges.find(hash, true);
+            if (!"FIRST_STORE".equals(challenge.purpose())) {
+                throw new IdentityOperationException(403, "IDENTITY_PURPOSE_MISMATCH");
+            }
+            if (!challenge.expiresAt().isAfter(challenges.now())) {
+                throw new IdentityOperationException(401, "INVALID_IDENTITY_PROOF");
+            }
+            if (challenge.revision() != revision) {
+                throw new IdentityOperationException(409, "IDENTITY_STATE_CHANGED");
+            }
+            if (challenge.consumedAt() != null) {
+                if (!proofs.same(fingerprint, challenge.operationMac())) {
+                    throw new IdentityOperationException(409, "REGISTRATION_REPLAY_CONFLICT");
+                }
+                try {
+                    return receipts.readValue(challenge.receipt(), CreateStoreResponse.class);
+                } catch (JsonProcessingException invalidReceipt) {
+                    throw new IdentityOperationException(503, "IDENTITY_RECEIPT_UNAVAILABLE");
+                }
+            }
+            if (user.getStatus() != UserStatus.PENDING_STORE || user.getTenantId() != null
+                    || user.getPasswordHash() != null || user.getRoleCode() != null
+                    || !userRoleRepository.findByUserId(user.getId()).isEmpty()) {
+                throw new IdentityOperationException(409, "REGISTRATION_LIFECYCLE_CONFLICT");
+            }
+            CreateStoreResponse response = completeFirstStore(request, user);
+            userRepository.flush();
+            try {
+                challenges.completeRegistration(hash, challenges.lockState(user.getId()), fingerprint,
+                        receipts.writeValueAsString(response));
+            } catch (JsonProcessingException invalidReceipt) {
+                throw new IdentityOperationException(503, "IDENTITY_RECEIPT_UNAVAILABLE");
+            }
+            return response;
+        }));
+    }
 
-        User user = userRepository.findById(request.userId())
-                .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + request.userId()));
+    private CreateStoreResponse completeFirstStore(CreateStoreRequest request, User user) {
+        if (Set.of("admin", "api", "www", "app").contains(request.tenantCode())) {
+            throw new IdentityOperationException(409, "TENANT_CODE_RESERVED");
+        }
 
         if (tenantRepository.existsByTenantCode(request.tenantCode())) {
             throw new DuplicateResourceException("Tenant code '" + request.tenantCode() + "' is already in use");
@@ -89,7 +155,7 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
         Tenant savedTenant = tenantRepository.save(tenant);
 
         // 2. Create default branch for the tenant (US-01 / v5 Architecture)
-        if (branchRepository != null) {
+        {
             Branch defaultBranch = Branch.builder()
                     .tenantId(savedTenant.getId())
                     .branchCode("CN-DEFAULT")
@@ -101,12 +167,8 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
         }
 
         // 3. Activate user, set primary tenantId if first store, and hash password
-        if (user.getTenantId() == null) {
-            user.setTenantId(savedTenant.getId());
-        }
-        if (user.getPasswordHash() == null) {
-            user.setPasswordHash(passwordEncoder.encode(request.password()));
-        }
+        user.setTenantId(savedTenant.getId());
+        user.setPasswordHash(passwordEncoder.encode(request.password()));
         user.setRoleCode("OWNER");
         user.setStatus(UserStatus.ACTIVE);
         User updatedUser = userRepository.save(user);
@@ -119,13 +181,11 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
                         .description("Store administrator with full privileges")
                         .build()));
 
-        if (!userRoleRepository.existsByUserIdAndRoleId(updatedUser.getId(), ownerRole.getId())) {
-            userRoleRepository.save(UserRole.builder()
+            userRoleRepository.saveAndFlush(UserRole.builder()
                     .tenantId(savedTenant.getId())
                     .userId(updatedUser.getId())
                     .roleId(ownerRole.getId())
                     .build());
-        }
 
         return tenantRegistrationMapper.toCreateStoreResponse(savedTenant, updatedUser);
     }
