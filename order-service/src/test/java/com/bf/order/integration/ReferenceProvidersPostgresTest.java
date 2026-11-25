@@ -100,6 +100,11 @@ class ReferenceProvidersPostgresTest {
         recipe.extra.put("RECIPE_REFERENCES_CATALOG_SERVICE_CREDENTIAL", OWNER_CREDENTIAL);
         recipe.extra.put("RECIPE_ORDER_SECRET", LEGACY);
         recipe.extra.put("INVENTORY_RECIPE_SECRET", token());
+        recipe.extra.put("RECIPE_INVENTORY_SECRET", token());
+        // This provider must boot from committed config, never a developer's
+        // ignored application-local.yml resource or real Inventory endpoint.
+        recipe.extra.put("SPRING_CONFIG_IMPORT", "");
+        recipe.extra.put("INVENTORY_SERVICE_URL", "http://127.0.0.1:1");
         refresh();
         recipe.start();
         var prerequisites = RoutingProvidersPostgresTest.prerequisites;

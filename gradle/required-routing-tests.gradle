@@ -1,3 +1,13 @@
+// Only this ordinary test worker owns the loopback HTTP client fixture. Never
+// rely on a developer shell/CI environment to supply its QA run identity.
+project(':recipe-service') {
+    tasks.named('test', Test) {
+        doFirst {
+            environment 'BF_QA_RUN_ID', UUID.randomUUID().toString().replace('-', '')
+        }
+    }
+}
+
 // Required real provider fixture. Ordinary tests retain their existing semantics.
 project(':order-service') {
     tasks.register('routingProvidersTest', Test) {

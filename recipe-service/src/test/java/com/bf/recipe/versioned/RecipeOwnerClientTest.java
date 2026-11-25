@@ -30,6 +30,8 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 class RecipeOwnerClientTest {
     @Test void verifiedOwnerUsesIndependentServiceTransportAndChecksCorrelation() throws Exception {
+        assertThat(System.getenv("BF_QA_RUN_ID")).as("owned test-worker loopback fixture identity")
+                .matches("[a-f0-9]{32}");
         var json = new ObjectMapper().findAndRegisterModules();
         var tamper = new AtomicBoolean();
         var http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -58,6 +60,9 @@ class RecipeOwnerClientTest {
     @Test void verifiedOwnerNeverFallsBackToLegacyEmployeeProfile() {
         assertThatThrownBy(() -> client.verified(tenant, UUID.randomUUID(), id, List.of())).hasMessage("DEPENDENCY_NOT_CONFIGURED");
         configureReference("http://127.0.0.1:1/owner", false);
+        assertThatThrownBy(() -> client.verified(tenant, UUID.randomUUID(), id, List.of())).hasMessage("DEPENDENCY_CONFIGURATION_INVALID");
+        configureReference("http://127.0.0.1:1/owner", true);
+        ReflectionTestUtils.setField(client, "environment", "production");
         assertThatThrownBy(() -> client.verified(tenant, UUID.randomUUID(), id, List.of())).hasMessage("DEPENDENCY_CONFIGURATION_INVALID");
     }
 
