@@ -22,6 +22,12 @@ EXPECTED = [
 IMPLEMENTED = [name for name in EXPECTED if name != "ai-service"]
 
 
+def project_task_edges(build):
+    declarations = re.findall(r"\bdependsOn\s+((?:'[^']+'\s*,\s*)*'[^']+')", build)
+    return {edge for declaration in declarations
+            for edge in re.findall(r"':([^':]+):([^']+)'", declaration)}
+
+
 class SelectionTests(unittest.TestCase):
     def test_postgres_affected_policy(self):
         all_suites = ["cashflow-income", "order-cashflow", "inventory-receipts-recipe", "catalog"]
@@ -132,6 +138,20 @@ class CliTests(unittest.TestCase):
 
 
 class RepositoryConsistencyTests(unittest.TestCase):
+    def test_task_dependency_inventory_covers_every_argument(self):
+        cases = [
+            ("dependsOn ':catalog-service:publishToMavenLocal'",
+             {("catalog-service", "publishToMavenLocal")}),
+            ("dependsOn ':auth-service:bootJar', ':api-gateway:bootJar'",
+             {("auth-service", "bootJar"), ("api-gateway", "bootJar")}),
+            ("dependsOn 'classes',\n ':auth-service:bootJar',\n ':unexpected:verify'",
+             {("auth-service", "bootJar"), ("unexpected", "verify")}),
+            ("dependsOn 'classes'", set()),
+        ]
+        for declaration, expected in cases:
+            with self.subTest(declaration=declaration):
+                self.assertEqual(project_task_edges(declaration), expected)
+
     def test_module_inventory_and_scaffold_policy(self):
         settings = (ROOT / "settings.gradle").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"^include '([^']+)'", settings, re.M), EXPECTED)
@@ -147,8 +167,8 @@ class RepositoryConsistencyTests(unittest.TestCase):
             build = (ROOT / module / "build.gradle").read_text(encoding="utf-8")
             edges.update((module, config, target) for config, target in re.findall(
                 r"^\s*(\w+) project\(':([^']+)'\)", build, re.M))
-            task_edges.update((module, target, task) for target, task in re.findall(
-                r"dependsOn ':([^':]+):([^']+)'", build))
+            task_edges.update((module, target, task)
+                              for target, task in project_task_edges(build))
         common_consumers = {
             "auth-service", "cashflow-service", "catalog-service", "inventory-service",
             "kitchen-service", "order-service", "recipe-service", "table-service",
@@ -158,6 +178,8 @@ class RepositoryConsistencyTests(unittest.TestCase):
         self.assertEqual(edges, expected)
         self.assertEqual(task_edges, {
             ("api-gateway", "catalog-service", "publishToMavenLocal"),
+            ("auth-service", "auth-service", "bootJar"),
+            ("auth-service", "api-gateway", "bootJar"),
         })
         gateway = (ROOT / "api-gateway/build.gradle").read_text(encoding="utf-8")
         self.assertIn("dependsOn ':catalog-service:publishToMavenLocal'", gateway)
