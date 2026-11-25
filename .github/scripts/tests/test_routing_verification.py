@@ -81,7 +81,26 @@ class ReferenceVerificationTest(RoutingVerificationTest):
 
     def test_complete_manifest_admitted(self):
         self.write()
-        self.assertEqual(self.check()["tests"], 28)
+        self.assertEqual(self.check()["tests"], 30)
+
+    def test_each_new_effectivity_scenario_is_required(self):
+        for method in ("newerEffectiveFromPrecedesLargerOlderVersion", "sameEffectiveFromSelectsHighestVersion"):
+            with self.subTest(method=method):
+                case = next(case for case in self.node.findall("testcase") if case.attrib["name"] == method + "()")
+                self.node.remove(case)
+                self.node.set("tests", "29")
+                self.write()
+                with self.assertRaises(ValueError): self.check()
+                self.node.append(case)
+                self.node.set("tests", "30")
+
+    def test_original_28_without_new_scenarios_are_rejected(self):
+        for case in list(self.node):
+            if case.attrib["name"] in ("newerEffectiveFromPrecedesLargerOlderVersion()", "sameEffectiveFromSelectsHighestVersion()"):
+                self.node.remove(case)
+        self.node.set("tests", "28")
+        self.write()
+        with self.assertRaises(ValueError): self.check()
 
     def test_duplicated_case_rejected(self):
         first = self.node.find("testcase")

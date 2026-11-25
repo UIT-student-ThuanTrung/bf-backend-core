@@ -282,6 +282,49 @@ class ReferenceProvidersPostgresTest {
         published("PRODUCT_VARIANT", flow.variant, 2, Instant.now().plusSeconds(3600), "ACTIVE");
         assertThat(data(read(List.of()), 200).path("recipes").size()).isZero();
     }
+    @Test void newerEffectiveFromPrecedesLargerOlderVersion() throws Exception {
+        optionGraph();
+        UUID olderBase = published("PRODUCT_VARIANT", flow.variant, 9, Instant.EPOCH, "ACTIVE");
+        UUID newerBase = published("PRODUCT_VARIANT", flow.variant, 2, Instant.EPOCH.plusSeconds(1), "ACTIVE");
+        snapshot(olderBase, "DISPLAY_ONLY", "NO_CHANGE");
+        snapshot(newerBase, "DISPLAY_ONLY", "NO_CHANGE");
+        UUID olderTopping = published("OPTION_ITEM", topping, 9, Instant.EPOCH, "ACTIVE");
+        UUID newerTopping = published("OPTION_ITEM", topping, 2, Instant.EPOCH.plusSeconds(1), "ACTIVE");
+
+        var result = data(read(List.of(topping)), 200);
+
+        assertThat(result.path("capture").path("status").asText()).isEqualTo("COMPLETE");
+        var ids = new ArrayList<String>();
+        result.path("recipes").forEach(reference -> {
+            ids.add(reference.path("recipeId").asText());
+            assertThat(reference.path("version").asInt()).isEqualTo(2);
+        });
+        assertThat(ids).containsExactlyInAnyOrder(newerBase.toString(), newerTopping.toString())
+                .doesNotContain(olderBase.toString(), olderTopping.toString());
+        actualIdentities(result);
+    }
+    @Test void sameEffectiveFromSelectsHighestVersion() throws Exception {
+        optionGraph();
+        Instant effective = Instant.EPOCH;
+        UUID lowerBase = published("PRODUCT_VARIANT", flow.variant, 2, effective, "ACTIVE");
+        UUID higherBase = published("PRODUCT_VARIANT", flow.variant, 9, effective, "ACTIVE");
+        snapshot(lowerBase, "DISPLAY_ONLY", "NO_CHANGE");
+        snapshot(higherBase, "DISPLAY_ONLY", "NO_CHANGE");
+        UUID lowerTopping = published("OPTION_ITEM", topping, 2, effective, "ACTIVE");
+        UUID higherTopping = published("OPTION_ITEM", topping, 9, effective, "ACTIVE");
+
+        var result = data(read(List.of(topping)), 200);
+
+        assertThat(result.path("capture").path("status").asText()).isEqualTo("COMPLETE");
+        var ids = new ArrayList<String>();
+        result.path("recipes").forEach(reference -> {
+            ids.add(reference.path("recipeId").asText());
+            assertThat(reference.path("version").asInt()).isEqualTo(9);
+        });
+        assertThat(ids).containsExactlyInAnyOrder(higherBase.toString(), higherTopping.toString())
+                .doesNotContain(lowerBase.toString(), lowerTopping.toString());
+        actualIdentities(result);
+    }
     @Test void missingSelectedToppingRemainsExplicitlyIncomplete() throws Exception {
         optionGraph(); UUID id = base(); snapshot(id, "DISPLAY_ONLY", "NO_CHANGE");
         var result = data(read(List.of(topping)), 200); actualIdentities(result);
