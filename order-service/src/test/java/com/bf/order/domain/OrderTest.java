@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -13,6 +14,18 @@ import java.util.Set;
 import java.util.UUID;
 
 class OrderTest {
+    @Test void legacyQuoteJsonRetainsRouteAndRouteOnlyChangeIsNotSameSale() {
+        var mapper = JsonMapper.builder().findAndAddModules().build();
+        var original = quote("legacy-revision");
+        String historical = mapper.writeValueAsString(original);
+        var decoded = mapper.readValue(historical, Order.Quote.class);
+        assertThat(decoded).isEqualTo(original);
+        assertThat(mapper.readTree(historical).properties()).hasSize(7);
+        var changed = new Order.Quote(original.variantId(), original.unitPriceSnapshot(), original.vatRate(),
+                UUID.randomUUID(), original.revision(), original.verifiedAt(), original.options());
+        assertThat(original.sameSale(changed)).isFalse();
+        assertThat(decoded.prepAreaId()).isEqualTo(area);
+    }
     static final UUID tenant = UUID.randomUUID(),
             branch = UUID.randomUUID(),
             actor = UUID.randomUUID(),

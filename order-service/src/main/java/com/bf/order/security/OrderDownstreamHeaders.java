@@ -29,4 +29,20 @@ public final class OrderDownstreamHeaders {
         headers.set("X-User-Id", scope.userId().toString());
         return headers;
     }
+
+    /** Service-only mode: actor identity remains inside Order, never impersonated downstream. */
+    public HttpHeaders forServiceTarget(String targetCredential) {
+        if (targetCredential == null || !targetCredential.matches("[A-Za-z0-9_-]{43}")) {
+            throw new IllegalArgumentException("Opaque service credential required");
+        }
+        if (MessageDigest.isEqual(gatewayCredential, targetCredential.getBytes(StandardCharsets.UTF_8))) {
+            throw new IllegalArgumentException("Distinct service credential required");
+        }
+        var scope = OrderScopeContext.require();
+        var headers = new HttpHeaders();
+        headers.setBearerAuth(targetCredential);
+        headers.set("X-Tenant-Id", scope.tenantId().toString());
+        headers.set("X-Branch-Id", scope.branchId().toString());
+        return headers;
+    }
 }

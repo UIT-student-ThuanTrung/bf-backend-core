@@ -1,6 +1,7 @@
 package com.bf.catalog.service;
 
 import com.bf.catalog.entity.OptionGroup;
+import com.bf.catalog.entity.Category;
 import com.bf.catalog.entity.OptionItem;
 import com.bf.catalog.entity.Product;
 import com.bf.catalog.entity.ProductOptionGroup;
@@ -41,6 +42,15 @@ class SalesQuoteSelectionServiceTest {
     private OptionGroup group;
     private ProductOptionGroup link;
     private OptionItem first, second;
+
+    @Test void materializesCatalogCategoryAndRejectsForeignCategoryBeforeSelection() {
+        UUID category = UUID.randomUUID();
+        product.setCategory(Category.builder().id(category).tenantId(tenant).build());
+        assertThat(service.select(tenant, variantId, List.of()).categoryId()).isEqualTo(category);
+        product.getCategory().setTenantId(UUID.randomUUID());
+        assertThatThrownBy(() -> service.select(tenant, variantId, List.of()))
+                .isInstanceOf(SalesQuoteSelectionService.InvalidMetadataException.class);
+    }
 
     @BeforeEach void fixture() {
         product = Product.builder().id(productId).tenantId(tenant).status(ProductStatus.ACTIVE)

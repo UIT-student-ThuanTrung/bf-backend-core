@@ -3,6 +3,9 @@ package com.bf.order.integration;
 import com.bf.order.api.OrderApi.ItemInput;
 import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.Order;
+import com.bf.order.domain.OrderFailure;
+import com.bf.order.domain.ManualDiscountCalculator;
+import com.bf.order.domain.ServiceFeeCalculator;
 import com.bf.order.security.OrderDownstreamHeaders;
 import com.bf.order.security.OrderScope;
 import com.sun.net.httpserver.HttpServer;
@@ -11,24 +14,44 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 import java.net.InetSocketAddress;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.util.*;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class OrderIntegrationE2ETest {
 
     private HttpServer server;
-    private final MockEnvironment env = new MockEnvironment();
+    private final MockEnvironment env = new MockEnvironment()
+            .withProperty("bf.service-trust.allow-loopback-http", "true")
+            .withProperty("bf.service-trust.environment", "isolated-qa")
+            .withProperty("bf.service-trust.qa-run-id", UUID.randomUUID().toString().replace("-", ""));
     private final JsonMapper json = JsonMapper.builder().findAndAddModules().build();
 
     private final UUID tenantId = UUID.randomUUID();
     private final UUID branchId = UUID.randomUUID();
     private final UUID userId = UUID.randomUUID();
+    private final UUID productId = UUID.randomUUID();
+    private final UUID categoryId = UUID.randomUUID();
+    private final UUID prepAreaId = UUID.randomUUID();
+    // Synthetic credentials for mock transport compatibility only; not provider trust evidence.
+    private final String catalogCredential = "C".repeat(43);
+    private final String kitchenCredential = "K".repeat(43);
+    private volatile JsonNode catalogRequest, routingRequest;
+    private volatile Map<String, List<String>> catalogHeaders, routingHeaders;
+    private final List<JsonNode> kitchenPayloads = new CopyOnWriteArrayList<>();
+    private final List<Map<String, List<String>>> deliveryHeaders = new CopyOnWriteArrayList<>();
+    private volatile boolean kitchenDurable = true;
     private final OrderScope scope = new OrderScope(tenantId, branchId, userId, OrderScope.Role.WAITER);
 
     private OrderHttpDependencies client;
@@ -88,19 +111,39 @@ class OrderIntegrationE2ETest {
             exchange.close();
         });
 
-        // Mock 3: Catalog sales-quote
-        server.createContext("/internal/catalog/sales-quote", exchange -> {
+        // Mock 3: Catalog v2 facts; Catalog never supplies the authoritative route.
+        server.createContext("/internal/catalog/v2/sales-quote", exchange -> {
             var body = json.readTree(exchange.getRequestBody().readAllBytes());
+            catalogRequest = body;
+            catalogHeaders = Map.copyOf(exchange.getRequestHeaders());
             UUID variantId = UUID.fromString(body.path("variantId").asText());
-            byte[] res = json.writeValueAsBytes(Map.of("success", true, "data", Map.of(
-                    "variantId", variantId,
-                    "unitPriceSnapshot", 45000,
-                    "vatRate", 8,
-                    "prepAreaId", UUID.randomUUID(),
-                    "revision", "v1.0",
-                    "verifiedAt", Instant.now().toString(),
-                    "options", List.of()
-            )));
+            var facts = json.createObjectNode().put("schemaVersion", 2)
+                    .put("requestId", body.path("requestId").asText())
+                    .put("tenantId", tenantId.toString()).put("branchId", branchId.toString())
+                    .put("productId", productId.toString()).put("categoryId", categoryId.toString())
+                    .put("variantId", variantId.toString()).put("unitPriceSnapshot", 45000)
+                    .put("vatRate", 8).put("revision", "v1.0").put("verifiedAt", Instant.now().toString());
+            facts.putArray("options");
+            byte[] res = json.writeValueAsBytes(Map.of("success", true, "data", facts));
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, res.length);
+            exchange.getResponseBody().write(res);
+            exchange.close();
+        });
+
+        // Mock 3b: Kitchen v2 resolves the Catalog-authoritative product/category pair.
+        server.createContext("/internal/v2/kitchen/route-items", exchange -> {
+            var body = json.readTree(exchange.getRequestBody().readAllBytes());
+            routingRequest = body;
+            routingHeaders = Map.copyOf(exchange.getRequestHeaders());
+            var result = json.createObjectNode().put("schemaVersion", 2)
+                    .put("requestId", body.path("requestId").asText())
+                    .put("tenantId", tenantId.toString()).put("branchId", branchId.toString());
+            var item = body.path("items").get(0);
+            result.putArray("items").addObject().put("itemKey", item.path("itemKey").asText())
+                    .put("productId", productId.toString()).put("categoryId", categoryId.toString())
+                    .put("prepAreaId", prepAreaId.toString()).put("matchedBy", "PRODUCT");
+            byte[] res = json.writeValueAsBytes(Map.of("success", true, "data", result));
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, res.length);
             exchange.getResponseBody().write(res);
@@ -128,9 +171,11 @@ class OrderIntegrationE2ETest {
         // Mock 5: Kitchen receive & receive-takeaway
         server.createContext("/internal/kitchen/receive", exchange -> {
             var body = json.readTree(exchange.getRequestBody().readAllBytes());
+            kitchenPayloads.add(body);
+            deliveryHeaders.add(Map.copyOf(exchange.getRequestHeaders()));
             UUID eventId = UUID.fromString(body.path("eventId").asText());
             byte[] res = json.writeValueAsBytes(Map.of("success", true, "data", Map.of(
-                    "eventId", eventId, "durable", true
+                    "eventId", eventId, "durable", kitchenDurable
             )));
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, res.length);
@@ -140,9 +185,11 @@ class OrderIntegrationE2ETest {
 
         server.createContext("/internal/kitchen/receive-takeaway", exchange -> {
             var body = json.readTree(exchange.getRequestBody().readAllBytes());
+            kitchenPayloads.add(body);
+            deliveryHeaders.add(Map.copyOf(exchange.getRequestHeaders()));
             UUID eventId = UUID.fromString(body.path("eventId").asText());
             byte[] res = json.writeValueAsBytes(Map.of("success", true, "data", Map.of(
-                    "eventId", eventId, "durable", true
+                    "eventId", eventId, "durable", kitchenDurable
             )));
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(200, res.length);
@@ -183,12 +230,14 @@ class OrderIntegrationE2ETest {
                 .withProperty("order.dependencies.table.verify-table-url", baseUrl + "/internal/v1/tables/verify-table")
                 .withProperty("order.dependencies.table.receive-url", baseUrl + "/internal/v1/tables/receive")
                 .withProperty("order.dependencies.table.secret", "table-secret")
-                .withProperty("order.dependencies.catalog.sales-quote-url", baseUrl + "/internal/catalog/sales-quote")
-                .withProperty("order.dependencies.catalog.secret", "catalog-secret")
+                .withProperty("order.dependencies.catalog.sales-quote-v2-url", baseUrl + "/internal/catalog/v2/sales-quote")
+                .withProperty("order.dependencies.catalog.service-credential", catalogCredential)
                 .withProperty("order.dependencies.recipe.reference-set-url", baseUrl + "/internal/recipes/reference-set")
                 .withProperty("order.dependencies.recipe.secret", "recipe-secret")
                 .withProperty("order.dependencies.kitchen.receive-url", baseUrl + "/internal/kitchen/receive")
                 .withProperty("order.dependencies.kitchen.receive-takeaway-url", baseUrl + "/internal/kitchen/receive-takeaway")
+                .withProperty("order.dependencies.kitchen.route-items-v2-url", baseUrl + "/internal/v2/kitchen/route-items")
+                .withProperty("order.dependencies.kitchen.service-credential", kitchenCredential)
                 .withProperty("order.dependencies.kitchen.cancel-item-url", baseUrl + "/internal/kitchen/cancel-item")
                 .withProperty("order.dependencies.kitchen.move-table-url", baseUrl + "/internal/kitchen/move-table")
                 .withProperty("order.dependencies.kitchen.secret", "kitchen-secret");
@@ -222,6 +271,22 @@ class OrderIntegrationE2ETest {
             assertThat(quote.variantId()).isEqualTo(variantId);
             assertThat(quote.unitPriceSnapshot()).isEqualByComparingTo(new BigDecimal("45000"));
             assertThat(quote.vatRate()).isEqualByComparingTo(new BigDecimal("8"));
+            assertThat(quote.prepAreaId()).isEqualTo(prepAreaId);
+            assertThat(catalogRequest.path("schemaVersion").asInt()).isEqualTo(2);
+            assertThat(catalogRequest.path("requestId").asText()).isNotBlank();
+            assertThat(catalogRequest.path("tenantId").asText()).isEqualTo(tenantId.toString());
+            assertThat(catalogRequest.path("branchId").asText()).isEqualTo(branchId.toString());
+            assertThat(catalogRequest.path("variantId").asText()).isEqualTo(variantId.toString());
+            assertThat(routingRequest.path("schemaVersion").asInt()).isEqualTo(2);
+            assertThat(routingRequest.path("requestId").asText()).isNotBlank();
+            assertThat(routingRequest.path("tenantId").asText()).isEqualTo(tenantId.toString());
+            assertThat(routingRequest.path("branchId").asText()).isEqualTo(branchId.toString());
+            var routedItem = routingRequest.path("items").get(0);
+            assertThat(routedItem.path("itemKey").asText()).isNotBlank();
+            assertThat(routedItem.path("productId").asText()).isEqualTo(productId.toString());
+            assertThat(routedItem.path("categoryId").asText()).isEqualTo(categoryId.toString());
+            assertServiceHeaders(catalogHeaders, catalogCredential);
+            assertServiceHeaders(routingHeaders, kitchenCredential);
 
             // 4. Resolve Recipe References
             var orderItem = new Order.Item(
@@ -276,6 +341,11 @@ class OrderIntegrationE2ETest {
 
             String takeawayPayload = json.writeValueAsString(takeawayMap);
             client.deliver("KITCHEN", takeawayPayload);
+            assertThat(kitchenPayloads).hasSize(2);
+            assertThat(kitchenPayloads.get(0).path("prepAreaId").asText()).isEqualTo(prepAreaId.toString());
+            assertThat(kitchenPayloads.get(1).path("prepAreaId").asText()).isEqualTo(prepAreaId.toString());
+            assertThat(kitchenPayloads.get(1).path("orderType").asText()).isEqualTo("TAKEAWAY");
+            deliveryHeaders.forEach(headers -> assertServiceHeaders(headers, kitchenCredential));
 
             // 8. Deliver Cashflow Order Paid Event with Durable ACK
             UUID cashflowEventId = UUID.randomUUID();
@@ -316,6 +386,36 @@ class OrderIntegrationE2ETest {
 
             return null;
         });
+    }
+
+    @Test
+    void bothKitchenDeliveryProfilesRequireDurableAck() {
+        kitchenDurable = false;
+        for (String type : List.of("DINE_IN", "TAKEAWAY")) {
+            String payload = json.writeValueAsString(Map.of("eventId", UUID.randomUUID(),
+                    "orderType", type, "prepAreaId", prepAreaId));
+            assertThatThrownBy(() -> OrderScopeContext.call(scope, () -> {
+                client.deliver("KITCHEN", payload);
+                return null;
+            })).isInstanceOf(OrderFailure.class).hasMessage("DURABLE_ACK_REQUIRED");
+        }
+        assertThat(kitchenPayloads).hasSize(2);
+        assertThat(kitchenPayloads).allSatisfy(payload ->
+                assertThat(payload.path("prepAreaId").asText()).isEqualTo(prepAreaId.toString()));
+        deliveryHeaders.forEach(headers -> assertServiceHeaders(headers, kitchenCredential));
+    }
+
+    private void assertServiceHeaders(Map<String, List<String>> headers, String credential) {
+        assertThat(header(headers, "Authorization")).containsExactly("Bearer " + credential);
+        assertThat(header(headers, "X-Tenant-Id")).containsExactly(tenantId.toString());
+        assertThat(header(headers, "X-Branch-Id")).containsExactly(branchId.toString());
+        assertThat(headers.keySet()).noneMatch(name -> name.equalsIgnoreCase("X-Internal-Secret")
+                || name.equalsIgnoreCase("X-User-Id") || name.equalsIgnoreCase("X-User-Role"));
+    }
+
+    private static List<String> header(Map<String, List<String>> headers, String name) {
+        return headers.entrySet().stream().filter(entry -> entry.getKey().equalsIgnoreCase(name))
+                .map(Map.Entry::getValue).findFirst().orElse(List.of());
     }
 
     @Test
@@ -378,12 +478,12 @@ class OrderIntegrationE2ETest {
             assertThat(order.totals().gross()).isEqualByComparingTo("100000");
 
             // Apply 10% line discount on item1 (5,000 VND) and 10,000 VND order discount
-            var lineAdj = new com.bf.order.domain.ManualDiscountCalculator.LineAdjustment(item1Id,
-                    new com.bf.order.domain.ManualDiscountCalculator.AdjustmentInput(
-                            com.bf.order.domain.ManualDiscountCalculator.AdjustmentType.PERCENT,
+            var lineAdj = new ManualDiscountCalculator.LineAdjustment(item1Id,
+                    new ManualDiscountCalculator.AdjustmentInput(
+                            ManualDiscountCalculator.AdjustmentType.PERCENT,
                             new BigDecimal("10"), "PROMO_LINE"));
-            var orderAdj = new com.bf.order.domain.ManualDiscountCalculator.AdjustmentInput(
-                    com.bf.order.domain.ManualDiscountCalculator.AdjustmentType.AMOUNT,
+            var orderAdj = new ManualDiscountCalculator.AdjustmentInput(
+                    ManualDiscountCalculator.AdjustmentType.AMOUNT,
                     new BigDecimal("10000"), "VIP_ORDER");
 
             order.applyDiscounts(orderAdj, List.of(lineAdj), userId, Instant.now());
@@ -395,7 +495,7 @@ class OrderIntegrationE2ETest {
             assertThat(order.orderDiscount()).isNotNull();
 
             // Apply 5% Service Fee on discounted merchandise (5% of 85,000 = 4,250 VND)
-            order.applyServiceFee(com.bf.order.domain.ServiceFeeCalculator.Mode.ENABLED, "v1",
+            order.applyServiceFee(ServiceFeeCalculator.Mode.ENABLED, "v1",
                     new BigDecimal("5"), "POST_DISCOUNT", Instant.now());
             assertThat(order.serviceFee().amount()).isEqualByComparingTo("4250");
 

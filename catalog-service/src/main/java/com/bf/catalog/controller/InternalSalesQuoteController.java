@@ -2,10 +2,14 @@ package com.bf.catalog.controller;
 
 import com.bf.catalog.repository.ProductBranchSettingRepository;
 import com.bf.catalog.service.SalesQuoteSelectionService;
+import com.bf.catalog.config.OrderRoutingSecurityConfig;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.UnauthorizedException;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
@@ -20,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -30,6 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/internal/catalog")
@@ -63,6 +69,42 @@ public class InternalSalesQuoteController {
     @Value("${catalog.order-secret:catalog-internal-secret}")
     private String orderSecret;
 
+    public record QuoteV2Request(@Min(2) int schemaVersion, @NotNull UUID requestId,
+            @NotNull UUID tenantId, @NotNull UUID branchId, @NotNull UUID variantId,
+            @Min(1) int quantity, @NotNull List<@NotNull UUID> optionItemIds, String note) {}
+
+    public record QuoteFacts(int schemaVersion, UUID requestId, UUID tenantId, UUID branchId,
+            UUID productId, UUID categoryId, UUID variantId, BigDecimal unitPriceSnapshot,
+            BigDecimal vatRate, String revision, Instant verifiedAt, List<OptionQuote> options) {}
+
+    @PostMapping(value = "/v2/sales-quote", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "Catalog-authoritative quote facts for Order", security = @SecurityRequirement(name = "orderRoutingService"))
+    @Parameter(name = "X-Tenant-Id", in = ParameterIn.HEADER, required = true, description = "Canonical UUID in the provisioned grant; must match body scope.")
+    @Parameter(name = "X-Branch-Id", in = ParameterIn.HEADER, required = true, description = "Canonical UUID in the provisioned tenant/branch grant.")
+    public ResponseEntity<ApiResponse<QuoteFacts>> quoteV2(@Valid @RequestBody QuoteV2Request request) {
+        var principal = OrderRoutingSecurityConfig.require("CATALOG_SALES_QUOTE");
+        if (request.schemaVersion() != 2 || !principal.tenantId().equals(request.tenantId())
+                || !principal.branchId().equals(request.branchId())) throw new QuoteFailure(403, "SERVICE_SCOPE_FORBIDDEN");
+        var selection = selectionService.select(principal.tenantId(), request.variantId(), request.optionItemIds());
+        if (selection.categoryId() == null) throw new QuoteFailure(503, "CATALOG_IDENTITY_UNAVAILABLE");
+        var quote = calculate(selection, principal.tenantId(), principal.branchId(), false);
+        return ResponseEntity.ok(ApiResponse.success(new QuoteFacts(2, request.requestId(), request.tenantId(), request.branchId(),
+                selection.productId(), selection.categoryId(), selection.variantId(), quote.unitPriceSnapshot(),
+                quote.vatRate(), quote.revision(), quote.verifiedAt(), quote.options())));
+    }
+
+    public static final class QuoteFailure extends RuntimeException {
+        final int status;
+        final String code;
+        QuoteFailure(int status, String code) { super(code); this.status = status; this.code = code; }
+    }
+
+    @ExceptionHandler(QuoteFailure.class)
+    ResponseEntity<ApiResponse<Void>> quoteFailure(QuoteFailure failure) {
+        return ResponseEntity.status(failure.status).body(ApiResponse.error(failure.status,
+                "Quote request rejected", Map.of("errorCode", failure.code)));
+    }
+
     @Operation(summary = "Get verified sales quote for order item (Internal)")
     @PostMapping(value = "/sales-quote", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<SalesQuoteResponse>> getSalesQuote(
@@ -77,6 +119,10 @@ public class InternalSalesQuoteController {
         }
 
         var selection = selectionService.select(tenantId, request.variantId(), request.optionItemIds());
+        return ResponseEntity.ok(ApiResponse.success(calculate(selection, tenantId, branchId, true)));
+    }
+
+    private SalesQuoteResponse calculate(SalesQuoteSelectionService.Selection selection, UUID tenantId, UUID branchId, boolean legacy) {
         if (branchId != null) {
             productBranchSettingRepository
                     .findByTenantIdAndBranchIdAndProductId(tenantId, branchId, selection.productId())
@@ -100,9 +146,7 @@ public class InternalSalesQuoteController {
         }
 
         UUID prepAreaId = selection.prepAreaId();
-        if (prepAreaId == null) {
-            prepAreaId = UUID.nameUUIDFromBytes(("default-prep-area-" + tenantId).getBytes(StandardCharsets.UTF_8));
-        }
+        if (legacy && prepAreaId == null) throw new QuoteFailure(409, "ROUTING_NOT_CONFIGURED");
 
         String revision = "v" + (selection.productUpdatedAt() != null ? selection.productUpdatedAt().toEpochMilli() : 1L);
         Instant verifiedAt = Instant.now();
@@ -117,7 +161,7 @@ public class InternalSalesQuoteController {
                 optionQuotes
         );
 
-        return ResponseEntity.ok(ApiResponse.success(response));
+        return response;
     }
 
     private void validateSecret(String supplied) {

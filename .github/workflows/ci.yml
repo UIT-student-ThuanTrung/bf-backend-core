@@ -212,6 +212,37 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  required-routing:
+    name: Required Catalog Order Kitchen routing (zero skips)
+    needs: detect-changes
+    if: contains(needs.detect-changes.outputs.matrix, '"order-service"') || contains(needs.detect-changes.outputs.matrix, '"catalog-service"') || contains(needs.detect-changes.outputs.matrix, '"kitchen-service"') || needs.detect-changes.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify fixture and evidence safeguards
+        shell: pwsh
+        run: |
+          ./infra/tests/test-required-routing.ps1
+          python3 -B -m unittest discover -s .github/scripts/tests -p test_routing_verification.py
+      - name: Run actual provider HTTP and PostgreSQL verification
+        shell: pwsh
+        run: ./infra/test-required-routing.ps1 -JavaHome $env:JAVA_HOME -GradleUserHome "$HOME/.gradle" -Online
+      - name: Upload redacted routing evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: routing-provider-results
+          path: |
+            build/qip-routing/
+            build/qip-ar13/providers/
+          if-no-files-found: error
+          retention-days: 7
+
   required-postgres:
     name: Required PostgreSQL (${{ matrix.suite }})
     needs: detect-changes

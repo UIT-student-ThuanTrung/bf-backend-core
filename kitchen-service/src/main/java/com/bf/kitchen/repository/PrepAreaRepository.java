@@ -10,6 +10,7 @@ import java.util.UUID;
 
 @Repository
 public interface PrepAreaRepository extends JpaRepository<PrepArea, UUID> {
+    List<PrepArea> findByTenantIdAndBranchIdAndIsActiveTrue(UUID tenantId, UUID branchId);
 
     List<PrepArea> findByBranchIdAndIsActiveTrueOrderBySortOrderAsc(UUID branchId);
 

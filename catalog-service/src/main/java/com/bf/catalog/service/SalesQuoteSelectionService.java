@@ -37,7 +37,7 @@ public class SalesQuoteSelectionService {
 
     public record Option(UUID optionItemId, BigDecimal priceDelta) {}
 
-    public record Selection(UUID variantId, UUID productId, BigDecimal basePrice, BigDecimal vatRate,
+    public record Selection(UUID variantId, UUID productId, UUID categoryId, BigDecimal basePrice, BigDecimal vatRate,
                             UUID prepAreaId, Instant productUpdatedAt, List<Option> options) {
         public Selection { options = List.copyOf(options); }
     }
@@ -74,6 +74,7 @@ public class SalesQuoteSelectionService {
         if (product.getStatus() != ProductStatus.ACTIVE) {
             throw new BadRequestException("Product is inactive or unavailable");
         }
+        if (product.getCategory() != null && !tenant.equals(product.getCategory().getTenantId())) throw invalidMetadata();
         Map<UUID, OptionGroup> groups = activeGroups(tenant, product.getId());
         var selectedItems = selected.isEmpty() ? List.<OptionItem>of()
                 : items.findByIdInAndTenantId(selectedIds, tenant);
@@ -101,7 +102,7 @@ public class SalesQuoteSelectionService {
                 throw new BadRequestException("Option selection does not satisfy group constraints");
             }
         }
-        return new Selection(variant.getId(), product.getId(), variant.getBasePrice(), product.getVatRate(),
+        return new Selection(variant.getId(), product.getId(), product.getCategory() == null ? null : product.getCategory().getId(), variant.getBasePrice(), product.getVatRate(),
                 product.getPrepAreaId(), product.getUpdatedAt(), options);
     }
 
