@@ -26,6 +26,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.SimpleTransactionStatus;
@@ -37,6 +38,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -125,18 +127,67 @@ class RecipeReferenceServiceTest {
         verifyNoInteractions(recipes);
     }
 
+    @Test void capturedInstantIsSharedByBaseAndSelectedTopping() {
+        var base = publishedBase(List.of(new OptionGroupPolicy(group, OptionImpact.DISPLAY_ONLY, List.of())));
+        var selectedTopping = publishedRecipe(RecipeOwnerType.OPTION_ITEM, topping);
+
+        var result = service.resolve(request(List.of(topping)), principal);
+
+        assertThat(result.capture().status()).isEqualTo("COMPLETE");
+        assertThat(result.recipes()).extracting(RecipeReferenceService.Reference::recipeId)
+                .containsExactlyInAnyOrder(base.getRecipeId(), selectedTopping.getRecipeId());
+        var captured = ArgumentCaptor.forClass(Instant.class);
+        verify(recipes, times(2)).findFirstByTenantIdAndOwnerTypeAndOwnerIdAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescVersionDesc(
+                eq(tenant), any(), any(), eq("ACTIVE"), captured.capture());
+        assertThat(captured.getAllValues()).containsExactly(result.capture().resolvedAt(), result.capture().resolvedAt());
+        verify(recipes).findFirstByTenantIdAndOwnerTypeAndOwnerIdAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescVersionDesc(
+                tenant, RecipeOwnerType.PRODUCT_VARIANT, variant, "ACTIVE", result.capture().resolvedAt());
+        verify(recipes).findFirstByTenantIdAndOwnerTypeAndOwnerIdAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescVersionDesc(
+                tenant, RecipeOwnerType.OPTION_ITEM, topping, "ACTIVE", result.capture().resolvedAt());
+    }
+
+    @Test void exactEffectivityBoundaryIsAcceptedAndFutureRowIsRejected() {
+        var base = publishedBase(List.of());
+        when(recipes.findFirstByTenantIdAndOwnerTypeAndOwnerIdAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescVersionDesc(
+                eq(tenant), eq(RecipeOwnerType.PRODUCT_VARIANT), eq(variant), eq("ACTIVE"), any()))
+                .thenAnswer(call -> {
+                    base.setEffectiveFrom(call.getArgument(4, Instant.class));
+                    return Optional.of(base);
+                });
+
+        var result = service.resolve(request(List.of()), principal);
+
+        assertThat(result.capture().status()).isEqualTo("COMPLETE");
+        assertThat(result.recipes()).extracting(RecipeReferenceService.Reference::recipeId).containsExactly(base.getRecipeId());
+        assertThat(base.getEffectiveFrom()).isEqualTo(result.capture().resolvedAt());
+
+        when(recipes.findFirstByTenantIdAndOwnerTypeAndOwnerIdAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescVersionDesc(
+                eq(tenant), eq(RecipeOwnerType.PRODUCT_VARIANT), eq(variant), eq("ACTIVE"), any()))
+                .thenAnswer(call -> {
+                    base.setEffectiveFrom(call.getArgument(4, Instant.class).plusNanos(1));
+                    return Optional.of(base);
+                });
+        assertThatThrownBy(() -> service.resolve(request(List.of()), principal))
+                .isInstanceOf(ReferenceFailure.class).hasMessage("REFERENCE_METADATA_INVALID");
+    }
+
     private Request request(List<UUID> selected) { return new Request(2, UUID.randomUUID(), tenant, branch, variant, selected); }
     private Recipe publishedBase(List<OptionGroupPolicy> policies) {
+        var recipe = publishedRecipe(RecipeOwnerType.PRODUCT_VARIANT, variant);
+        doReturn(new RecipeOptionService.Snapshot(owner.optionGroups(), policies)).when(options).load(tenant, recipe.getRecipeId());
+        return recipe;
+    }
+
+    private Recipe publishedRecipe(RecipeOwnerType type, UUID ownerId) {
         var recipe = new Recipe();
-        recipe.setTenantId(tenant); recipe.setRecipeId(UUID.randomUUID()); recipe.setOwnerType(RecipeOwnerType.PRODUCT_VARIANT);
-        recipe.setOwnerId(variant); recipe.setVersion(2); recipe.setStatus("ACTIVE"); recipe.setEffectiveFrom(Instant.EPOCH);
+        recipe.setTenantId(tenant); recipe.setRecipeId(UUID.randomUUID()); recipe.setOwnerType(type);
+        recipe.setOwnerId(ownerId); recipe.setVersion(2); recipe.setStatus("ACTIVE"); recipe.setEffectiveFrom(Instant.EPOCH);
         when(recipes.findFirstByTenantIdAndOwnerTypeAndOwnerIdAndStatusAndEffectiveFromLessThanEqualOrderByEffectiveFromDescVersionDesc(
-                eq(tenant), eq(RecipeOwnerType.PRODUCT_VARIANT), eq(variant), eq("ACTIVE"), any())).thenReturn(Optional.of(recipe));
+                eq(tenant), eq(type), eq(ownerId), eq("ACTIVE"), any())).thenReturn(Optional.of(recipe));
         var line = new RecipeLine(); line.setTenantId(tenant); line.setRecipeId(recipe.getRecipeId());
         line.setIngredientId(UUID.randomUUID()); line.setQuantity(BigDecimal.ONE); line.setUnit("g"); line.setStockUnit("g");
         line.setConversionFactor(BigDecimal.ONE); line.setWastePct(BigDecimal.ZERO);
         when(lines.findByTenantIdAndRecipeIdOrderByIngredientId(tenant, recipe.getRecipeId())).thenReturn(List.of(line));
-        doReturn(new RecipeOptionService.Snapshot(owner.optionGroups(), policies)).when(options).load(tenant, recipe.getRecipeId());
         return recipe;
     }
 }
