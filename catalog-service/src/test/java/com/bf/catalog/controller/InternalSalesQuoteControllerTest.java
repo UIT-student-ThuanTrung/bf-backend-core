@@ -1,133 +1,158 @@
 package com.bf.catalog.controller;
 
+import com.bf.catalog.entity.OptionGroup;
 import com.bf.catalog.entity.OptionItem;
 import com.bf.catalog.entity.Product;
 import com.bf.catalog.entity.ProductBranchSetting;
+import com.bf.catalog.entity.ProductOptionGroup;
 import com.bf.catalog.entity.ProductVariant;
 import com.bf.catalog.entity.enums.ProductStatus;
 import com.bf.catalog.entity.enums.UnavailableReason;
+import com.bf.catalog.exception.GlobalExceptionHandler;
 import com.bf.catalog.repository.OptionItemRepository;
 import com.bf.catalog.repository.ProductBranchSettingRepository;
+import com.bf.catalog.repository.ProductOptionGroupRepository;
 import com.bf.catalog.repository.ProductVariantRepository;
+import com.bf.catalog.service.SalesQuoteSelectionService;
 import com.bf.common.exception.BadRequestException;
-import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.test.web.servlet.setup.MockMvcBuilders;
-
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class InternalSalesQuoteControllerTest {
-
     private final String secret = "test-secret";
-    private final UUID tenantId = UUID.randomUUID();
-    private final UUID branchId = UUID.randomUUID();
-    private final UUID variantId = UUID.randomUUID();
-    private final UUID optionId = UUID.randomUUID();
+    private final UUID tenantId = UUID.randomUUID(), branchId = UUID.randomUUID(), variantId = UUID.randomUUID();
+    private final UUID optionId = UUID.randomUUID(), productId = UUID.randomUUID(), prepArea = UUID.randomUUID();
+    private final SalesQuoteSelectionService selections = mock(SalesQuoteSelectionService.class);
+    private final ProductBranchSettingRepository branches = mock(ProductBranchSettingRepository.class);
 
-    @Test
-    void quoteReturnsExpectedPricingAndVat() throws Exception {
-        var variantRepo = mock(ProductVariantRepository.class);
-        var optionRepo = mock(OptionItemRepository.class);
-        var branchSettingRepo = mock(ProductBranchSettingRepository.class);
-
-        UUID productId = UUID.randomUUID();
-        var product = Product.builder()
-                .id(productId)
-                .status(ProductStatus.ACTIVE)
-                .vatRate(new BigDecimal("8.00"))
-                .prepAreaId(UUID.randomUUID())
-                .updatedAt(Instant.now())
-                .build();
-
-        var variant = ProductVariant.builder()
-                .id(variantId)
-                .product(product)
-                .basePrice(new BigDecimal("45000"))
-                .isActive(true)
-                .build();
-
-        var optionItem = OptionItem.builder()
-                .id(optionId)
-                .priceDelta(new BigDecimal("5000"))
-                .isActive(true)
-                .build();
-
-        when(variantRepo.findByIdAndTenantId(variantId, tenantId)).thenReturn(Optional.of(variant));
-        when(optionRepo.findByIdInAndTenantId(List.of(optionId), tenantId)).thenReturn(List.of(optionItem));
-        when(branchSettingRepo.findByTenantIdAndBranchIdAndProductId(tenantId, branchId, productId))
-                .thenReturn(Optional.empty());
-
-        var controller = new InternalSalesQuoteController(variantRepo, optionRepo, branchSettingRepo);
+    private InternalSalesQuoteController controller(SalesQuoteSelectionService service) {
+        var controller = new InternalSalesQuoteController(service, branches);
         ReflectionTestUtils.setField(controller, "orderSecret", secret);
-        var mvc = MockMvcBuilders.standaloneSetup(controller).build();
+        return controller;
+    }
 
-        String body = String.format(
-                "{\"variantId\":\"%s\",\"quantity\":2,\"optionItemIds\":[\"%s\"],\"note\":\"it da\"}",
-                variantId, optionId
-        );
+    private MockMvc mvc(SalesQuoteSelectionService service) {
+        return MockMvcBuilders.standaloneSetup(controller(service)).setControllerAdvice(new GlobalExceptionHandler()).build();
+    }
 
-        mvc.perform(post("/internal/catalog/sales-quote")
-                        .header("X-Internal-Secret", secret)
-                        .header("X-Tenant-Id", tenantId)
-                        .header("X-Branch-Id", branchId)
-                        .contentType("application/json")
-                        .content(body))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.success").value(true))
+    private SalesQuoteSelectionService.Selection selection() {
+        return new SalesQuoteSelectionService.Selection(variantId, productId, new BigDecimal("45000"),
+                new BigDecimal("8.00"), prepArea, Instant.EPOCH,
+                List.of(new SalesQuoteSelectionService.Option(optionId, new BigDecimal("5000"))));
+    }
+
+    private String body() {
+        return "{\"variantId\":\"" + variantId + "\",\"quantity\":2,\"optionItemIds\":[\"" + optionId + "\"],\"note\":\"it da\"}";
+    }
+
+    @Test void quoteReturnsExpectedPricingAndVat() throws Exception {
+        when(selections.select(tenantId, variantId, List.of(optionId))).thenReturn(selection());
+        when(branches.findByTenantIdAndBranchIdAndProductId(tenantId, branchId, productId)).thenReturn(Optional.empty());
+        mvc(selections).perform(post("/internal/catalog/sales-quote").header("X-Internal-Secret", secret)
+                        .header("X-Tenant-Id", tenantId).header("X-Branch-Id", branchId).contentType("application/json").content(body()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.variantId").value(variantId.toString()))
                 .andExpect(jsonPath("$.data.unitPriceSnapshot").value(45000))
                 .andExpect(jsonPath("$.data.vatRate").value(8))
                 .andExpect(jsonPath("$.data.options[0].optionItemId").value(optionId.toString()))
-                .andExpect(jsonPath("$.data.options[0].priceDeltaSnapshot").value(5000));
+                .andExpect(jsonPath("$.data.options[0].priceDeltaSnapshot").value(5000))
+                .andExpect(jsonPath("$.data.prepAreaId").value(prepArea.toString()))
+                .andExpect(jsonPath("$.data.revision").value("v0"));
     }
 
-    @Test
-    void quoteRejectsProductMarkedOutOfStockForBranch() {
+    @Test void quoteRejectsProductMarkedOutOfStockForBranch() {
+        when(selections.select(tenantId, variantId, List.of())).thenReturn(selection());
+        var setting = ProductBranchSetting.builder().tenantId(tenantId).branchId(branchId)
+                .product(Product.builder().id(productId).build()).isAvailable(false)
+                .unavailableReason(UnavailableReason.OUT_OF_STOCK).build();
+        when(branches.findByTenantIdAndBranchIdAndProductId(tenantId, branchId, productId)).thenReturn(Optional.of(setting));
+        assertThatThrownBy(() -> controller(selections).getSalesQuote(secret, tenantId, branchId,
+                new InternalSalesQuoteController.SalesQuoteRequest(variantId, 1, List.of(), null)))
+                .isInstanceOf(BadRequestException.class).hasMessageContaining("out of stock");
+    }
+
+    private InternalSalesQuoteController realSelectionController(List<UUID> selected, boolean linked) {
         var variantRepo = mock(ProductVariantRepository.class);
-        var optionRepo = mock(OptionItemRepository.class);
-        var branchSettingRepo = mock(ProductBranchSettingRepository.class);
-
-        UUID productId = UUID.randomUUID();
-        var product = Product.builder()
-                .id(productId)
-                .status(ProductStatus.ACTIVE)
-                .vatRate(new BigDecimal("8.00"))
-                .build();
-        var variant = ProductVariant.builder()
-                .id(variantId)
-                .product(product)
-                .basePrice(new BigDecimal("45000"))
-                .isActive(true)
-                .build();
-        var outOfStockSetting = ProductBranchSetting.builder()
-                .tenantId(tenantId)
-                .branchId(branchId)
-                .product(product)
-                .isAvailable(false)
-                .unavailableReason(UnavailableReason.OUT_OF_STOCK)
-                .build();
-
+        var itemRepo = mock(OptionItemRepository.class);
+        var groupRepo = mock(ProductOptionGroupRepository.class);
+        var product = Product.builder().id(productId).tenantId(tenantId).status(ProductStatus.ACTIVE).build();
+        var variant = ProductVariant.builder().id(variantId).tenantId(tenantId).product(product).basePrice(BigDecimal.TEN).build();
+        var group = OptionGroup.builder().id(UUID.randomUUID()).tenantId(tenantId).selectionType("SINGLE").build();
+        var link = ProductOptionGroup.builder().tenantId(tenantId).product(product).optionGroup(group).build();
         when(variantRepo.findByIdAndTenantId(variantId, tenantId)).thenReturn(Optional.of(variant));
-        when(branchSettingRepo.findByTenantIdAndBranchIdAndProductId(tenantId, branchId, productId))
-                .thenReturn(Optional.of(outOfStockSetting));
+        when(groupRepo.findByTenantIdAndProductId(tenantId, productId)).thenReturn(linked ? List.of(link) : List.of());
+        when(itemRepo.findByIdInAndTenantId(selected, tenantId)).thenReturn(selected.stream()
+                .<OptionItem>map(id -> OptionItem.builder().id(id).tenantId(tenantId).optionGroup(group).build()).toList());
+        return controller(new SalesQuoteSelectionService(variantRepo, groupRepo, itemRepo));
+    }
 
-        var controller = new InternalSalesQuoteController(variantRepo, optionRepo, branchSettingRepo);
-        ReflectionTestUtils.setField(controller, "orderSecret", secret);
+    @Test void quoteRejectsSameTenantUnlinkedOption() {
+        var selected = List.of(optionId);
+        assertThatThrownBy(() -> realSelectionController(selected, false).getSalesQuote(secret, tenantId, branchId,
+                new InternalSalesQuoteController.SalesQuoteRequest(variantId, 1, selected, null)))
+                .isInstanceOf(BadRequestException.class);
+    }
 
-        assertThatThrownBy(() -> controller.getSalesQuote(
-                secret, tenantId, branchId,
-                new InternalSalesQuoteController.SalesQuoteRequest(variantId, 1, List.of(), null)
-        )).isInstanceOf(BadRequestException.class)
-                .hasMessageContaining("out of stock");
+    @Test void quoteRejectsTwoItemsFromSingleGroup() {
+        var selected = List.of(optionId, UUID.randomUUID());
+        assertThatThrownBy(() -> realSelectionController(selected, true).getSalesQuote(secret, tenantId, branchId,
+                new InternalSalesQuoteController.SalesQuoteRequest(variantId, 1, selected, null)))
+                .isInstanceOf(BadRequestException.class);
+    }
+
+    @Test void authenticationAndMissingTenantRejectBeforeApplication() throws Exception {
+        var mvc = mvc(selections);
+        for (String supplied : List.of("", "wrong-secret")) {
+            mvc.perform(post("/internal/catalog/sales-quote").header("X-Internal-Secret", supplied)
+                    .header("X-Tenant-Id", tenantId).contentType("application/json").content(body()))
+                    .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.success").value(false));
+        }
+        mvc.perform(post("/internal/catalog/sales-quote").header("X-Internal-Secret", secret)
+                .contentType("application/json").content(body())).andExpect(status().isUnauthorized());
+        verifyNoInteractions(selections, branches);
+    }
+
+    @Test void invalidWireShapeDoesNotReachApplication() throws Exception {
+        var mvc = mvc(selections);
+        for (String payload : List.of(body().replace("\"quantity\":2", "\"quantity\":0"),
+                body().replace("[\"" + optionId + "\"]", "null"), "{}")) {
+            mvc.perform(post("/internal/catalog/sales-quote").header("X-Internal-Secret", secret)
+                    .header("X-Tenant-Id", tenantId).contentType("application/json").content(payload))
+                    .andExpect(status().isBadRequest());
+        }
+        verifyNoInteractions(selections, branches);
+    }
+
+    @Test void applicationSelectionFailureKeepsBadRequestEnvelope() throws Exception {
+        when(selections.select(any(), any(), any())).thenThrow(new BadRequestException("Invalid selection"));
+        mvc(selections).perform(post("/internal/catalog/sales-quote").header("X-Internal-Secret", secret)
+                .header("X-Tenant-Id", tenantId).contentType("application/json").content(body()))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.success").value(false));
+        verifyNoInteractions(branches);
+    }
+
+    @Test void invalidServerMetadataUsesSafeGenericFailureEnvelope() throws Exception {
+        when(selections.select(any(), any(), any())).thenThrow(new SalesQuoteSelectionService.InvalidMetadataException());
+        mvc(selections).perform(post("/internal/catalog/sales-quote").header("X-Internal-Secret", secret)
+                .header("X-Tenant-Id", tenantId).contentType("application/json").content(body()))
+                .andExpect(status().isInternalServerError())
+                .andExpect(jsonPath("$.message").value("An unexpected error occurred. Please try again later."));
+        verifyNoInteractions(branches);
     }
 }

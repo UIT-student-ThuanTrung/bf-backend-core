@@ -1,15 +1,9 @@
 package com.bf.catalog.controller;
 
-import com.bf.catalog.entity.OptionItem;
-import com.bf.catalog.entity.Product;
-import com.bf.catalog.entity.ProductVariant;
-import com.bf.catalog.entity.enums.ProductStatus;
-import com.bf.catalog.repository.OptionItemRepository;
 import com.bf.catalog.repository.ProductBranchSettingRepository;
-import com.bf.catalog.repository.ProductVariantRepository;
+import com.bf.catalog.service.SalesQuoteSelectionService;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.BadRequestException;
-import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.exception.UnauthorizedException;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -21,14 +15,21 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/internal/catalog")
@@ -56,8 +57,7 @@ public class InternalSalesQuoteController {
             List<OptionQuote> options
     ) {}
 
-    private final ProductVariantRepository variantRepository;
-    private final OptionItemRepository optionItemRepository;
+    private final SalesQuoteSelectionService selectionService;
     private final ProductBranchSettingRepository productBranchSettingRepository;
 
     @Value("${catalog.order-secret:catalog-internal-secret}")
@@ -76,20 +76,10 @@ public class InternalSalesQuoteController {
             throw new UnauthorizedException("Missing X-Tenant-Id header");
         }
 
-        ProductVariant variant = variantRepository.findByIdAndTenantId(request.variantId(), tenantId)
-                .orElseThrow(() -> new ResourceNotFoundException("Product variant not found: " + request.variantId()));
-
-        if (!variant.isActive()) {
-            throw new BadRequestException("Product variant is inactive: " + request.variantId());
-        }
-
-        Product product = variant.getProduct();
-        if (product == null || product.getStatus() != ProductStatus.ACTIVE) {
-            throw new BadRequestException("Product is inactive or unavailable");
-        }
+        var selection = selectionService.select(tenantId, request.variantId(), request.optionItemIds());
         if (branchId != null) {
             productBranchSettingRepository
-                    .findByTenantIdAndBranchIdAndProductId(tenantId, branchId, product.getId())
+                    .findByTenantIdAndBranchIdAndProductId(tenantId, branchId, selection.productId())
                     .ifPresent(setting -> {
                         if (Boolean.FALSE.equals(setting.getIsAvailable())) {
                             throw new BadRequestException("Product is temporarily out of stock at this branch");
@@ -98,36 +88,27 @@ public class InternalSalesQuoteController {
         }
 
         List<OptionQuote> optionQuotes = new ArrayList<>();
-        if (request.optionItemIds() != null && !request.optionItemIds().isEmpty()) {
-            List<OptionItem> items = optionItemRepository.findByIdInAndTenantId(request.optionItemIds(), tenantId);
-            if (items.size() != request.optionItemIds().size()) {
-                throw new BadRequestException("One or more option items not found or invalid");
-            }
-            for (OptionItem item : items) {
-                if (!item.isActive()) {
-                    throw new BadRequestException("Option item is inactive: " + item.getId());
-                }
-                BigDecimal delta = item.getPriceDelta() != null ? item.getPriceDelta().setScale(0, RoundingMode.HALF_UP) : BigDecimal.ZERO;
-                optionQuotes.add(new OptionQuote(item.getId(), delta));
-            }
+        for (var item : selection.options()) {
+            BigDecimal delta = item.priceDelta() != null ? item.priceDelta().setScale(0, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+            optionQuotes.add(new OptionQuote(item.optionItemId(), delta));
         }
 
-        BigDecimal unitPrice = variant.getBasePrice() != null ? variant.getBasePrice().setScale(0, RoundingMode.HALF_UP) : BigDecimal.ZERO;
-        BigDecimal vatRate = product.getVatRate() != null ? product.getVatRate().stripTrailingZeros() : new BigDecimal("8");
+        BigDecimal unitPrice = selection.basePrice() != null ? selection.basePrice().setScale(0, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+        BigDecimal vatRate = selection.vatRate() != null ? selection.vatRate().stripTrailingZeros() : new BigDecimal("8");
         if (!Set.of("0", "5", "8", "10").contains(vatRate.toPlainString())) {
             vatRate = new BigDecimal("8");
         }
 
-        UUID prepAreaId = product.getPrepAreaId();
+        UUID prepAreaId = selection.prepAreaId();
         if (prepAreaId == null) {
             prepAreaId = UUID.nameUUIDFromBytes(("default-prep-area-" + tenantId).getBytes(StandardCharsets.UTF_8));
         }
 
-        String revision = "v" + (product.getUpdatedAt() != null ? product.getUpdatedAt().toEpochMilli() : 1L);
+        String revision = "v" + (selection.productUpdatedAt() != null ? selection.productUpdatedAt().toEpochMilli() : 1L);
         Instant verifiedAt = Instant.now();
 
         SalesQuoteResponse response = new SalesQuoteResponse(
-                variant.getId(),
+                selection.variantId(),
                 unitPrice,
                 vatRate,
                 prepAreaId,
