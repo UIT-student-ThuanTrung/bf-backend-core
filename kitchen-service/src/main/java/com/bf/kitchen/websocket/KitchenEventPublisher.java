@@ -1,14 +1,16 @@
 package com.bf.kitchen.websocket;
 
-import lombok.RequiredArgsConstructor;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Component;
 
 import java.util.UUID;
 
 @Component
-@RequiredArgsConstructor
 @Slf4j
 public class KitchenEventPublisher {
 
@@ -20,10 +22,52 @@ public class KitchenEventPublisher {
     public static final String EVENT_PRINTER_STATUS_CHANGED = "PRINTER_STATUS_CHANGED";
 
     private final SimpMessagingTemplate messagingTemplate;
+    private final StringRedisTemplate stringRedisTemplate;
+    private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
+
+    @Value("${kitchen.redis.pubsub-enabled:false}")
+    private boolean redisPubSubEnabled = false;
+
+    @Value("${kitchen.redis.channel:bf:kitchen:events}")
+    private String redisChannel = "bf:kitchen:events";
+
+    public KitchenEventPublisher(SimpMessagingTemplate messagingTemplate) {
+        this(messagingTemplate, null);
+    }
+
+    @Autowired
+    public KitchenEventPublisher(
+            SimpMessagingTemplate messagingTemplate,
+            @Autowired(required = false) StringRedisTemplate stringRedisTemplate) {
+        this.messagingTemplate = messagingTemplate;
+        this.stringRedisTemplate = stringRedisTemplate;
+    }
 
     public void publishEvent(KitchenRealtimeEvent event) {
         if (event == null || event.getTenantId() == null || event.getBranchId() == null) {
             log.warn("[KITCHEN WS PUBLISH] Missing tenantId or branchId in event");
+            return;
+        }
+
+        // NFR-11: Nếu Redis Pub/Sub được bật và sẵn sàng, fan-out tới tất cả instance kitchen-service.
+        // Nếu Redis offline hoặc bị tắt (local/test), tự động fallback phát trực tiếp qua SimpleBroker cục bộ.
+        if (redisPubSubEnabled && stringRedisTemplate != null) {
+            try {
+                String payload = objectMapper.writeValueAsString(event);
+                stringRedisTemplate.convertAndSend(redisChannel, payload);
+                log.debug("[KITCHEN REDIS PUBSUB] Published {} to channel {}", event.getEventType(), redisChannel);
+                return;
+            } catch (Exception ex) {
+                log.warn("[KITCHEN REDIS PUBSUB FALLBACK] Redis unavailable ({}), falling back to local WebSocket delivery",
+                        ex.getMessage());
+            }
+        }
+
+        deliverLocally(event);
+    }
+
+    public void deliverLocally(KitchenRealtimeEvent event) {
+        if (event == null || event.getTenantId() == null || event.getBranchId() == null) {
             return;
         }
 
@@ -45,24 +89,21 @@ public class KitchenEventPublisher {
             return;
         }
 
-        // 1. Phân luồng sự kiện trạng thái món ăn (Báo hết / Mở lại món)
+        // 1. Phân luồng sự kiện trạng thái món ăn (Báo hết / Mở lại món - US-12)
         if (EVENT_DISH_AVAILABILITY_CHANGED.equals(event.getEventType())) {
-            // Gửi tới topic dishes cho Web POS & QR real-time lock
             String branchDishesTopic = String.format("/topic/tenants/%s/branches/%s/dishes", tenantId, branchId);
             sendToTopic(branchDishesTopic, event, "branch dishes topic");
 
-            // Gửi tới branch kitchen topic để màn hình POS/Expo KDS nhận toast thông báo (nếu có)
             String branchKitchenTopic = String.format("/topic/tenants/%s/branches/%s/kitchen", tenantId, branchId);
             sendToTopic(branchKitchenTopic, event, "branch kitchen topic");
             return;
         }
 
-        // 2. Phân luồng sự kiện vòng đời vé bếp (NEW_TICKET, ITEM_STATUS_CHANGED, TICKET_READY, ITEM_UNDO, ITEM_SERVED...)
-        // KHÔNG gửi vào dishes topic để tránh spam client chỉ quan tâm menu/món ăn.
+        // 2. Phân luồng sự kiện vòng đời phiếu bếp (NEW_TICKET, ITEM_STATUS_CHANGED, ITEM_CANCELLED, ITEM_MODIFIED, TABLE_MOVED...)
         String branchKitchenTopic = String.format("/topic/tenants/%s/branches/%s/kitchen", tenantId, branchId);
         sendToTopic(branchKitchenTopic, event, "branch kitchen topic");
 
-        // Gửi tới prep-area topic riêng nếu phiếu/món thuộc một khu vực chế biến cụ thể
+        // Gửi tới prep-area topic riêng nếu phiếu/món thuộc một khu vực chế biến cụ thể (US-10)
         if (event.getPrepAreaId() != null) {
             String prepAreaTopic = String.format("/topic/tenants/%s/branches/%s/prep-areas/%s",
                     tenantId, branchId, event.getPrepAreaId());

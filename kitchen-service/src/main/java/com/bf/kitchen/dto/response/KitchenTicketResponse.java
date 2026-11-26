@@ -26,6 +26,10 @@ public class KitchenTicketResponse {
     private UUID prepAreaId;
     private String prepAreaName;
     private String ticketNumber;
+    private String orderCode;
+    private Long sequenceNo;
+    private boolean fallbackPrintTriggered;
+    private boolean hasUnacknowledgedAlert;
     private KitchenOrderType orderType;
     private UUID tableId;
     private String tableName;

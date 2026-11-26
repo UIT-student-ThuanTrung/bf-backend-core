@@ -46,6 +46,10 @@ kitchen:
   order-secret: ${KITCHEN_ORDER_SECRET:kitchen-internal-secret}
   redis:
     enabled: ${KITCHEN_REDIS_ENABLED:true}
+    pubsub-enabled: ${KITCHEN_REDIS_PUBSUB_ENABLED:true}
+    channel: ${KITCHEN_REDIS_CHANNEL:bf:kitchen:events}
   print:
     claim-lock-ttl-seconds: ${KITCHEN_PRINT_CLAIM_LOCK_TTL_SECONDS:30}
     default-store-name: ${STORE_NAME:NHÀ HÀNG FN&B}
+  kds:
+    heartbeat-ttl-seconds: ${KITCHEN_KDS_HEARTBEAT_TTL_SECONDS:45}

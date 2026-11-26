@@ -24,6 +24,7 @@ public class KitchenTicketItemResponse {
     private String variantName;
     private int quantity;
     private String optionsSummary;
+    private String optionsJson;
     private String note;
     private KitchenItemStatus status;
     private KitchenItemStatus previousStatus;
@@ -32,6 +33,12 @@ public class KitchenTicketItemResponse {
     private Instant startedAt;
     private Instant completedAt;
     private Instant servedAt;
+    private String cancelReason;
+    private Instant cancelledAt;
+    private boolean modified;
+    private String modificationSummary;
+    private Instant modifiedAt;
+    private Instant alertAcknowledgedAt;
     private Long prepDurationSeconds;
     private boolean canUndo;
 }

@@ -100,6 +100,28 @@ public class KitchenTicketItem extends BaseBranchEntity {
     @Column(name = "served_at")
     private Instant servedAt;
 
+    @Column(name = "cancel_reason", length = 255)
+    private String cancelReason;
+
+    @Column(name = "cancelled_at")
+    private Instant cancelledAt;
+
+    @Builder.Default
+    @Column(name = "is_modified", nullable = false)
+    private boolean modified = false;
+
+    @Column(name = "modification_summary", columnDefinition = "TEXT")
+    private String modificationSummary;
+
+    @Column(name = "modified_at")
+    private Instant modifiedAt;
+
+    @Column(name = "alert_acknowledged_at")
+    private Instant alertAcknowledgedAt;
+
+    @Column(name = "alert_acknowledged_by")
+    private UUID alertAcknowledgedBy;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;

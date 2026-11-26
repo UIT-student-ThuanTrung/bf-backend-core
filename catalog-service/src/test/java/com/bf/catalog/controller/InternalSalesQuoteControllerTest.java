@@ -1,5 +1,7 @@
 package com.bf.catalog.controller;
 
+import com.bf.catalog.entity.Category;
+import com.bf.catalog.entity.OptionGroup;
 import com.bf.catalog.entity.OptionItem;
 import com.bf.catalog.entity.Product;
 import com.bf.catalog.entity.ProductBranchSetting;
@@ -41,8 +43,12 @@ class InternalSalesQuoteControllerTest {
         var branchSettingRepo = mock(ProductBranchSettingRepository.class);
 
         UUID productId = UUID.randomUUID();
+        UUID categoryId = UUID.randomUUID();
+        var category = Category.builder().id(categoryId).categoryName("Đồ uống").build();
         var product = Product.builder()
                 .id(productId)
+                .category(category)
+                .productName("Trà sữa Tắc")
                 .status(ProductStatus.ACTIVE)
                 .vatRate(new BigDecimal("8.00"))
                 .prepAreaId(UUID.randomUUID())
@@ -52,12 +58,16 @@ class InternalSalesQuoteControllerTest {
         var variant = ProductVariant.builder()
                 .id(variantId)
                 .product(product)
+                .sizeName("Size L")
                 .basePrice(new BigDecimal("45000"))
                 .isActive(true)
                 .build();
 
+        var optionGroup = OptionGroup.builder().groupName("Topping").build();
         var optionItem = OptionItem.builder()
                 .id(optionId)
+                .optionGroup(optionGroup)
+                .itemName("Trân châu trắng")
                 .priceDelta(new BigDecimal("5000"))
                 .isActive(true)
                 .build();
@@ -85,9 +95,15 @@ class InternalSalesQuoteControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.variantId").value(variantId.toString()))
+                .andExpect(jsonPath("$.data.productId").value(productId.toString()))
+                .andExpect(jsonPath("$.data.categoryId").value(categoryId.toString()))
+                .andExpect(jsonPath("$.data.productName").value("Trà sữa Tắc"))
+                .andExpect(jsonPath("$.data.variantName").value("Size L"))
                 .andExpect(jsonPath("$.data.unitPriceSnapshot").value(45000))
                 .andExpect(jsonPath("$.data.vatRate").value(8))
                 .andExpect(jsonPath("$.data.options[0].optionItemId").value(optionId.toString()))
+                .andExpect(jsonPath("$.data.options[0].optionName").value("Trân châu trắng"))
+                .andExpect(jsonPath("$.data.options[0].optionGroupName").value("Topping"))
                 .andExpect(jsonPath("$.data.options[0].priceDeltaSnapshot").value(5000));
     }
 

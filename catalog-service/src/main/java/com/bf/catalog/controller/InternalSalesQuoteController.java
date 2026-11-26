@@ -44,7 +44,16 @@ public class InternalSalesQuoteController {
             String note
     ) {}
 
-    public record OptionQuote(UUID optionItemId, BigDecimal priceDeltaSnapshot) {}
+    public record OptionQuote(
+            UUID optionItemId,
+            BigDecimal priceDeltaSnapshot,
+            String optionName,
+            String optionGroupName
+    ) {
+        public OptionQuote(UUID optionItemId, BigDecimal priceDeltaSnapshot) {
+            this(optionItemId, priceDeltaSnapshot, null, null);
+        }
+    }
 
     public record SalesQuoteResponse(
             UUID variantId,
@@ -53,8 +62,23 @@ public class InternalSalesQuoteController {
             UUID prepAreaId,
             String revision,
             Instant verifiedAt,
-            List<OptionQuote> options
-    ) {}
+            List<OptionQuote> options,
+            UUID productId,
+            UUID categoryId,
+            String productName,
+            String variantName
+    ) {
+        public SalesQuoteResponse(
+                UUID variantId,
+                BigDecimal unitPriceSnapshot,
+                BigDecimal vatRate,
+                UUID prepAreaId,
+                String revision,
+                Instant verifiedAt,
+                List<OptionQuote> options) {
+            this(variantId, unitPriceSnapshot, vatRate, prepAreaId, revision, verifiedAt, options, null, null, null, null);
+        }
+    }
 
     private final ProductVariantRepository variantRepository;
     private final OptionItemRepository optionItemRepository;
@@ -108,7 +132,8 @@ public class InternalSalesQuoteController {
                     throw new BadRequestException("Option item is inactive: " + item.getId());
                 }
                 BigDecimal delta = item.getPriceDelta() != null ? item.getPriceDelta().setScale(0, RoundingMode.HALF_UP) : BigDecimal.ZERO;
-                optionQuotes.add(new OptionQuote(item.getId(), delta));
+                String groupName = item.getOptionGroup() != null ? item.getOptionGroup().getGroupName() : null;
+                optionQuotes.add(new OptionQuote(item.getId(), delta, item.getItemName(), groupName));
             }
         }
 
@@ -118,6 +143,9 @@ public class InternalSalesQuoteController {
             vatRate = new BigDecimal("8");
         }
 
+        // Note: prepAreaId on products is legacy (P0). Prep area routing is owned exclusively by
+        // kitchen-service US-39 branch mappings (/internal/v1/kitchen/route-items).
+        // Kept here only as a fallback for unmigrated clients.
         UUID prepAreaId = product.getPrepAreaId();
         if (prepAreaId == null) {
             prepAreaId = UUID.nameUUIDFromBytes(("default-prep-area-" + tenantId).getBytes(StandardCharsets.UTF_8));
@@ -125,6 +153,7 @@ public class InternalSalesQuoteController {
 
         String revision = "v" + (product.getUpdatedAt() != null ? product.getUpdatedAt().toEpochMilli() : 1L);
         Instant verifiedAt = Instant.now();
+        UUID categoryId = product.getCategory() != null ? product.getCategory().getId() : null;
 
         SalesQuoteResponse response = new SalesQuoteResponse(
                 variant.getId(),
@@ -133,7 +162,11 @@ public class InternalSalesQuoteController {
                 prepAreaId,
                 revision,
                 verifiedAt,
-                optionQuotes
+                optionQuotes,
+                product.getId(),
+                categoryId,
+                product.getProductName(),
+                variant.getSizeName()
         );
 
         return ResponseEntity.ok(ApiResponse.success(response));
