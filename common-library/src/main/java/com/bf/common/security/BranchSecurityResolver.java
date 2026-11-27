@@ -59,9 +59,13 @@ public final class BranchSecurityResolver {
                         || a.getAuthority().equals("SUPER_ADMIN")
                         || a.getAuthority().equals("ADMIN"));
 
-        // 3. Nếu không phải quản trị chuỗi và context có gắn branchId:
-        // CẤM nhân viên chi nhánh A truy cập dữ liệu của chi nhánh B
-        if (!isTenantAdmin && contextBranchId != null) {
+        // 3. Nếu là nhân viên chi nhánh (CASHIER, STAFF, KITCHEN,...):
+        // Bắt buộc phải có branchId trong context và cấm tuyệt đối thao tác chéo chi nhánh
+        if (auth != null && !isTenantAdmin) {
+            if (contextBranchId == null) {
+                log.warn("[SECURITY VIOLATION] Staff user without assigned branch attempted access!");
+                throw new AccessDeniedException("Access denied: Staff user is not assigned to any branch");
+            }
             if (paramBranchId != null && !paramBranchId.equals(contextBranchId)) {
                 log.warn("[SECURITY VIOLATION] Unauthorized cross-branch access attempt! User branch: {}, Requested branch: {}",
                         contextBranchId, paramBranchId);

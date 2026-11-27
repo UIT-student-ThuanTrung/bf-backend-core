@@ -4,6 +4,7 @@ import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.Order;
 import com.bf.order.persistence.OrderRepository;
 import com.bf.order.security.OrderDownstreamHeaders;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,6 +77,7 @@ public class ReceiptPrintService implements AutoCloseable {
                 .build();
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record PrintReceiptRequest(
             String paperWidth,
             Boolean reprint,
@@ -84,8 +86,23 @@ public class ReceiptPrintService implements AutoCloseable {
             String tableName,
             String cashierName,
             BigDecimal cashReceived,
-            Boolean dispatchToPrintHub
-    ) {}
+            Boolean dispatchToPrintHub,
+            String storeName,
+            String storeAddress,
+            String storePhone
+    ) {
+        public PrintReceiptRequest(
+                String paperWidth,
+                Boolean reprint,
+                String reprintReason,
+                UUID printerId,
+                String tableName,
+                String cashierName,
+                BigDecimal cashReceived,
+                Boolean dispatchToPrintHub) {
+            this(paperWidth, reprint, reprintReason, printerId, tableName, cashierName, cashReceived, dispatchToPrintHub, null, null, null);
+        }
+    }
 
     public record PrintReceiptResponse(
             UUID orderId,
@@ -131,7 +148,15 @@ public class ReceiptPrintService implements AutoCloseable {
         String dash = "-".repeat(cols);
         NumberFormat nf = NumberFormat.getInstance(Locale.US);
 
-        String effectiveStoreName = (storeName != null && !storeName.isBlank()) ? storeName : "NHÀ HÀNG FN&B";
+        String effectiveStoreName = (request != null && request.storeName() != null && !request.storeName().isBlank())
+                ? request.storeName()
+                : ((storeName != null && !storeName.isBlank()) ? storeName : "NHÀ HÀNG FN&B");
+        String effectiveStoreAddress = (request != null && request.storeAddress() != null && !request.storeAddress().isBlank())
+                ? request.storeAddress()
+                : storeAddress;
+        String effectiveStorePhone = (request != null && request.storePhone() != null && !request.storePhone().isBlank())
+                ? request.storePhone()
+                : storePhone;
         String orderCode = "ORD-" + order.orderId().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         String tableDisplay = (request != null && request.tableName() != null && !request.tableName().isBlank())
                 ? request.tableName()
@@ -140,11 +165,11 @@ public class ReceiptPrintService implements AutoCloseable {
         StringBuilder sb = new StringBuilder();
         sb.append(sep).append("\n");
         sb.append(center(effectiveStoreName, cols)).append("\n");
-        if (storeAddress != null && !storeAddress.isBlank()) {
-            sb.append(center(storeAddress, cols)).append("\n");
+        if (effectiveStoreAddress != null && !effectiveStoreAddress.isBlank()) {
+            sb.append(center(effectiveStoreAddress, cols)).append("\n");
         }
-        if (storePhone != null && !storePhone.isBlank()) {
-            sb.append(center("ĐT: " + storePhone, cols)).append("\n");
+        if (effectiveStorePhone != null && !effectiveStorePhone.isBlank()) {
+            sb.append(center("ĐT: " + effectiveStorePhone, cols)).append("\n");
         }
         if (isPreBill) {
             sb.append(center("PHIẾU TẠM TÍNH", cols)).append("\n");

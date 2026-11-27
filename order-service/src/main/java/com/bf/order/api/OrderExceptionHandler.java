@@ -37,13 +37,14 @@ public class OrderExceptionHandler extends BaseGlobalExceptionHandler {
         return ResponseEntity.badRequest().body(ApiResponse.error(400, "Invalid request", Map.of("errorCode", "INVALID_REQUEST")));
     }
     @ExceptionHandler(org.springframework.dao.DataAccessException.class)
-    ResponseEntity<ApiResponse<Void>> persistence() {
+    ResponseEntity<ApiResponse<Void>> persistence(org.springframework.dao.DataAccessException ex) {
+        org.slf4j.LoggerFactory.getLogger(OrderExceptionHandler.class).error("Persistence error: {}", ex.getMessage(), ex);
         return ResponseEntity.status(503).body(ApiResponse.error(503, "Order persistence unavailable", Map.of("errorCode", "PERSISTENCE_UNAVAILABLE")));
     }
     @Override
     @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
     public ResponseEntity<ApiResponse<Void>> handleDataIntegrityViolation(org.springframework.dao.DataIntegrityViolationException ex) {
-        return persistence();
+        return persistence(ex);
     }
     @ExceptionHandler(OrderResourceAccess.OrderResourceMissing.class)
     ResponseEntity<ApiResponse<Void>> missing() {

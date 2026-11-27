@@ -1,0 +1,192 @@
+version: '3.8'
+
+# ==============================================================================
+# BF Core - Cấu hình Docker Compose Production (Zero-Trust Network Topology)
+#
+# NGUYÊN TẮC BẢO MẬT:
+# 1. Chỉ DUY NHẤT `api-gateway` được ánh xạ port ra ngoài Internet (80/443 hoặc 8080).
+# 2. Toàn bộ các microservices (auth, order, kitchen, catalog, table,...) và databases (postgres, redis)
+#    chỉ dùng `expose`, KHÔNG dùng `ports`. Chúng chỉ có thể giao tiếp với nhau trong mạng nội bộ `bf-prod-internal`.
+# 3. Tất cả các service đều được cấu hình biến môi trường `INTERNAL_SECRET` để xác thực liên-service.
+# ==============================================================================
+
+networks:
+  bf-prod-internal:
+    driver: bridge
+    internal: false # Cho phép gateway nhận traffic từ ngoài, các service khác chỉ liên lạc nội bộ
+
+volumes:
+  postgres_prod_data:
+  redis_prod_data:
+  rabbitmq_prod_data:
+
+services:
+  # ============================================================================
+  # 1. CỔNG VÀO DUY NHẤT (EDGE REVERSE PROXY / API GATEWAY)
+  # ============================================================================
+  api-gateway:
+    image: bf-api-gateway:latest
+    container_name: bf-api-gateway
+    restart: always
+    ports:
+      - "80:8080"   # Cổng HTTP công khai tiếp nhận request từ Client (Web, POS, KDS)
+      - "443:8443"  # Cổng HTTPS (nếu gắn SSL trực tiếp tại Gateway)
+    environment:
+      - SPRING_PROFILES_ACTIVE=prod
+      - INTERNAL_SECRET=${INTERNAL_SECRET:-bf-production-internal-secret-2026}
+      - AUTH_SERVICE_URL=http://auth-service:8083
+      - ORDER_SERVICE_URL=http://order-service:8085
+      - KITCHEN_SERVICE_URL=http://kitchen-service:8086
+      - CATALOG_SERVICE_URL=http://catalog-service:8084
+      - TABLE_SERVICE_URL=http://table-service:8087
+      - CASHFLOW_SERVICE_URL=http://cashflow-service:8088
+      - RECIPE_SERVICE_URL=http://recipe-service:8089
+      - INVENTORY_SERVICE_URL=http://inventory-service:8090
+      - REDIS_HOST=bf-redis
+      - REDIS_PORT=6379
+    depends_on:
+      - bf-redis
+      - auth-service
+    networks:
+      - bf-prod-internal
+
+  # ============================================================================
+  # 2. CÁC MICROSERVICES NỘI BỘ (CHỈ DÙNG EXPOSE - KHÔNG MỞ RA NGOÀI INTERNET)
+  # ============================================================================
+  auth-service:
+    image: bf-auth-service:latest
+    container_name: bf-auth-service
+    restart: always
+    expose:
+      - "8083" # Chỉ cho phép nội bộ gọi
+    environment:
+      - SPRING_PROFILES_ACTIVE=prod
+      - INTERNAL_SECRET=${INTERNAL_SECRET:-bf-production-internal-secret-2026}
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://bf-postgres:5432/bf_auth
+      - SPRING_DATA_REDIS_HOST=bf-redis
+    depends_on:
+      - bf-postgres
+      - bf-redis
+    networks:
+      - bf-prod-internal
+
+  order-service:
+    image: bf-order-service:latest
+    container_name: bf-order-service
+    restart: always
+    expose:
+      - "8085"
+    environment:
+      - SPRING_PROFILES_ACTIVE=prod
+      - INTERNAL_SECRET=${INTERNAL_SECRET:-bf-production-internal-secret-2026}
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://bf-postgres:5432/bf_order
+      - SPRING_DATA_REDIS_HOST=bf-redis
+      - SPRING_RABBITMQ_HOST=bf-rabbitmq
+    depends_on:
+      - bf-postgres
+      - bf-redis
+      - bf-rabbitmq
+    networks:
+      - bf-prod-internal
+
+  kitchen-service:
+    image: bf-kitchen-service:latest
+    container_name: bf-kitchen-service
+    restart: always
+    expose:
+      - "8086"
+    environment:
+      - SPRING_PROFILES_ACTIVE=prod
+      - INTERNAL_SECRET=${INTERNAL_SECRET:-bf-production-internal-secret-2026}
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://bf-postgres:5432/bf_kitchen
+      - ORDER_SERVICE_URL=http://order-service:8085
+      - CATALOG_SERVICE_URL=http://catalog-service:8084
+      - SPRING_DATA_REDIS_HOST=bf-redis
+      - SPRING_RABBITMQ_HOST=bf-rabbitmq
+    depends_on:
+      - bf-postgres
+      - bf-redis
+      - bf-rabbitmq
+    networks:
+      - bf-prod-internal
+
+  catalog-service:
+    image: bf-catalog-service:latest
+    container_name: bf-catalog-service
+    restart: always
+    expose:
+      - "8084"
+    environment:
+      - SPRING_PROFILES_ACTIVE=prod
+      - INTERNAL_SECRET=${INTERNAL_SECRET:-bf-production-internal-secret-2026}
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://bf-postgres:5432/bf_catalog
+      - SPRING_DATA_REDIS_HOST=bf-redis
+    depends_on:
+      - bf-postgres
+      - bf-redis
+    networks:
+      - bf-prod-internal
+
+  table-service:
+    image: bf-table-service:latest
+    container_name: bf-table-service
+    restart: always
+    expose:
+      - "8087"
+    environment:
+      - SPRING_PROFILES_ACTIVE=prod
+      - INTERNAL_SECRET=${INTERNAL_SECRET:-bf-production-internal-secret-2026}
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://bf-postgres:5432/bf_table
+      - ORDER_SERVICE_URL=http://order-service:8085
+      - SPRING_DATA_REDIS_HOST=bf-redis
+    depends_on:
+      - bf-postgres
+      - bf-redis
+    networks:
+      - bf-prod-internal
+
+  # ============================================================================
+  # 3. HẠ TẦNG DỮ LIỆU & CACHE (KHÔNG MỞ PORT 5432 / 6379 RA NGOÀI INTERNET)
+  # ============================================================================
+  bf-postgres:
+    image: postgres:15-alpine
+    container_name: bf-postgres-prod
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-prod_secure_password_2026}
+      POSTGRES_DB: postgres
+    expose:
+      - "5432" # Tuyệt đối không dùng `ports: 5432:5432` trong production
+    volumes:
+      - postgres_prod_data:/var/lib/postgresql/data
+      - ./init-databases.sql:/docker-entrypoint-initdb.d/init-databases.sql:ro
+    networks:
+      - bf-prod-internal
+
+  bf-redis:
+    image: redis:7-alpine
+    container_name: bf-redis-prod
+    restart: always
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-redis_secure_pass_2026}"]
+    expose:
+      - "6379" # Chỉ nội bộ gọi
+    volumes:
+      - redis_prod_data:/data
+    networks:
+      - bf-prod-internal
+
+  bf-rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: bf-rabbitmq-prod
+    restart: always
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-bf_admin}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASS:-rabbit_secure_pass_2026}
+    expose:
+      - "5672"  # Cổng AMQP nội bộ
+      - "15672" # Cổng Dashboard (chỉ truy cập qua SSH tunnel hoặc VPN nội bộ)
+    volumes:
+      - rabbitmq_prod_data:/var/lib/rabbitmq
+    networks:
+      - bf-prod-internal

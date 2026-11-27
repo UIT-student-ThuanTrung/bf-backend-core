@@ -58,6 +58,9 @@ public class User extends BaseTenantEntity {
     @Column(name = "role_code", length = 30)
     private String roleCode;
 
+    @Column(name = "branch_id")
+    private UUID branchId;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "status", length = 30)
     @Builder.Default

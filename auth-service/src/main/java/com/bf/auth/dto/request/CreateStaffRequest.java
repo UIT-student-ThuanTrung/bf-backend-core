@@ -6,6 +6,8 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
+import java.util.UUID;
+
 public record CreateStaffRequest(
     @NotBlank(message = "Username is required")
     @Pattern(regexp = "^[a-zA-Z0-9_]{3,30}$", message = "Username must be between 3 and 30 alphanumeric characters")
@@ -20,5 +22,12 @@ public record CreateStaffRequest(
     String fullName,
 
     @NotNull(message = "Staff role is required")
-    StaffRole role
-) {}
+    StaffRole role,
+
+    UUID branchId
+) {
+
+    public CreateStaffRequest(String username, String pin, String fullName, StaffRole role) {
+        this(username, pin, fullName, role, null);
+    }
+}

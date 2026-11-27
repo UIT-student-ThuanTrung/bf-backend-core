@@ -157,7 +157,11 @@ public class ThermalPrintFormatter {
             }
             appendWrapped(oneLabel, title, cols);
             if (cup.optionsSummary() != null && !cup.optionsSummary().isBlank()) {
-                appendWrapped(oneLabel, "+ " + cup.optionsSummary(), cols);
+                for (String opt : cup.optionsSummary().split("[,;]\\s*")) {
+                    if (!opt.isBlank()) {
+                        appendWrapped(oneLabel, "+ " + opt.trim(), cols);
+                    }
+                }
             }
             if (cup.note() != null && !cup.note().isBlank()) {
                 appendWrapped(oneLabel, "* " + cup.note(), cols);

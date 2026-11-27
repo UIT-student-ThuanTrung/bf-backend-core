@@ -434,8 +434,9 @@ public class PrintJobServiceImpl implements PrintJobService {
             throw new BadRequestException("Chưa chọn máy in dự phòng và máy in gốc chưa cấu hình fallbackPrinterId");
         }
 
-        BranchPrinter targetPrinter = printerRepository.findByIdAndBranchIdAndActiveTrue(resolvedTargetId, branchId)
-                .orElseThrow(() -> new ResourceNotFoundException("Fallback printer not found or inactive: " + resolvedTargetId));
+        final UUID finalTargetId = resolvedTargetId;
+        BranchPrinter targetPrinter = printerRepository.findByIdAndBranchIdAndActiveTrue(finalTargetId, branchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Fallback printer not found or inactive: " + finalTargetId));
 
         // Đánh dấu job cũ đã REROUTED
         failedJob.setStatus(PrintJobStatus.REROUTED);

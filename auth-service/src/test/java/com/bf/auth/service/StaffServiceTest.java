@@ -1,9 +1,11 @@
 package com.bf.auth.service;
 
+import com.bf.auth.dto.request.AssignStaffBranchRequest;
 import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.request.StaffLoginRequest;
 import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
+import com.bf.auth.entity.Branch;
 import com.bf.auth.entity.Role;
 import com.bf.auth.entity.Tenant;
 import com.bf.auth.entity.User;
@@ -11,16 +13,17 @@ import com.bf.auth.entity.UserRole;
 import com.bf.auth.entity.enums.StaffRole;
 import com.bf.auth.entity.enums.TenantStatus;
 import com.bf.auth.entity.enums.UserStatus;
-import com.bf.common.exception.BadRequestException;
-import com.bf.common.exception.DuplicateResourceException;
-import com.bf.common.exception.ResourceNotFoundException;
-import com.bf.common.exception.UnauthorizedException;
 import com.bf.auth.mapper.StaffMapper;
+import com.bf.auth.repository.BranchRepository;
 import com.bf.auth.repository.RoleRepository;
 import com.bf.auth.repository.TenantRepository;
 import com.bf.auth.repository.UserRepository;
 import com.bf.auth.repository.UserRoleRepository;
 import com.bf.auth.service.impl.StaffServiceImpl;
+import com.bf.common.exception.BadRequestException;
+import com.bf.common.exception.DuplicateResourceException;
+import com.bf.common.exception.ResourceNotFoundException;
+import com.bf.common.exception.UnauthorizedException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +35,10 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.time.Instant;
@@ -58,6 +65,9 @@ class StaffServiceTest {
 
     @Mock
     private UserRoleRepository userRoleRepository;
+
+    @Mock
+    private BranchRepository branchRepository;
 
     @Mock
     private PasswordEncoder passwordEncoder;
@@ -300,10 +310,99 @@ class StaffServiceTest {
 
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
         when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "thuong")).thenReturn(Optional.of(staff));
-        when(passwordEncoder.matches("9999", "$2a$10$hashedPin1234")).thenReturn(false);
-
         assertThatThrownBy(() -> staffService.loginStaff(loginRequest))
                 .isInstanceOf(UnauthorizedException.class)
                 .hasMessage("Invalid username or PIN");
+    }
+
+    @Test
+    @DisplayName("US-02 [Branch Assignment]: Owner creating Manager without branchId must throw BadRequestException")
+    void createStaff_OwnerCreatesManagerWithoutBranch_ThrowsBadRequest() {
+        setAuthentication("ROLE_OWNER");
+        CreateStaffRequest managerRequest = new CreateStaffRequest("manager1", "1234", "Trưởng Chi Nhánh", StaffRole.MANAGER, null);
+
+        when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
+        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(sampleTenantId, "manager1")).thenReturn(false);
+
+        assertThatThrownBy(() -> staffService.createStaff(managerRequest))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Branch ID is required when creating a Manager account");
+    }
+
+    @Test
+    @DisplayName("US-02 [Branch Assignment]: Manager creating staff auto-assigns manager's branch")
+    void createStaff_ManagerAutoAssignsBranch() {
+        UUID branchId = UUID.randomUUID();
+        setAuthentication("ROLE_MANAGER");
+        TenantContextHolder.setBranchId(branchId);
+
+        CreateStaffRequest staffReq = new CreateStaffRequest("kitchen1", "1234", "Đầu Bếp", StaffRole.KITCHEN);
+
+        when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
+        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(sampleTenantId, "kitchen1")).thenReturn(false);
+        when(passwordEncoder.encode("1234")).thenReturn("hashed1234");
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> {
+            User u = inv.getArgument(0);
+            u.setId(UUID.randomUUID());
+            return u;
+        });
+        when(roleRepository.findByRoleCode("KITCHEN")).thenReturn(Optional.of(Role.builder().id(sampleRoleId).roleCode("KITCHEN").build()));
+        when(userRoleRepository.existsByUserIdAndRoleId(any(), eq(sampleRoleId))).thenReturn(false);
+
+        StaffResponse res = staffService.createStaff(staffReq);
+
+        assertThat(res).isNotNull();
+        assertThat(res.branchId()).isEqualTo(branchId);
+    }
+
+    @Test
+    @DisplayName("US-02 [Branch Assignment]: Manager attempting to create another Manager must throw AccessDeniedException")
+    void createStaff_ManagerCreatesAnotherManager_ThrowsAccessDenied() {
+        setAuthentication("ROLE_MANAGER");
+        CreateStaffRequest managerReq = new CreateStaffRequest("submanager", "1234", "Quản Lý 2", StaffRole.MANAGER);
+
+        when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
+        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(sampleTenantId, "submanager")).thenReturn(false);
+
+        assertThatThrownBy(() -> staffService.createStaff(managerReq))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("Managers are not authorized to create other manager accounts");
+    }
+
+    @Test
+    @DisplayName("US-02 [Branch Assignment]: Manager assigns staff to branch auto-uses manager's branch")
+    void assignBranch_ManagerAssignsToStaff() {
+        UUID branchId = UUID.randomUUID();
+        UUID staffId = UUID.randomUUID();
+        setAuthentication("ROLE_MANAGER");
+        TenantContextHolder.setBranchId(branchId);
+
+        User existingStaff = User.builder()
+                .id(staffId)
+                .tenantId(sampleTenantId)
+                .username("waiter1")
+                .fullName("Bồi Bàn")
+                .roleCode("WAITER")
+                .status(UserStatus.ACTIVE)
+                .build();
+
+        when(userRepository.findById(staffId)).thenReturn(Optional.of(existingStaff));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        StaffResponse res = staffService.assignBranch(staffId, new AssignStaffBranchRequest(null));
+
+        assertThat(res).isNotNull();
+        assertThat(res.branchId()).isEqualTo(branchId);
+    }
+
+    private void setAuthentication(String role) {
+        String authority = role.startsWith("ROLE_") ? role : "ROLE_" + role;
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(
+                        UUID.randomUUID().toString(),
+                        null,
+                        java.util.List.of(new SimpleGrantedAuthority(authority))
+                )
+        );
     }
 }

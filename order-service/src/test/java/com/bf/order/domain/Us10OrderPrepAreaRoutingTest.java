@@ -80,14 +80,24 @@ class Us10OrderPrepAreaRoutingTest {
                 Map.of(
                         phoItemId,
                         new RecipeReferenceSet(
-                                phoVariantId,
-                                List.of(new RecipeReferenceSet.Reference(UUID.randomUUID(), "v1", phoVariantId, null))),
+                                List.of(new RecipeReferenceSet.Reference(
+                                        UUID.randomUUID(),
+                                        RecipeReferenceSet.OwnerType.PRODUCT_VARIANT,
+                                        phoVariantId,
+                                        1))),
                         teaItemId,
                         new RecipeReferenceSet(
-                                teaVariantId,
                                 List.of(
-                                        new RecipeReferenceSet.Reference(UUID.randomUUID(), "v1", teaVariantId, null),
-                                        new RecipeReferenceSet.Reference(UUID.randomUUID(), "v1", null, toppingId))));
+                                        new RecipeReferenceSet.Reference(
+                                                UUID.randomUUID(),
+                                                RecipeReferenceSet.OwnerType.PRODUCT_VARIANT,
+                                                teaVariantId,
+                                                1),
+                                        new RecipeReferenceSet.Reference(
+                                                UUID.randomUUID(),
+                                                RecipeReferenceSet.OwnerType.OPTION_ITEM,
+                                                toppingId,
+                                                1))));
 
         // Branch US-39 routing overrides catalog default prepAreaId: Pho -> Kitchen, Tea -> Bar
         Order.Batch batch =
