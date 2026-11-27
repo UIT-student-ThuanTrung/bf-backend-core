@@ -14,6 +14,7 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import com.bf.auth.service.impl.PasswordResetTokenServiceImpl;
 import com.bf.auth.service.impl.TotpServiceImpl;
 import com.bf.auth.service.IdentityProofs;
+import com.bf.auth.service.AccessVerificationService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterAll;
@@ -24,12 +25,14 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
+import java.io.IOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.security.KeyPairGenerator;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -53,13 +56,29 @@ class IdentityLifecycleProvidersPostgresTest {
     static IdentityFixture fixture;
     static Path output;
     static String internal;
+    static Path accessGrants;
+    static final Map<String,String> ACCESS_CREDENTIALS=new HashMap<>();
+    static void accessGrants() throws Exception {
+        var grants=new ArrayList<Map<String,Object>>();Instant now=Instant.now();
+        for(String service:List.of("api-gateway","recipe-service","table-service")) {
+            String credential=ACCESS_CREDENTIALS.computeIfAbsent(service,k->token());CANARIES.add(credential);
+            grants.add(Map.of("credentialId",service,"serviceId",service,"audience","auth-service","environment","isolated-qa",
+                "verifier",AccessVerificationService.digest(credential),"notBefore",now.minusSeconds(30).toString(),
+                "expiresAt",now.plusSeconds(3600).toString(),"enabled",true,"actions",List.of("ACCESS_VERIFY"),"grantRevision","qa-1"));
+        }
+        Path next=accessGrants.resolveSibling("access-grants.next");
+        Files.writeString(next,JSON.writeValueAsString(Map.of("schemaVersion",1,"validUntil",now.plusSeconds(240).toString(),"grants",grants)));
+        Files.move(next,accessGrants,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+    }
+
     static final List<String> CANARIES=new CopyOnWriteArrayList<>();
     static final AtomicLong NEXT_CASE=new AtomicLong(System.nanoTime());
     record Response(int status,JsonNode body,HttpResponse<String> raw) {}
     static String token() { return new IdentityProofs().issue(); }
     static int port() throws Exception { try(var socket=new ServerSocket(0,1,InetAddress.getLoopbackAddress())) { return socket.getLocalPort(); } }
 
-    @BeforeEach void respectNormalGatewayBudgetBetweenCases() {
+    @BeforeEach void respectNormalGatewayBudgetBetweenCases() throws Exception {
+        accessGrants();
         // Real loopback clients share the production IP bucket. Pace case boundaries
         // using its advertised refill interval; requests within concurrency cases stay concurrent.
         long remaining;
@@ -69,8 +88,9 @@ class IdentityLifecycleProvidersPostgresTest {
 
     @BeforeAll static void start() throws Exception {
         fixture=new IdentityFixture();
-        output=Files.createDirectories(IdentityFixture.REPO.resolve("build/qip-d02/providers/"+System.getenv("BF_QA_RUN_ID")));
+        output=Files.createDirectories(IdentityFixture.REPO.resolve((System.getenv("AUTH_REVOCATION_RUN")==null?"build/qip-d02/providers/":"build/qip-d03/providers/")+System.getenv("BF_QA_RUN_ID")));
         internal=token();
+        accessGrants=Path.of(System.getenv("AUTH_TEST_SECRET_DIR")).resolve("access-grants.json");accessGrants();
         mfaKeys=Path.of(System.getenv("AUTH_TEST_SECRET_DIR")).resolve("qa-mfa.json");
         for(String kid:List.of("first","next")){byte[] key=new byte[32];new SecureRandom().nextBytes(key);KEYSET.put(kid,Base64.getEncoder().encodeToString(key));CANARIES.add(KEYSET.get(kid));}
         writeKeys("first",true);
@@ -88,7 +108,43 @@ class IdentityLifecycleProvidersPostgresTest {
                 startBinary("api-gateway",gateway,Map.of("AUTH_SERVICE_URL","http://127.0.0.1:"+auth,
                         "GATEWAY_AUTH_JWK_SET_URI","http://127.0.0.1:"+auth+"/.well-known/jwks.json"));
             }
+            warmProtectedIdentityReadiness();
         } catch(Throwable failure) { stop();throw failure; }
+    }
+
+    static void warmProtectedIdentityReadiness() throws Exception {
+        // Separate setup actor: issue once through actual Auth. Never retry MFA operations
+        // or the management request asserted by any of the unchanged22 test methods.
+        Admin actor = admin(true);
+        var login = post(AUTH.getFirst(), "/api/v1/platform/auth/login",
+                Map.of("usernameOrEmail", actor.username(), "password", actor.password()), null);
+        assertThat(login.status()).as("owned readiness actor login").isEqualTo(200);
+        String proof = login.body().path("data").path("tempToken").asText();
+        CANARIES.add(proof);
+        var verified = post(AUTH.getLast(), "/api/v1/platform/auth/verify-2fa",
+                Map.of("tempToken", proof, "code", code(actor.secret())), null);
+        assertThat(verified.status()).as("owned readiness actor MFA issued once").isEqualTo(200);
+        String bearer = verified.body().path("data").path("accessToken").asText();
+        CANARIES.add(bearer);
+        for (int gateway : GATEWAY) {
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (true) {
+                int status;
+                try {
+                    status = HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gateway + "/api/v1/platform/tenants"))
+                            .timeout(Duration.ofSeconds(2)).header("Authorization", "Bearer " + bearer).GET().build(),
+                            HttpResponse.BodyHandlers.discarding()).statusCode();
+                } catch (IOException unavailable) {
+                    status = 0;
+                }
+                Files.writeString(output.resolve("access-readiness.log"), "gateway=" + gateway + " status=" + status + "\n",
+                        StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+                assertThat(System.nanoTime()).as("protected startup readiness bounded to ten seconds").isLessThan(until);
+                if (status == 200) break;
+                assertThat(status).as("cold dependency remains fail closed; no401/403 retry").isIn(0, 503);
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(100));
+            }
+        }
     }
 
     static void startBinary(String module,int port,Map<String,String> extra) throws Exception {
@@ -100,12 +156,25 @@ class IdentityLifecycleProvidersPostgresTest {
         var env=builder.environment();var prior=new HashMap<>(env);env.clear();
         for(String name:List.of("PATH","Path","SystemRoot","SYSTEMROOT","WINDIR","TEMP","TMP","USERPROFILE"))
             if(prior.containsKey(name))env.put(name,prior.get(name));
+        env.put("BF_QA_RUN_ID",System.getenv("BF_QA_RUN_ID"));
+        if (System.getenv("AUTH_REVOCATION_RUN") != null && !module.equals("api-gateway")) {
+            env.put("SERVER_TOMCAT_ACCESSLOG_ENABLED", "true");
+            env.put("SERVER_TOMCAT_ACCESSLOG_DIRECTORY", output.toString());
+            env.put("SERVER_TOMCAT_ACCESSLOG_PREFIX", module + "-" + port + "-access");
+            env.put("SERVER_TOMCAT_ACCESSLOG_PATTERN", "%r %s");
+            env.put("SERVER_TOMCAT_ACCESSLOG_BUFFERED", "false");
+            env.put("LOGGING_LEVEL_ORG_SPRINGFRAMEWORK_WEB_SERVLET_MVC_METHOD_ANNOTATION_REQUESTMAPPINGHANDLERMAPPING", "TRACE");
+        }
+        env.put("BF_SERVICE_TRUST_ALLOW_LOOPBACK_HTTP","true");env.put("BF_SERVICE_TRUST_ENVIRONMENT","isolated-qa");
+        env.put("ACCESS_VERIFY_GRANTS_FILE",accessGrants.toString());
+        if(ACCESS_CREDENTIALS.containsKey(module)) env.put("ACCESS_VERIFY_CREDENTIAL",ACCESS_CREDENTIALS.get(module));
+        if(module.equals("api-gateway")) env.put("ACCESS_VERIFY_URI",extra.get("AUTH_SERVICE_URL")+"/internal/auth/v1/access-verify");
         env.putAll(Map.of("SERVER_ADDRESS","127.0.0.1","SERVER_PORT",""+port,"SPRING_PROFILES_ACTIVE","test",
                 "SPRING_CONFIG_LOCATION","classpath:/application.yml","SPRING_FLYWAY_ENABLED","false",
                 "SPRING_JPA_HIBERNATE_DDL_AUTO","none","SPRING_JPA_SHOW_SQL","false","SPRING_JPA_OPEN_IN_VIEW","false",
                 "SPRING_DATA_REDIS_HOST","127.0.0.1","SPRING_DATA_REDIS_PORT",System.getenv("AUTH_TEST_REDIS_PORT")));
         env.put("SECURITY_INTERNAL_SECRET_KEY",internal);env.put("INTERNAL_GATEWAY_SECRET",internal);
-        env.put("GATEWAY_AUTH_ENABLED","true");env.put("SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT","3000");env.put("SPRING_DATASOURCE_HIKARI_VALIDATION_TIMEOUT","1000");env.putAll(extra);
+        env.put("GATEWAY_AUTH_ENABLED","true");env.put("SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT","250");env.put("SPRING_DATASOURCE_HIKARI_VALIDATION_TIMEOUT","250");env.putAll(extra);
         builder.directory(output.toFile()).redirectErrorStream(true).redirectOutput(output.resolve(module+"-"+port+".log").toFile());
         Process process=builder.start();PROCESSES.add(process);
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(100);
@@ -113,7 +182,7 @@ class IdentityLifecycleProvidersPostgresTest {
             if(!process.isAlive())throw new AssertionError("Owned provider startup failed: "+module);
             try {
                 if(HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+"/v3/api-docs")).timeout(Duration.ofSeconds(2)).GET().build(),HttpResponse.BodyHandlers.discarding()).statusCode()==200)return;
-            } catch(java.io.IOException ignored) { }
+            } catch(IOException ignored) { }
             if(System.nanoTime()>deadline)throw new AssertionError("Owned provider startup timeout: "+module);
             LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(50));
         }
@@ -123,8 +192,9 @@ class IdentityLifecycleProvidersPostgresTest {
         for(Process p:PROCESSES)if(p.isAlive()){p.destroy();if(!p.waitFor(10,TimeUnit.SECONDS)){p.destroyForcibly();assertThat(p.waitFor(10,TimeUnit.SECONDS)).as("owned provider terminated").isTrue();}}
         if(output!=null){Files.deleteIfExists(Path.of(System.getenv("AUTH_TEST_SECRET_DIR")).resolve("qa-private.pem"));Files.deleteIfExists(Path.of(System.getenv("AUTH_TEST_SECRET_DIR")).resolve("qa-public.pem"));}
         if(fixture!=null){fixture.close();fixture=null;}
+        if(accessGrants!=null)Files.deleteIfExists(accessGrants);
         if(mfaKeys!=null){Files.deleteIfExists(mfaKeys);Files.deleteIfExists(mfaKeys.resolveSibling("qa-mfa.next"));}
-        if(output!=null)try(var logs=Files.list(output)){for(Path log:logs.filter(p->p.toString().endsWith(".log")).toList()){String text=Files.readString(log);for(String canary:CANARIES)assertThat(text.contains(canary)).as("credential absent from provider log").isFalse();}}
+        if(output!=null)try(var logs=Files.list(output)){for(Path log:logs.filter(p->p.toString().endsWith(".log")).toList()){String text=Files.readString(log);for(String canary:CANARIES)assertThat(text.contains(canary)).as("credential absent from provider log").isFalse();Files.writeString(log,text.replaceAll("(?m)^.*Using generated security password:.*$","[unused generated development password redacted]"));}}
         if(output!=null)Files.writeString(output.resolve("process-cleanup.json"),JSON.writeValueAsString(Map.of("runId",System.getenv("BF_QA_RUN_ID"),"allStopped",PROCESSES.stream().noneMatch(Process::isAlive),"processIds",PROCESSES.stream().map(Process::pid).toList())));
     }
 
@@ -570,6 +640,29 @@ class IdentityLifecycleProvidersPostgresTest {
         Process process=new ProcessBuilder(command).redirectError(ProcessBuilder.Redirect.DISCARD).start();
         String output=new String(process.getInputStream().readAllBytes(),StandardCharsets.UTF_8);
         if(!process.waitFor(30,TimeUnit.SECONDS)||process.exitValue()!=0)throw new AssertionError("Owned fixture Docker action failed");
+        if(arguments.size()==2 && "start".equals(arguments.getFirst())
+                && arguments.get(1).equals(System.getenv("AUTH_TEST_PG_CONTAINER_ID"))) {
+            // A root SQL connection alone cannot prove that both application pools recovered.
+            // Probe a public, read-only lookup of a deliberately absent synthetic tenant.
+            // Never retry MFA consumption or change its exact 200/401 assertions.
+            long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(25);
+            for(int auth:AUTH) {
+                int consecutive=0,unavailable=0;
+                while(consecutive<2 && System.nanoTime()<until) {
+                    try {
+                        var request=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+auth+"/api/v1/auth/tenants/resolve"))
+                                .timeout(Duration.ofSeconds(1)).header("Content-Type","application/json")
+                                .POST(HttpRequest.BodyPublishers.ofString("{\"tenantCode\":\"qa-recovery-"+System.getenv("BF_QA_RUN_ID")+"\"}")).build();
+                        int status=HTTP.send(request,HttpResponse.BodyHandlers.discarding()).statusCode();
+                        if(status==404)consecutive++;else {consecutive=0;unavailable++;}
+                    } catch(IOException transientUnavailable) {consecutive=0;unavailable++;}
+                    if(consecutive<2)LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(30));
+                }
+                assertThat(consecutive).as("owned Auth PostgreSQL datasource recovered before consume assertions").isEqualTo(2);
+                Files.writeString(IdentityLifecycleProvidersPostgresTest.output.resolve("postgres-recovery-readiness.log"),"port="+auth+" unavailable="+unavailable+" readOnlyReady=2\n",
+                        StandardOpenOption.CREATE,StandardOpenOption.APPEND);
+            }
+        }
         return output.trim();
     }
     static String ownedContainer(String kind)throws Exception {

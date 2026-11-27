@@ -1,0 +1,57 @@
+# The required provider suite covers encoded-path admission for QIP-D03 criteria 9 and 10.
+# AR-07 and AR-36 remain open for review and owner acceptance.
+name: Required distributed access revocation
+on:
+  pull_request:
+    paths:
+      - 'auth-service/**'
+      - 'api-gateway/**'
+      - 'recipe-service/**'
+      - 'table-service/**'
+      - 'common-library/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'gradle/**'
+      - 'infra/test-required-auth-revocation.ps1'
+      - 'infra/tests/test-required-auth-revocation.ps1'
+      - 'infra/test-required-postgres.ps1'
+      - '.github/scripts/verify_auth_revocation_results.py'
+      - '.github/scripts/tests/test_auth_revocation_verification.py'
+      - '.github/workflows/auth-revocation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  revocation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Fixture and evidence guards
+        shell: pwsh
+        run: |
+          ./infra/tests/test-required-auth-revocation.ps1
+          python3 -B -m unittest discover -s .github/scripts/tests -p test_auth_revocation_verification.py
+      - name: Prepare isolated QA images
+        run: |
+          docker pull postgres:15-alpine
+          docker pull redis:7-alpine
+      - name: Actual distributed revocation acceptance
+        shell: pwsh
+        run: ./infra/test-required-auth-revocation.ps1 -Slice All -DockerPath docker -JavaHome $env:JAVA_HOME -GradleUserHome "$HOME/.gradle" -PythonPath python3 -Online
+      - name: Redacted acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: auth-revocation-evidence
+          path: |
+            build/qip-d03/all/
+            build/qip-d03/providers/
+          if-no-files-found: error

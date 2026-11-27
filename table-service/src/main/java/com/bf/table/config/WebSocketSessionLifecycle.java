@@ -1,6 +1,10 @@
 package com.bf.table.config;
 
 import jakarta.annotation.PreDestroy;
+import com.bf.table.security.AccessVerificationClient;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.socket.handler.WebSocketSessionDecorator;
+import org.springframework.web.socket.WebSocketMessage;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
@@ -15,6 +19,7 @@ import org.springframework.web.socket.handler.WebSocketHandlerDecorator;
 import org.springframework.web.socket.handler.WebSocketHandlerDecoratorFactory;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.security.Principal;
 import java.time.Clock;
 import java.time.Duration;
@@ -43,6 +48,7 @@ public class WebSocketSessionLifecycle implements WebSocketHandlerDecoratorFacto
     private static final class Connection {
         final WebSocketSession transport;
         volatile Identity identity;
+        volatile String credential;
         ScheduledFuture<?> expiry;
 
         Connection(WebSocketSession transport) {
@@ -58,13 +64,16 @@ public class WebSocketSessionLifecycle implements WebSocketHandlerDecoratorFacto
 
     private final ConcurrentMap<String, Connection> connections = new ConcurrentHashMap<>();
     private final Clock clock;
+    private final AccessVerificationClient verification;
     private final ScheduledThreadPoolExecutor scheduler;
 
-    public WebSocketSessionLifecycle() {
-        this(Clock.systemUTC());
+    @Autowired
+    public WebSocketSessionLifecycle(AccessVerificationClient verification) {
+        this(Clock.systemUTC(),verification);
     }
 
-    WebSocketSessionLifecycle(Clock clock) {
+    WebSocketSessionLifecycle(Clock clock,AccessVerificationClient verification) {
+        this.verification=verification;
         this.clock = clock;
         scheduler = new ScheduledThreadPoolExecutor(1, task -> {
             Thread thread = new Thread(task, "table-ws-expiry");
@@ -86,7 +95,20 @@ public class WebSocketSessionLifecycle implements WebSocketHandlerDecoratorFacto
                     return;
                 }
                 try {
-                    super.afterConnectionEstablished(session);
+                    // Spring's outbound buffering wraps this session. Check each frame at the
+                    // final delegate send, after broker/concurrency queue waits, not before enqueue.
+                    super.afterConnectionEstablished(new WebSocketSessionDecorator(session) {
+                        @Override public void sendMessage(WebSocketMessage<?> message) throws IOException {
+                            if (isProtectedMessage(message)) {
+                                try {
+                                    long deadline=verify(session.getId(),"MESSAGE");
+                                    if(System.nanoTime()>=deadline) throw denied();
+                                }
+                                catch(RuntimeException denied) { expire(session.getId(),state);return; }
+                            }
+                            super.sendMessage(message);
+                        }
+                    });
                 } catch (Exception failure) {
                     forget(session.getId());
                     throw failure;
@@ -107,7 +129,30 @@ public class WebSocketSessionLifecycle implements WebSocketHandlerDecoratorFacto
         };
     }
 
-    void authenticate(String sessionId, Identity identity) {
+    private static boolean isProtectedMessage(WebSocketMessage<?> message) {
+        Object payload = message.getPayload();
+        if (payload instanceof String text) {
+            return text.startsWith("MESSAGE\n") || text.startsWith("MESSAGE\r\n");
+        }
+        if (payload instanceof ByteBuffer bytes) {
+            // Inspect without advancing the frame that will be sent to the transport.
+            ByteBuffer frame = bytes.asReadOnlyBuffer();
+            String command = "MESSAGE";
+            for (int i = 0; i < command.length(); i++) {
+                if (!frame.hasRemaining() || frame.get() != command.charAt(i)) {
+                    return false;
+                }
+            }
+            if (!frame.hasRemaining()) {
+                return false;
+            }
+            byte delimiter = frame.get();
+            return delimiter == '\n' || (delimiter == '\r' && frame.hasRemaining() && frame.get() == '\n');
+        }
+        return false;
+    }
+
+    void authenticate(String sessionId, Identity identity, String credential) {
         Connection state = sessionId == null ? null : connections.get(sessionId);
         if (state == null) {
             throw denied();
@@ -117,6 +162,7 @@ public class WebSocketSessionLifecycle implements WebSocketHandlerDecoratorFacto
                 throw denied();
             }
             state.identity = identity;
+            state.credential = credential;
             state.expiry = scheduler.schedule(() -> expire(sessionId, state),
                     Math.max(0, Duration.between(clock.instant(), identity.expiresAt()).toMillis()), TimeUnit.MILLISECONDS);
         }
@@ -134,9 +180,27 @@ public class WebSocketSessionLifecycle implements WebSocketHandlerDecoratorFacto
         return state.identity;
     }
 
+    long verify(String sessionId,String operation) {
+        Identity identity=requireIdentity(sessionId);
+        Connection state=connections.get(sessionId);
+        if(state==null || state.credential==null) throw denied();
+        try {
+            long deadline=verification.verifyUntil(state.credential,operation,"/topic/tenants/"+identity.tenantId()+"/branches/"+identity.branchId()+"/tables");
+            requireIdentity(sessionId);
+            if(System.nanoTime()>=deadline) throw denied();
+            return deadline;
+        } catch(RuntimeException failure) { expire(sessionId,state);throw denied(); }
+    }
+
+    void reject(String sessionId) {
+        Connection state=connections.get(sessionId);
+        if(state!=null)expire(sessionId,state);
+    }
+
     void forget(String sessionId) {
         Connection state = sessionId == null ? null : connections.remove(sessionId);
         if (state != null) {
+            state.credential=null;
             state.cancel();
         }
     }
@@ -147,6 +211,7 @@ public class WebSocketSessionLifecycle implements WebSocketHandlerDecoratorFacto
 
     private void expire(String sessionId, Connection state) {
         if (connections.remove(sessionId, state)) {
+            state.credential=null;
             state.cancel();
             try {
                 state.transport.close(CloseStatus.POLICY_VIOLATION);

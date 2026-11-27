@@ -1,5 +1,27 @@
 package com.bf.recipe.integration;
 
+import com.bf.recipe.security.AccessVerificationClient;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.context.annotation.Import;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
+import java.time.Instant;
+import java.util.Date;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+
 import com.bf.recipe.client.CatalogIntegrationClient;
 import com.bf.recipe.client.InventoryIntegrationClient;
 import com.bf.recipe.client.dto.ProductDto;
@@ -16,7 +38,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -37,7 +58,6 @@ import java.util.concurrent.Future;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -46,7 +66,51 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest
 @DisplayName("E2E Integration Test: Toàn trình vòng đời BOM Recipe, Giao dịch nguyên tử & Cô lập đa khách thuê")
+@Import(RecipeEndToEndIntegrationTest.SignedFixtureConfig.class)
 class RecipeEndToEndIntegrationTest {
+    private static final RSAKey FIXTURE_KEY = fixtureKey();
+    private final Set<String> admissions = ConcurrentHashMap.newKeySet();
+    @MockitoBean AccessVerificationClient accessAuthority;
+    private static RSAKey fixtureKey() {
+        try { return new RSAKeyGenerator(2048).generate(); }
+        catch(Exception failure) { throw new IllegalStateException("Synthetic fixture key failed",failure); }
+    }
+    @TestConfiguration(proxyBeanMethods=false)
+    static class SignedFixtureConfig {
+        @Bean @Primary JwtDecoder signedFixtureDecoder() throws Exception {
+            return NimbusJwtDecoder.withPublicKey(FIXTURE_KEY.toRSAPublicKey()).build();
+        }
+    }
+    private void configureAuthority() {
+        // A single request-bound registration authorizes only this fixture request.
+        // Unknown tokens, contexts and replays are denied. Actual PostgreSQL is a separate gate.
+        doAnswer(call -> {
+            String token=call.getArgument(0),method=call.getArgument(1),path=call.getArgument(2);
+            if(!admissions.remove(token+"\n"+method+"\n"+path)) throw new AccessVerificationClient.Denied(401);
+            return System.nanoTime()+1_000_000_000L;
+        }).when(accessAuthority).verifyUntil(anyString(),anyString(),anyString());
+    }
+    private RequestPostProcessor signed(UUID scopedTenant,String role) {
+        return request -> {
+            try {
+                Instant now=Instant.now();
+                var claims=new JWTClaimsSet.Builder().issuer("bf-auth-service").subject(UUID.randomUUID().toString())
+                        .jwtID(UUID.randomUUID().toString()).issueTime(Date.from(now)).expirationTime(Date.from(now.plusSeconds(300)))
+                        .claim("access_version",1L).claim("security_revision",0L).claim("tenant_revision",0L)
+                        .claim("access_profile","STAFF").claim("tenant_id",scopedTenant.toString()).claim("role",role);
+                var token=new SignedJWT(new JWSHeader(JWSAlgorithm.RS256),claims.build());
+                token.sign(new RSASSASigner(FIXTURE_KEY));String bearer=token.serialize();
+                admissions.add(bearer+"\n"+request.getMethod()+"\n"+request.getRequestURI());
+                request.addHeader("Authorization","Bearer "+bearer);return request;
+            } catch(Exception failure) { throw new IllegalStateException("Cannot sign synthetic fixture",failure); }
+        };
+    }
+    @Test void headerOnlyHumanRecipeAdmissionIsDenied() throws Exception {
+        mockMvc.perform(get("/api/v1/recipes/products/"+UUID.randomUUID())
+                .header("X-Tenant-Id",UUID.randomUUID().toString()).header("X-User-Role","OWNER"))
+                .andExpect(status().isUnauthorized());
+    }
+
 
     @Autowired
     private WebApplicationContext context;
@@ -65,6 +129,7 @@ class RecipeEndToEndIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        configureAuthority();
         mockMvc = MockMvcBuilders
                 .webAppContextSetup(context)
                 .apply(SecurityMockMvcConfigurers.springSecurity())
@@ -103,8 +168,7 @@ class RecipeEndToEndIntegrationTest {
         ));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(saveRequest)))
@@ -115,8 +179,7 @@ class RecipeEndToEndIntegrationTest {
 
         // 3. Xem chi tiết công thức món ăn vừa tạo
         mockMvc.perform(get("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_KITCHEN")))
+                        .with(signed(tenantId,"KITCHEN"))
                         .header("X-Tenant-Id", tenantId.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
@@ -127,8 +190,7 @@ class RecipeEndToEndIntegrationTest {
         // 4. Tính toán tiêu hao nguyên liệu trừ kho cho 2 ly trà sữa
         mockMvc.perform(get("/api/v1/recipes/products/" + productId + "/deductions")
                         .param("quantity", "2.0")
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_CASHIER")))
+                        .with(signed(tenantId,"CASHIER"))
                         .header("X-Tenant-Id", tenantId.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
@@ -140,8 +202,7 @@ class RecipeEndToEndIntegrationTest {
 
         // 5. Xóa 1 nguyên liệu khỏi công thức (xóa Cốt Trà)
         mockMvc.perform(delete("/api/v1/recipes/products/" + productId + "/materials/" + teaId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_STOREKEEPER")))
+                        .with(signed(tenantId,"STOREKEEPER"))
                         .header("X-Tenant-Id", tenantId.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
@@ -149,8 +210,7 @@ class RecipeEndToEndIntegrationTest {
 
         // 6. Kiểm tra lại chỉ còn 1 nguyên liệu (Sữa Tươi)
         mockMvc.perform(get("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_STOREKEEPER")))
+                        .with(signed(tenantId,"STOREKEEPER"))
                         .header("X-Tenant-Id", tenantId.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items.length()").value(1))
@@ -158,16 +218,14 @@ class RecipeEndToEndIntegrationTest {
 
         // 7. Xóa toàn bộ công thức của món
         mockMvc.perform(delete("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
 
         // 8. Tra cứu lại sau khi xóa toàn bộ -> Phải trả về 404 NOT_FOUND
         mockMvc.perform(get("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString()))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(404));
@@ -190,8 +248,7 @@ class RecipeEndToEndIntegrationTest {
         ));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(initialRequest)))
@@ -209,8 +266,7 @@ class RecipeEndToEndIntegrationTest {
         ));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(failingRequest)))
@@ -219,8 +275,7 @@ class RecipeEndToEndIntegrationTest {
 
         // 3. Kiểm tra công thức cũ vẫn còn nguyên vẹn trong DB
         mockMvc.perform(get("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items.length()").value(1))
@@ -245,8 +300,7 @@ class RecipeEndToEndIntegrationTest {
         ));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantA.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantA,"OWNER"))
                         .header("X-Tenant-Id", tenantA.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
@@ -254,23 +308,20 @@ class RecipeEndToEndIntegrationTest {
 
         // Tenant B cố gắng đọc công thức của món đó -> Trả về 404 NOT_FOUND
         mockMvc.perform(get("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantB.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantB,"OWNER"))
                         .header("X-Tenant-Id", tenantB.toString()))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value(404));
 
         // Tenant B cố gắng xóa công thức của Tenant A -> Idempotent DELETE hoàn tất nhưng không làm mất dữ liệu của Tenant A
         mockMvc.perform(delete("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantB.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantB,"OWNER"))
                         .header("X-Tenant-Id", tenantB.toString()))
                 .andExpect(status().isOk());
 
         // Tenant A kiểm tra lại -> Công thức của Tenant A vẫn còn nguyên vẹn!
         mockMvc.perform(get("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantA.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantA,"OWNER"))
                         .header("X-Tenant-Id", tenantA.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items.length()").value(1));
@@ -294,16 +345,14 @@ class RecipeEndToEndIntegrationTest {
         SaveRecipeRequest r2 = new SaveRecipeRequest(List.of(new RecipeItemRequest(mat, new BigDecimal("20.0"), "g", null)));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + product1)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenant1.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenant1,"OWNER"))
                         .header("X-Tenant-Id", tenant1.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(r1)))
                 .andExpect(status().isOk());
 
         mockMvc.perform(post("/api/v1/recipes/products/" + product2)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenant2.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenant2,"OWNER"))
                         .header("X-Tenant-Id", tenant2.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(r2)))
@@ -321,8 +370,7 @@ class RecipeEndToEndIntegrationTest {
 
             tasks.add(() -> {
                 MvcResult result = mockMvc.perform(get("/api/v1/recipes/products/" + currentProduct)
-                                .with(jwt().jwt(jwt -> jwt.claim("tenant_id", currentTenant.toString()))
-                                        .authorities(new SimpleGrantedAuthority("ROLE_KITCHEN")))
+                                .with(signed(currentTenant,"KITCHEN"))
                                 .header("X-Tenant-Id", currentTenant.toString()))
                         .andExpect(status().isOk())
                         .andReturn();

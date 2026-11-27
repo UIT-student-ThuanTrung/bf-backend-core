@@ -13,12 +13,35 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import java.util.List;
+import org.springdoc.core.customizers.OpenApiCustomizer;
+import io.swagger.v3.oas.models.responses.ApiResponse;
+import io.swagger.v3.oas.models.media.Content;
+import io.swagger.v3.oas.models.media.MediaType;
+import io.swagger.v3.oas.models.media.ObjectSchema;
+import io.swagger.v3.oas.models.media.BooleanSchema;
+import io.swagger.v3.oas.models.media.IntegerSchema;
+import io.swagger.v3.oas.models.media.StringSchema;
 
 @Configuration
 public class OpenApiConfig {
 
     @Value("${server.port:8084}")
     private String serverPort;
+
+    @Bean
+    public OpenApiCustomizer accessAdmissionResponses() {
+        return api -> api.getPaths().forEach((path,item) -> {
+            if(path.startsWith("/api/v1/recipes"))item.readOperations().forEach(operation -> {
+                for(String code:List.of("401","403","503")) {
+                    operation.getResponses().addApiResponse(code,new ApiResponse()
+                            .description(code.equals("503")?"Access authority unavailable or admission deadline exceeded":"Access credential or scope rejected")
+                            .content(new Content().addMediaType("application/json",new MediaType().schema(new ObjectSchema()
+                                    .addProperty("success",new BooleanSchema()).addProperty("code",new IntegerSchema())
+                                    .addProperty("message",new StringSchema())))));
+                }
+            });
+        });
+    }
 
     @Bean
     public OpenAPI customOpenAPI() {

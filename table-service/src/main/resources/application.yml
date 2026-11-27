@@ -41,3 +41,9 @@ springdoc:
 table:
   lock:
     ttl-seconds: ${TABLE_LOCK_TTL_SECONDS:60}
+
+# QIP-D03: provision purpose-only machine credentials separately; never persist bearer values.
+access:
+  verify:
+    uri: ${ACCESS_VERIFY_URI:}
+    credential: ${ACCESS_VERIFY_CREDENTIAL:}

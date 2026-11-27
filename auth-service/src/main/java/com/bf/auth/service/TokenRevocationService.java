@@ -8,7 +8,7 @@ import java.util.UUID;
 public interface TokenRevocationService {
 
     /**
-     * Thu hồi một JWT Bearer token và lưu mã định danh jti vào Redis Blacklist với TTL tương ứng.
+     * Thu hồi một JWT Bearer token và lưu mã định danh jti vào authoritative PostgreSQL state với TTL tương ứng.
      *
      * @param token Chuỗi JWT Bearer token
      */
@@ -20,11 +20,13 @@ public interface TokenRevocationService {
      * @param jti Mã định danh duy nhất của token (JWT ID)
      * @return true nếu token đã bị thu hồi
      */
+    /** @deprecated A JTI without its verified issuer/credential is insufficient for admission. */
+    @Deprecated
     boolean isTokenRevoked(String jti);
 
     /**
      * Thu hồi toàn bộ các phiên làm việc của một người dùng (khi đổi mật khẩu hoặc đăng xuất toàn bộ).
-     * Thiết lập mốc thời gian thu hồi trong Redis để Gateway từ chối mọi token được phát hành trước hoặc tại mốc này.
+     * Thiết lập mốc thời gian thu hồi trong PostgreSQL để Gateway từ chối mọi token được phát hành trước hoặc tại mốc này.
      *
      * @param userId UUID của người dùng
      */
@@ -37,11 +39,13 @@ public interface TokenRevocationService {
      * @param iatEpochSeconds Thời điểm phát hành token (claim iat)
      * @return true nếu token phát hành trước hoặc tại thời điểm thu hồi
      */
+    /** @deprecated AccessVerificationService requires a verified security revision, not an iat cutoff. */
+    @Deprecated
     boolean isUserTokenRevoked(UUID userId, long iatEpochSeconds);
 
     /**
      * Thu hồi toàn bộ các phiên làm việc của một tenant (khi SUPER_ADMIN khóa gian hàng).
-     * Thiết lập mốc thời gian thu hồi trong Redis để Gateway từ chối mọi token của tenant được phát hành trước hoặc tại mốc này.
+     * Thiết lập mốc thời gian thu hồi trong PostgreSQL để Gateway từ chối mọi token của tenant được phát hành trước hoặc tại mốc này.
      *
      * @param tenantId UUID của tenant
      */
@@ -61,5 +65,7 @@ public interface TokenRevocationService {
      * @param iatEpochSeconds Thời điểm phát hành token (claim iat)
      * @return true nếu token phát hành trước hoặc tại thời điểm khóa tenant
      */
+    /** @deprecated Unlock preserves monotonic revisions; timestamps cannot authorize a token. */
+    @Deprecated
     boolean isTenantRevoked(UUID tenantId, long iatEpochSeconds);
 }

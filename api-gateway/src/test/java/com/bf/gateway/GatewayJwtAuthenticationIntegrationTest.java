@@ -1,6 +1,10 @@
 package com.bf.gateway;
 
 import org.junit.jupiter.api.BeforeEach;
+import com.bf.gateway.security.AccessVerificationClient;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -34,6 +38,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 @AutoConfigureStubRunner
 @Import(GatewayJwtAuthenticationIntegrationTest.TestSecurityConfig.class)
 public class GatewayJwtAuthenticationIntegrationTest {
+    @MockitoBean
+    private AccessVerificationClient verification;
 
     private static final String PRODUCT_URI = "/api/v1/products/f5a6b7c8-7c2b-4c71-a7a3-e857f2a35344";
 
@@ -44,6 +50,9 @@ public class GatewayJwtAuthenticationIntegrationTest {
 
     @BeforeEach
     public void setup() {
+        when(verification.verifyUntil(any(),any(),any())).thenAnswer(c -> "missing-tenant-token".equals(c.getArgument(0))
+                ? Mono.error(new AccessVerificationClient.Denied(401)) : Mono.just(System.nanoTime()+1_000_000_000L));
+
         this.webTestClient = WebTestClient.bindToServer()
                 .baseUrl("http://localhost:" + port)
                 .build();

@@ -1,9 +1,19 @@
 package com.bf.recipe.security;
 
 import com.bf.common.dto.ApiResponse;
+import com.bf.recipe.versioned.ProductionAccessFilter;
 import com.bf.common.multitenancy.TenantContextFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.http.server.PathContainer;
+import org.springframework.web.util.ServletRequestPathUtils;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
+import java.io.IOException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -23,6 +33,9 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.authentication.AuthenticationServiceException;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.util.StringUtils;
 
@@ -32,6 +45,14 @@ import java.security.KeyFactory;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
+import com.bf.common.multitenancy.TenantContextHolder;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.time.Duration;
+import java.net.http.HttpClient;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.web.client.RestTemplate;
 
 @Configuration
 @EnableWebSecurity
@@ -39,8 +60,10 @@ import java.util.Base64;
 @RequiredArgsConstructor
 @Slf4j
 public class SecurityConfig {
+    private static final PathPattern RECIPES = PathPatternParser.defaultInstance.parse("/api/v1/recipes/**");
 
     private final JwtRoleConverter jwtRoleConverter;
+    private final AccessVerificationClient accessVerification;
     private final TenantContextFilter tenantContextFilter;
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
@@ -77,8 +100,48 @@ public class SecurityConfig {
                         .authenticationEntryPoint(authenticationEntryPoint())
                         .accessDeniedHandler(accessDeniedHandler())
                 )
-                .addFilterBefore(new com.bf.recipe.versioned.ProductionAccessFilter(inventoryRecipeSecret, orderSecret), BearerTokenAuthenticationFilter.class)
-                .addFilterAfter(tenantContextFilter, BearerTokenAuthenticationFilter.class);
+                .addFilterBefore(new ProductionAccessFilter(inventoryRecipeSecret, orderSecret), BearerTokenAuthenticationFilter.class)
+                .addFilterBefore(new OncePerRequestFilter() {
+                    @Override protected void doFilterInternal(HttpServletRequest q,HttpServletResponse r,FilterChain chain) throws IOException,ServletException {
+                        q.setAttribute("access.admission.started",System.nanoTime());
+                        try { chain.doFilter(q,r); }
+                        catch(AuthenticationServiceException unavailable) {
+                            if(r.isCommitted()) throw unavailable;
+                            SecurityContextHolder.clearContext();TenantContextHolder.clear();
+                            r.setStatus(503);r.setContentType("application/json");r.setHeader("Cache-Control","no-store");
+                            objectMapper.writeValue(r.getOutputStream(),ApiResponse.error(503,"Access verification unavailable"));
+                        }
+                    }
+                },BearerTokenAuthenticationFilter.class)
+                .addFilterAfter(tenantContextFilter, BearerTokenAuthenticationFilter.class)
+                .addFilterAfter(new OncePerRequestFilter() {
+                    @Override protected void doFilterInternal(HttpServletRequest q,HttpServletResponse r,FilterChain chain) throws IOException,ServletException {
+                        PathContainer path = ServletRequestPathUtils.parse(q).pathWithinApplication();
+                        if (RECIPES.matches(path)) {
+                            try {
+                                var authentication=SecurityContextHolder.getContext().getAuthentication();
+                                if(!(authentication instanceof JwtAuthenticationToken jwt)) throw new AccessVerificationClient.Denied(401);
+                                if(TenantContextHolder.getTenantId()!=null && !Objects.equals(TenantContextHolder.getTenantId().toString(),jwt.getToken().getClaimAsString("tenant_id"))) throw new AccessVerificationClient.Denied(401);
+                                String tenant=jwt.getToken().getClaimAsString("tenant_id");
+                                String branch=jwt.getToken().getClaimAsString("branch_id");
+                                if(tenant==null) throw new AccessVerificationClient.Denied(403);
+                                if(TenantContextHolder.getBranchId()!=null && !Objects.equals(TenantContextHolder.getBranchId().toString(),branch)) throw new AccessVerificationClient.Denied(401);
+                                long deadline=accessVerification.verifyUntil(jwt.getToken().getTokenValue(),q.getMethod(),path.value());
+                                try {
+                                    TenantContextHolder.setTenantId(UUID.fromString(tenant));
+                                    TenantContextHolder.setBranchId(branch==null?null:UUID.fromString(branch));
+                                } catch(IllegalArgumentException malformed) { throw new AccessVerificationClient.Denied(401); }
+                                Object started=q.getAttribute("access.admission.started");
+                                if(!(started instanceof Long start) || System.nanoTime()>=deadline || TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-start)>=1000) throw new AccessVerificationClient.Denied(503);
+                            } catch(AccessVerificationClient.Denied denied) {
+                                r.setStatus(denied.status());r.setContentType("application/json");r.setHeader("Cache-Control","no-store");
+                                objectMapper.writeValue(r.getOutputStream(),ApiResponse.error(denied.status(),denied.status()==401 && SecurityContextHolder.getContext().getAuthentication()==null
+                                        ? "Full authentication is required to access this resource" : "Access verification rejected"));return;
+                            }
+                        }
+                        chain.doFilter(q,r);
+                    }
+                },TenantContextFilter.class);
 
         return http.build();
     }
@@ -94,7 +157,9 @@ public class SecurityConfig {
     public JwtDecoder jwtDecoder() {
         if (StringUtils.hasText(jwkSetUri)) {
             log.info("Configuring JwtDecoder using JWKS URI: {}", jwkSetUri);
-            return NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
+            var factory=new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(Duration.ofMillis(100)).build());
+            factory.setReadTimeout(Duration.ofMillis(250));
+            return NimbusJwtDecoder.withJwkSetUri(jwkSetUri).restOperations(new RestTemplate(factory)).build();
         }
 
         log.info("Configuring fallback JwtDecoder using RSA Public Key from resource: {}", publicKeyLocation);

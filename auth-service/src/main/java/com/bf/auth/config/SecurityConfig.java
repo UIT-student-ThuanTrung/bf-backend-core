@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -19,6 +20,10 @@ import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springdoc.core.customizers.OpenApiCustomizer;
+import io.swagger.v3.oas.models.media.Content;
+import io.swagger.v3.oas.models.media.Schema;
+import java.util.List;
 
 @Configuration
 @EnableWebSecurity
@@ -28,6 +33,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 public class SecurityConfig {
 
     private final InternalAuthFilter internalAuthFilter;
+    private final AccessRevocationFilter accessRevocationFilter;
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
     @Bean
@@ -80,8 +86,39 @@ public class SecurityConfig {
                             objectMapper.writeValue(response.getOutputStream(), apiResponse);
                         })
                 )
-                .addFilterBefore(internalAuthFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(internalAuthFilter, UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(new AccessRevocationFilter.AdmissionStart(), InternalAuthFilter.class)
+                .addFilterAfter(accessRevocationFilter, InternalAuthFilter.class);
 
         return http.build();
     }
+    @Bean
+    FilterRegistrationBean<AccessRevocationFilter> accessFilterRegistration() {
+        var registration=new FilterRegistrationBean<>(accessRevocationFilter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
+    @Bean
+    FilterRegistrationBean<InternalAuthFilter> internalFilterRegistration() {
+        var registration=new FilterRegistrationBean<>(internalAuthFilter);
+        registration.setEnabled(false);
+        return registration;
+    }
+
+    @Bean
+    OpenApiCustomizer accessAdmissionContract() {
+        // The same predicate drives the actual filter and its generated HTTP contract.
+        return api -> api.getPaths().forEach((path,item)->item.readOperationsMap().forEach((method,operation)-> {
+            if(AccessRevocationFilter.requiresVerification(method.name(),path)) {
+                for(String code:List.of("401","403","503")) {
+                    operation.getResponses().addApiResponse(code,new io.swagger.v3.oas.models.responses.ApiResponse()
+                            .description(code.equals("503")?"Access authority unavailable or admission deadline exceeded":"Access credential, scope or status rejected")
+                            .content(new Content().addMediaType("application/json",new io.swagger.v3.oas.models.media.MediaType()
+                                    .schema(new Schema<>().$ref("#/components/schemas/ApiResponse")))));
+                }
+            }
+        }));
+    }
+
 }

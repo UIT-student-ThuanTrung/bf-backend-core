@@ -8,6 +8,8 @@ import com.bf.auth.entity.User;
 import com.bf.auth.repository.BranchRepository;
 import com.bf.auth.repository.UserRoleRepository;
 import com.bf.auth.service.JwtTokenService;
+import com.bf.auth.service.AccessRevocationStore;
+import com.bf.auth.exception.RevocationOperationException;
 import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -30,6 +32,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class JwtTokenServiceImpl implements JwtTokenService {
 
+    private final AccessRevocationStore accessStore;
     private final JwtProperties jwtProperties;
     private final RsaKeyProvider rsaKeyProvider;
     private final UserRoleRepository userRoleRepository;
@@ -38,7 +41,8 @@ public class JwtTokenServiceImpl implements JwtTokenService {
     @Override
     public String generateStaffToken(User staff, UUID tenantId, Long customExpirationSeconds) {
         try {
-            Instant now = Instant.now();
+            var snapshot = accessStore.issuance(staff.getId(), tenantId);
+            Instant now = snapshot.now();
             long expSeconds = (customExpirationSeconds != null && customExpirationSeconds > 0)
                     ? customExpirationSeconds
                     : jwtProperties.getExpirationSeconds();
@@ -64,6 +68,10 @@ public class JwtTokenServiceImpl implements JwtTokenService {
                     .issueTime(Date.from(now))
                     .expirationTime(Date.from(expiresAt))
                     .jwtID(UUID.randomUUID().toString())
+                    .claim("access_version", 1L)
+                    .claim("security_revision", snapshot.userRevision())
+                    .claim("tenant_revision", snapshot.tenantRevision())
+                    .claim("access_profile", "STAFF")
                     .claim("tenant_id", tenantId.toString())
                     .claim("role", primaryRole != null ? primaryRole : "STAFF")
                     .claim("roles", roles)
@@ -90,6 +98,8 @@ public class JwtTokenServiceImpl implements JwtTokenService {
                     staff.getUsername(), staff.getId(), tenantId, branchId, expSeconds);
 
             return token;
+        } catch (RevocationOperationException authorityFailure) {
+            throw authorityFailure;
         } catch (Exception e) {
             log.error("Failed to generate RSA-256 JWT for user '{}': {}", staff.getUsername(), e.getMessage(), e);
             throw new IllegalStateException("Could not generate JWT authentication token", e);
@@ -107,7 +117,8 @@ public class JwtTokenServiceImpl implements JwtTokenService {
     @Override
     public String generatePlatformAdminToken(User admin, Long customExpirationSeconds) {
         try {
-            Instant now = Instant.now();
+            var snapshot = accessStore.issuance(admin.getId(), null);
+            Instant now = snapshot.now();
             long expSeconds = (customExpirationSeconds != null && customExpirationSeconds > 0)
                     ? customExpirationSeconds
                     : jwtProperties.getExpirationSeconds();
@@ -119,6 +130,10 @@ public class JwtTokenServiceImpl implements JwtTokenService {
                     .issueTime(Date.from(now))
                     .expirationTime(Date.from(expiresAt))
                     .jwtID(UUID.randomUUID().toString())
+                    .claim("access_version", 1L)
+                    .claim("security_revision", snapshot.userRevision())
+                    .claim("tenant_revision", snapshot.tenantRevision())
+                    .claim("access_profile", "ADMIN")
                     .claim("role", "SUPER_ADMIN")
                     .claim("username", admin.getUsername())
                     .claim("full_name", admin.getFullName())
@@ -139,6 +154,8 @@ public class JwtTokenServiceImpl implements JwtTokenService {
                     admin.getUsername(), admin.getId(), expSeconds);
 
             return token;
+        } catch (RevocationOperationException authorityFailure) {
+            throw authorityFailure;
         } catch (Exception e) {
             log.error("Failed to generate RSA-256 JWT for admin '{}': {}", admin.getUsername(), e.getMessage(), e);
             throw new IllegalStateException("Could not generate JWT authentication token for admin", e);
@@ -148,11 +165,15 @@ public class JwtTokenServiceImpl implements JwtTokenService {
     @Override
     public String generateSupportAccessToken(User admin, Tenant targetTenant, String ticketNumber, UUID sessionId, Long customExpirationSeconds) {
         try {
-            Instant now = Instant.now();
+            var snapshot = accessStore.issuance(admin.getId(), targetTenant.getId());
+            Instant now = snapshot.now();
             long expSeconds = (customExpirationSeconds != null && customExpirationSeconds > 0)
                     ? customExpirationSeconds
                     : 1800; // Mặc định 30 phút
             Instant expiresAt = now.plusSeconds(expSeconds);
+
+            Instant sessionDeadline = accessStore.supportDeadline(sessionId, admin.getId(), targetTenant.getId());
+            if (sessionDeadline.isBefore(expiresAt)) expiresAt = sessionDeadline;
 
             JWTClaimsSet claimsSet = new JWTClaimsSet.Builder()
                     .subject(admin.getId().toString())
@@ -160,6 +181,9 @@ public class JwtTokenServiceImpl implements JwtTokenService {
                     .issueTime(Date.from(now))
                     .expirationTime(Date.from(expiresAt))
                     .jwtID(UUID.randomUUID().toString())
+                    .claim("access_version", 1L)
+                    .claim("security_revision", snapshot.userRevision())
+                    .claim("tenant_revision", snapshot.tenantRevision())
                     .claim("role", "SUPER_ADMIN")
                     .claim("username", admin.getUsername())
                     .claim("full_name", admin.getFullName())
@@ -167,6 +191,7 @@ public class JwtTokenServiceImpl implements JwtTokenService {
                     .claim("tenant_code", targetTenant.getTenantCode())
                     .claim("is_platform_admin", true)
                     .claim("is_support_access", true)
+                    .claim("access_profile", "SUPPORT")
                     .claim("support_ticket", ticketNumber)
                     .claim("support_session_id", sessionId.toString())
                     .build();
@@ -185,6 +210,8 @@ public class JwtTokenServiceImpl implements JwtTokenService {
                     admin.getUsername(), targetTenant.getTenantCode(), targetTenant.getId(), sessionId, ticketNumber, expSeconds);
 
             return token;
+        } catch (RevocationOperationException authorityFailure) {
+            throw authorityFailure;
         } catch (Exception e) {
             log.error("Failed to generate Support Access JWT for admin '{}': {}", admin.getUsername(), e.getMessage(), e);
             throw new IllegalStateException("Could not generate Support Access JWT authentication token", e);

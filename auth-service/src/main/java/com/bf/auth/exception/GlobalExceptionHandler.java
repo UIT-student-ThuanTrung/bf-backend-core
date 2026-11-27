@@ -4,6 +4,7 @@ import com.bf.common.dto.ApiResponse;
 import java.util.Map;
 import com.bf.common.exception.BaseGlobalExceptionHandler;
 import org.springframework.http.HttpStatus;
+import org.springframework.transaction.TransactionException;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
@@ -17,6 +18,18 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler extends BaseGlobalExceptionHandler {
+
+    @ExceptionHandler(TransactionException.class)
+    public ResponseEntity<ApiResponse<Void>> unknownCommit(TransactionException failure) {
+        return ResponseEntity.status(503).header("Cache-Control","no-store")
+                .body(ApiResponse.error(503,"Transaction outcome unavailable"));
+    }
+
+    @ExceptionHandler(RevocationOperationException.class)
+    public ResponseEntity<ApiResponse<Void>> revocation(RevocationOperationException ex) {
+        return ResponseEntity.status(ex.status()).header("Cache-Control", "no-store")
+                .body(ApiResponse.error(ex.status(), ex.getMessage()));
+    }
 
     @ExceptionHandler(IdentityOperationException.class)
     public ResponseEntity<ApiResponse<Void>> identityOperation(IdentityOperationException ex) {

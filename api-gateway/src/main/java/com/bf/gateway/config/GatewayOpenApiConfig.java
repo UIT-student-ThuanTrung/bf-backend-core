@@ -13,6 +13,8 @@ import org.springframework.web.reactive.function.server.RouterFunctions;
 import org.springframework.web.reactive.function.server.ServerResponse;
 
 import java.net.URI;
+import java.util.Map;
+import java.util.List;
 
 @Configuration
 public class GatewayOpenApiConfig {
@@ -47,8 +49,13 @@ public class GatewayOpenApiConfig {
 
     @Bean
     public OpenAPI gatewayOpenAPI() {
-        return new OpenAPI()
-                .info(new Info()
+        OpenAPI api=new OpenAPI();
+        api.addExtension("x-access-admission",Map.of(
+                "positiveCacheMillis",0,"verificationDeadlineMillis",750,"admissionDeadlineMillis",1000,
+                "responses",Map.of("401","Invalid, unsupported, revoked or expired credential",
+                        "403","Access scope or status forbidden","503","Authority unavailable or admission deadline exceeded"),
+                "errorFields",List.of("timestamp","status","error","message","path")));
+        return api.info(new Info()
                         .title("Business Platform - Centralized API Gateway Documentation")
                         .version("1.0.0")
                         .description("Cổng thông tin tập trung Swagger UI cho toàn bộ hệ sinh thái Microservices. "

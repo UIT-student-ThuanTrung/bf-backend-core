@@ -10,6 +10,8 @@ import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBr
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
 import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
+import org.springframework.web.socket.server.support.DefaultHandshakeHandler;
+import org.springframework.web.socket.sockjs.transport.handler.WebSocketTransportHandler;
 
 @Configuration
 @EnableWebSocketMessageBroker
@@ -21,10 +23,12 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
-        // Endpoint chuẩn theo domain service (/ws/tables) và alias tương thích ngược (/ws/pos) qua SockJS fallback
+        // Endpoint chuẩn theo domain service (/ws/tables) và alias tương thích ngược (/ws/pos) qua SockJS WebSocket
         registry.addEndpoint("/ws/tables", "/ws/pos")
                 .setAllowedOriginPatterns("*")
-                .withSockJS();
+                .withSockJS()
+                // HTTP fallback caches frames beyond the final dispatch admission check.
+                .setTransportHandlers(new WebSocketTransportHandler(new DefaultHandshakeHandler()));
 
         // Endpoint WebSocket thuần (Pure WebSocket)
         registry.addEndpoint("/ws/tables", "/ws/pos")

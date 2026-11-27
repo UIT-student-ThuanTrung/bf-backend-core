@@ -1,8 +1,10 @@
 package com.bf.auth.controller;
 
 import com.bf.auth.service.TokenRevocationService;
+import com.bf.auth.exception.RevocationOperationException;
 import com.bf.common.dto.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
@@ -23,13 +25,19 @@ public class LogoutController {
     private final TokenRevocationService tokenRevocationService;
 
     @Operation(summary = "Đăng xuất tài khoản", description = "Thu hồi Bearer JWT token hiện tại và đưa vào danh sách đen (Blacklist)")
+    @ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="200",description="Durable revoke committed or exact authoritative replay confirmed"),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="401",description="Missing, invalid, unsupported or expired credential"),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="Credential scope or account status forbidden"),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="503",description="Revocation authority unavailable or commit outcome unknown")
+    })
     @PostMapping("/logout")
     public ResponseEntity<ApiResponse<Void>> logout(HttpServletRequest request) {
         String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
-        if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            String token = authHeader.substring(7).trim();
-            tokenRevocationService.revokeToken(token);
+        if (authHeader == null || !authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            throw new RevocationOperationException(401);
         }
+        tokenRevocationService.revokeToken(authHeader.substring(7).trim());
         return ResponseEntity.ok(ApiResponse.success(null, "Logged out successfully"));
     }
 }

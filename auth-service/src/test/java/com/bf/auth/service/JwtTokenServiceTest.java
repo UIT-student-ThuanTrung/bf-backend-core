@@ -1,6 +1,8 @@
 package com.bf.auth.service;
 
 import com.bf.auth.config.JwtProperties;
+import com.bf.auth.exception.RevocationOperationException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.bf.auth.config.RsaKeyProvider;
 import com.bf.auth.entity.Branch;
 import com.bf.auth.entity.Tenant;
@@ -25,6 +27,9 @@ import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPrivateKey;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Date;
+import java.time.Instant;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.lenient;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -36,6 +41,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class JwtTokenServiceTest {
 
+    private final AccessRevocationStore accessStore=mock(AccessRevocationStore.class);
     private JwtProperties jwtProperties;
     private JwtTokenService jwtTokenService;
 
@@ -50,6 +56,8 @@ class JwtTokenServiceTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        lenient().when(accessStore.issuance(any(),any())).thenAnswer(call -> new AccessRevocationStore.Snapshot(Instant.now(),7L,call.getArgument(1)==null?null:3L));
+        lenient().when(accessStore.supportDeadline(any(),any(),any())).thenReturn(Instant.now().plusSeconds(7200));
         // Generate test RSA KeyPair
         KeyPairGenerator keyPairGen = KeyPairGenerator.getInstance("RSA");
         keyPairGen.initialize(2048);
@@ -62,9 +70,9 @@ class JwtTokenServiceTest {
         jwtProperties.setExpirationSeconds(28800); // 8 hours
         jwtProperties.setKeyId("bf-auth-key-v1");
 
-        when(rsaKeyProvider.getPrivateKey()).thenReturn(privateKey);
+        lenient().when(rsaKeyProvider.getPrivateKey()).thenReturn(privateKey);
 
-        jwtTokenService = new JwtTokenServiceImpl(jwtProperties, rsaKeyProvider, null, null);
+        jwtTokenService = new JwtTokenServiceImpl(accessStore, jwtProperties, rsaKeyProvider, null, null);
 
         sampleUserId = UUID.randomUUID();
         sampleTenantId = UUID.randomUUID();
@@ -200,7 +208,7 @@ class JwtTokenServiceTest {
                 .thenReturn(Optional.of(Branch.builder().id(branch).build()));
         when(roles.findRoleCodesByUserId(sampleUserId)).thenReturn(List.of("CASHIER"));
         jwtProperties.setTableWebsocketAudience("test-table-ws");
-        JwtTokenService issuer = new JwtTokenServiceImpl(jwtProperties, rsaKeyProvider, roles, branches);
+        JwtTokenService issuer = new JwtTokenServiceImpl(accessStore, jwtProperties, rsaKeyProvider, roles, branches);
         SignedJWT token = SignedJWT.parse(issuer.generateStaffToken(sampleStaff, sampleTenantId));
         assertThat(token.verify(new RSASSAVerifier(publicKey))).isTrue();
         assertThat(token.getJWTClaimsSet().getAudience()).containsExactly("test-table-ws");
@@ -208,4 +216,10 @@ class JwtTokenServiceTest {
         assertThat(token.getJWTClaimsSet().getStringClaim("tenant_id")).isEqualTo(sampleTenantId.toString());
         assertThat(token.getJWTClaimsSet().getSubject()).isEqualTo(sampleUserId.toString());
     }
+    @Test void unavailableIssuanceAuthorityPreserves503InsteadOfBecoming500() {
+        when(accessStore.issuance(sampleUserId,sampleTenantId)).thenThrow(new RevocationOperationException(503));
+        assertThatThrownBy(()->jwtTokenService.generateStaffToken(sampleStaff,sampleTenantId))
+                .isInstanceOfSatisfying(RevocationOperationException.class,error->assertThat(error.status()).isEqualTo(503));
+    }
+
 }

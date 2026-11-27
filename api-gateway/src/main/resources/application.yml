@@ -154,3 +154,9 @@ springdoc:
         url: /v3/api-docs/recipe-service
       - name: Table Service
         url: /v3/api-docs/table-service
+
+# QIP-D03: provision purpose-only machine credentials separately; never persist bearer values.
+access:
+  verify:
+    uri: ${ACCESS_VERIFY_URI:}
+    credential: ${ACCESS_VERIFY_CREDENTIAL:}
