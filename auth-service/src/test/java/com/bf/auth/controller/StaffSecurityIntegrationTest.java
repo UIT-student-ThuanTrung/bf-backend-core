@@ -7,6 +7,11 @@ import com.bf.auth.entity.User;
 import com.bf.auth.entity.enums.StaffRole;
 import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.service.JwtTokenService;
+import com.bf.auth.service.AccessRevocationStore;
+import com.bf.auth.service.AccessVerificationService;
+import com.bf.auth.exception.RevocationOperationException;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import com.bf.auth.service.StaffService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -27,6 +32,7 @@ import java.util.UUID;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -39,6 +45,20 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class StaffSecurityIntegrationTest {
 
     private MockMvc mockMvc;
+    private final Set<String> issued = ConcurrentHashMap.newKeySet();
+    @MockitoBean private AccessRevocationStore accessStore;
+    @MockitoBean private AccessVerificationService authority;
+
+    private String issue(User user, UUID tenant) {
+        // Only explicitly registered actors receive an issuance snapshot. Real JWT signing
+        // and the normal RSA/filter/RBAC chain remain active.
+        when(accessStore.issuance(user.getId(),tenant)).thenReturn(new AccessRevocationStore.Snapshot(Instant.now(),0L,0L));
+        String token=jwtTokenService.generateStaffToken(user,tenant,null);issued.add(token);return token;
+    }
+    private String bearer(UUID user,UUID tenant,String role) {
+        return "Bearer "+issue(User.builder().id(user).tenantId(tenant).roleCode(role).username("qa-fixture")
+                .fullName("QA").status(UserStatus.ACTIVE).build(),tenant);
+    }
 
     @Autowired
     private WebApplicationContext context;
@@ -53,6 +73,13 @@ class StaffSecurityIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        when(authority.verify(anyString(),anyString(),anyString(),anyString())).thenAnswer(call -> {
+            String token=call.getArgument(0),method=call.getArgument(1),path=call.getArgument(2),profile=call.getArgument(3);
+            if(!issued.contains(token) || !"POST".equals(method) || !"/api/v1/auth/staffs".equals(path) || !"AUTH".equals(profile))
+                throw new RevocationOperationException(401);
+            return new AccessVerificationService.Decision(AccessVerificationService.digest(token),
+                    AccessVerificationService.digest(method+"\n"+path+"\n"+profile),1000);
+        });
         mockMvc = MockMvcBuilders.webAppContextSetup(context)
                 .apply(springSecurity())
                 .build();
@@ -93,6 +120,7 @@ class StaffSecurityIntegrationTest {
                         .header("X-Tenant-Id", tenantId.toString())
                         .header(InternalAuthFilter.USER_ID_HEADER, userId.toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "OWNER")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(userId,tenantId,"OWNER"))
                         // Cố tình gửi sai X-Internal-Secret
                         .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, "invalid-secret-key")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -119,6 +147,7 @@ class StaffSecurityIntegrationTest {
                         .header("X-Tenant-Id", tenantId.toString())
                         .header(InternalAuthFilter.USER_ID_HEADER, userId.toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "CASHIER")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(userId,tenantId,"CASHIER"))
                         .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, "bf-internal-secret-token-2026")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
@@ -156,6 +185,7 @@ class StaffSecurityIntegrationTest {
                         .header("X-Tenant-Id", tenantId.toString())
                         .header(InternalAuthFilter.USER_ID_HEADER, userId.toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "OWNER")
+                        .header(HttpHeaders.AUTHORIZATION, bearer(userId,tenantId,"OWNER"))
                         .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, "bf-internal-secret-token-2026")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
@@ -180,7 +210,7 @@ class StaffSecurityIntegrationTest {
                 .status(UserStatus.ACTIVE)
                 .build();
 
-        String cashierToken = jwtTokenService.generateStaffToken(cashierUser, tenantId, null);
+        String cashierToken = issue(cashierUser, tenantId);
 
         CreateStaffRequest request = new CreateStaffRequest(
                 "thungan2",
@@ -213,7 +243,7 @@ class StaffSecurityIntegrationTest {
                 .status(UserStatus.ACTIVE)
                 .build();
 
-        String ownerToken = jwtTokenService.generateStaffToken(ownerUser, tenantId, null);
+        String ownerToken = issue(ownerUser, tenantId);
 
         CreateStaffRequest request = new CreateStaffRequest(
                 "thungan2",
@@ -243,4 +273,15 @@ class StaffSecurityIntegrationTest {
                 .andExpect(jsonPath("$.data.username").value("thungan2"))
                 .andExpect(jsonPath("$.data.roleCode").value("CASHIER"));
     }
+    @Test
+    void headerOnlyStaffManagementIsDenied() throws Exception {
+        mockMvc.perform(post("/api/v1/auth/staffs")
+                        .header("X-Tenant-Id",UUID.randomUUID().toString())
+                        .header(InternalAuthFilter.USER_ID_HEADER,UUID.randomUUID().toString())
+                        .header(InternalAuthFilter.USER_ROLE_HEADER,"OWNER")
+                        .header(InternalAuthFilter.INTERNAL_SECRET_HEADER,"bf-internal-secret-token-2026")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value(401));
+    }
+
 }

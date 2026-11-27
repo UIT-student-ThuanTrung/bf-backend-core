@@ -1,6 +1,12 @@
 package com.bf.auth.security;
 
 import com.bf.auth.config.RsaKeyProvider;
+import com.bf.auth.service.AccessVerificationService;
+import com.bf.auth.exception.RevocationOperationException;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import com.nimbusds.jwt.JWTClaimsSet;
+import java.util.function.Consumer;
 import com.bf.auth.config.RsaJwtDirectAuthenticatorTest.Tokens;
 import com.bf.common.multitenancy.TenantContextHolder;
 import jakarta.servlet.FilterChain;
@@ -47,6 +53,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.anyString;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "server.address=127.0.0.1", "server.tomcat.threads.max=1", "server.tomcat.threads.min-spare=1",
@@ -57,6 +64,7 @@ import static org.mockito.Mockito.when;
 @Import(DirectJwtScopeHttpIntegrationTest.ProbeConfiguration.class)
 @DirtiesContext
 class DirectJwtScopeHttpIntegrationTest {
+    private final Set<String> issued=ConcurrentHashMap.newKeySet();
     private static final Tokens TOKENS = new Tokens();
     private static final String PATH = "/api/v1/auth/direct-scope-probe";
     private final UUID foreignTenant = UUID.randomUUID();
@@ -66,11 +74,20 @@ class DirectJwtScopeHttpIntegrationTest {
     @Autowired Observer observer;
     @MockitoBean RsaKeyProvider keys;
     @MockitoBean StringRedisTemplate redis;
+    @MockitoBean AccessVerificationService authority;
 
     @BeforeEach
     void setup() throws Exception {
         when(keys.getPublicKey()).thenReturn(TOKENS.key.toRSAPublicKey());
         when(keys.getPrivateKey()).thenReturn(TOKENS.key.toRSAPrivateKey());
+        // This fixture exercises actual RSA, scope isolation and worker cleanup. PostgreSQL
+        // authority is exercised by the separate actual-provider suite.
+        when(authority.verify(anyString(),anyString(),anyString(),anyString())).thenAnswer(call -> {
+            String token=call.getArgument(0),method=call.getArgument(1),path=call.getArgument(2),profile=call.getArgument(3);
+            if(!issued.contains(token) || !"GET".equals(method) || !PATH.equals(path) || !"AUTH".equals(profile)) throw new RevocationOperationException(401);
+            return new AccessVerificationService.Decision(AccessVerificationService.digest(token),
+                    AccessVerificationService.digest(method+"\n"+path+"\n"+profile),1000);
+        });
         jdbc.execute("create table if not exists ar04_probe_rows(tenant_id uuid primary key, marker varchar(40))");
         jdbc.update("delete from ar04_probe_rows");
         jdbc.update("insert into ar04_probe_rows values (?,?)", TOKENS.tenant, "signed-tenant-A");
@@ -157,6 +174,15 @@ class DirectJwtScopeHttpIntegrationTest {
         }
     }
 
+    private String token(Consumer<JWTClaimsSet.Builder> changes) throws Exception {
+        String token=TOKENS.token(builder -> {
+            builder.jwtID(UUID.randomUUID().toString()).claim("access_version", 1L).claim("security_revision", 0L)
+                    .claim("tenant_revision", 0L).claim("access_profile", "STAFF");
+            changes.accept(builder);
+        });
+        issued.add(token);return token;
+    }
+
     private HttpClient client() {
         return HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     }
@@ -164,7 +190,7 @@ class DirectJwtScopeHttpIntegrationTest {
     @Test
     void signedTenantHeaderConflictIsDeniedBeforeForeignDatabaseRead() throws Exception {
         try (HttpClient http = client()) {
-            request(http, TOKENS.token(b -> { }), Map.of("X-Tenant-Id", foreignTenant.toString()), 401);
+            request(http, token(b -> { }), Map.of("X-Tenant-Id", foreignTenant.toString()), 401);
             assertThat(probe.queries).hasValue(0);
         }
     }
@@ -174,7 +200,7 @@ class DirectJwtScopeHttpIntegrationTest {
         try (HttpClient http = client()) {
             for (Map<String, String> headers : List.of(Map.<String, String>of(),
                     Map.of("X-Tenant-Id", TOKENS.tenant.toString(), "X-Branch-Id", TOKENS.branch.toString()))) {
-                Result result = request(http, TOKENS.token(b -> { }), headers, 200);
+                Result result = request(http, token(b -> { }), headers, 200);
                 assertThat(result.response().body()).contains(TOKENS.user.toString(), TOKENS.tenant.toString(),
                         TOKENS.branch.toString(), "signed-tenant-A").doesNotContain("foreign-tenant-B");
             }
@@ -185,9 +211,9 @@ class DirectJwtScopeHttpIntegrationTest {
     @Test
     void branchHeadersCannotSupplyOrOverrideSignedBranch() throws Exception {
         try (HttpClient http = client()) {
-            request(http, TOKENS.token(b -> { }), Map.of("X-Branch-Id", UUID.randomUUID().toString()), 401);
-            request(http, TOKENS.token(b -> b.claim("branch_id", null)), Map.of("X-Branch-Id", TOKENS.branch.toString()), 401);
-            Result branchless = request(http, TOKENS.token(b -> b.claim("branch_id", null)), Map.of(), 200);
+            request(http, token(b -> { }), Map.of("X-Branch-Id", UUID.randomUUID().toString()), 401);
+            request(http, token(b -> b.claim("branch_id", null)), Map.of("X-Branch-Id", TOKENS.branch.toString()), 401);
+            Result branchless = request(http, token(b -> b.claim("branch_id", null)), Map.of(), 200);
             assertThat(branchless.response().body()).contains("|null|[ROLE_OWNER]");
             assertThat(probe.queries).hasValue(1);
         }
@@ -199,11 +225,11 @@ class DirectJwtScopeHttpIntegrationTest {
             request(http, null, Map.of("X-Tenant-Id", TOKENS.tenant.toString()), 401);
             request(http, "malformed-token", Map.of(), 401);
             request(http, TOKENS.token(b -> { }, new Tokens().key), Map.of(), 401);
-            request(http, TOKENS.token(b -> b.expirationTime(Date.from(Instant.now().minusSeconds(1)))), Map.of(), 401);
-            request(http, TOKENS.token(b -> b.expirationTime(null)), Map.of(), 401);
-            request(http, TOKENS.token(b -> b.issuer("wrong-issuer")), Map.of(), 401);
-            request(http, TOKENS.token(b -> b.claim("tenant_id", null)), Map.of(), 401);
-            request(http, TOKENS.token(b -> { }), Map.of("X-Tenant-Id", "bad-tenant"), 400);
+            request(http, token(b -> b.expirationTime(Date.from(Instant.now().minusSeconds(1)))), Map.of(), 401);
+            request(http, token(b -> b.expirationTime(null)), Map.of(), 401);
+            request(http, token(b -> b.issuer("wrong-issuer")), Map.of(), 401);
+            request(http, token(b -> b.claim("tenant_id", null)), Map.of(), 401);
+            request(http, token(b -> { }), Map.of("X-Tenant-Id", "bad-tenant"), 400);
             assertThat(probe.queries).hasValue(0);
         }
     }
@@ -211,10 +237,11 @@ class DirectJwtScopeHttpIntegrationTest {
     @Test
     void platformAndSupportUseGlobalAndSignedTenantScopesRespectively() throws Exception {
         try (HttpClient http = client()) {
-            Result platform = request(http, TOKENS.token(b -> b.claim("role", "SUPER_ADMIN")
-                    .claim("is_platform_admin", true).claim("tenant_id", null).claim("branch_id", null)), Map.of(), 200);
+            Result platform = request(http, token(b -> b.claim("role", "SUPER_ADMIN")
+                    .claim("access_profile", "ADMIN").claim("is_platform_admin", true).claim("tenant_id", null).claim("branch_id", null)), Map.of(), 200);
             assertThat(platform.response().body()).contains("|null|null|[ROLE_SUPER_ADMIN]|global");
-            Result support = request(http, TOKENS.token(b -> b.claim("role", "SUPER_ADMIN")
+            Result support = request(http, token(b -> b.claim("role", "SUPER_ADMIN")
+                    .claim("access_profile", "SUPPORT").claim("support_session_id", UUID.randomUUID().toString())
                     .claim("is_platform_admin", true).claim("is_support_access", true).claim("branch_id", null)), Map.of(), 200);
             assertThat(support.response().body()).contains(TOKENS.tenant.toString(), "signed-tenant-A");
             assertThat(probe.queries).hasValue(1);
@@ -226,10 +253,12 @@ class DirectJwtScopeHttpIntegrationTest {
         Map<String, String> delegated = Map.of("X-User-Id", TOKENS.user.toString(), "X-User-Role", "OWNER",
                 "X-Tenant-Id", TOKENS.tenant.toString(), "X-Branch-Id", TOKENS.branch.toString());
         try (HttpClient http = client()) {
-            request(http, TOKENS.token(b -> { }), delegated, 401);
+            request(http, token(b -> { }), delegated, 401);
             Map<String, String> trusted = new HashMap<>(delegated);
             trusted.put("X-Internal-Secret", "test-direct-delegation-only");
-            request(http, null, trusted, 200);
+            request(http, null, trusted, 401);
+            assertThat(probe.queries).hasValue(0);
+            request(http, token(b -> { }), trusted, 200);
             assertThat(probe.queries).hasValue(1);
         }
     }
@@ -237,9 +266,9 @@ class DirectJwtScopeHttpIntegrationTest {
     @Test
     void rejectedRequestDoesNotContaminateNextValidRequestOnSameWorker() throws Exception {
         try (HttpClient http = client()) {
-            Result before = request(http, TOKENS.token(b -> { }), Map.of(), 200);
-            Result denied = request(http, TOKENS.token(b -> { }), Map.of("X-Tenant-Id", foreignTenant.toString()), 401);
-            Result after = request(http, TOKENS.token(b -> { }), Map.of(), 200);
+            Result before = request(http, token(b -> { }), Map.of(), 200);
+            Result denied = request(http, token(b -> { }), Map.of("X-Tenant-Id", foreignTenant.toString()), 401);
+            Result after = request(http, token(b -> { }), Map.of(), 200);
             assertThat(before.worker()).isPositive().isEqualTo(after.worker());
             assertThat(denied.worker()).isEqualTo(before.worker());
             assertThat(after.response().body()).contains("signed-tenant-A").doesNotContain("foreign-tenant-B");

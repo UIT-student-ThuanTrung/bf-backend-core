@@ -1,34 +1,125 @@
 package com.bf.recipe.versioned;
 
+import com.bf.recipe.security.AccessVerificationClient;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.context.annotation.Import;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
+import java.time.Instant;
+import java.util.Date;
+import java.util.Set;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+
 import com.bf.recipe.client.InventoryIntegrationClient;
 import com.bf.recipe.client.dto.RawMaterialDto;
 import com.bf.recipe.exception.ServiceUnavailableException;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.web.servlet.*;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 import java.math.BigDecimal;
-import java.time.Instant;
-import java.util.*;
-import static com.bf.recipe.versioned.RecipeApi.*;
-import static com.bf.recipe.versioned.RecipeOwnerType.*;
-import static org.assertj.core.api.Assertions.*;
-import static org.mockito.Mockito.*;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.UUID;
+import java.util.HashMap;
+import static com.bf.recipe.versioned.RecipeApi.LineRequest;
+import static com.bf.recipe.versioned.RecipeApi.OptionImpact;
+import static com.bf.recipe.versioned.RecipeApi.OptionAction;
+import static com.bf.recipe.versioned.RecipeApi.QuantityReplacement;
+import static com.bf.recipe.versioned.RecipeApi.OptionRule;
+import static com.bf.recipe.versioned.RecipeApi.OptionGroupPolicy;
+import static com.bf.recipe.versioned.RecipeApi.PublishRequest;
+import static com.bf.recipe.versioned.RecipeOwnerType.PRODUCT_VARIANT;
+import static com.bf.recipe.versioned.RecipeOwnerType.OPTION_ITEM;
+import static com.bf.recipe.versioned.RecipeOwnerType.INGREDIENT;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.never;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 
 @SpringBootTest(properties = "INVENTORY_RECIPE_SECRET=test-production-reader-only")
+@Import(VersionedRecipeIntegrationTest.SignedFixtureConfig.class)
 class VersionedRecipeIntegrationTest {
+    private static final RSAKey FIXTURE_KEY = fixtureKey();
+    private final Set<String> admissions = ConcurrentHashMap.newKeySet();
+    @MockitoBean AccessVerificationClient accessAuthority;
+    private static RSAKey fixtureKey() {
+        try { return new RSAKeyGenerator(2048).generate(); }
+        catch(Exception failure) { throw new IllegalStateException("Synthetic fixture key failed",failure); }
+    }
+    @TestConfiguration(proxyBeanMethods=false)
+    static class SignedFixtureConfig {
+        @Bean @Primary JwtDecoder signedFixtureDecoder() throws Exception {
+            return NimbusJwtDecoder.withPublicKey(FIXTURE_KEY.toRSAPublicKey()).build();
+        }
+    }
+    private void configureAuthority() {
+        // A single request-bound registration authorizes only this fixture request.
+        // Unknown tokens, contexts and replays are denied. Actual PostgreSQL is a separate gate.
+        doAnswer(call -> {
+            String token=call.getArgument(0),method=call.getArgument(1),path=call.getArgument(2);
+            if(!admissions.remove(token+"\n"+method+"\n"+path)) throw new AccessVerificationClient.Denied(401);
+            return System.nanoTime()+1_000_000_000L;
+        }).when(accessAuthority).verifyUntil(anyString(),anyString(),anyString());
+    }
+    private RequestPostProcessor signed(UUID scopedTenant,String role) {
+        return request -> {
+            try {
+                Instant now=Instant.now();
+                var claims=new JWTClaimsSet.Builder().issuer("bf-auth-service").subject(UUID.randomUUID().toString())
+                        .jwtID(UUID.randomUUID().toString()).issueTime(Date.from(now)).expirationTime(Date.from(now.plusSeconds(300)))
+                        .claim("access_version",1L).claim("security_revision",0L).claim("tenant_revision",0L)
+                        .claim("access_profile","STAFF").claim("tenant_id",scopedTenant.toString()).claim("role",role);
+                var token=new SignedJWT(new JWSHeader(JWSAlgorithm.RS256),claims.build());
+                token.sign(new RSASSASigner(FIXTURE_KEY));String bearer=token.serialize();
+                admissions.add(bearer+"\n"+request.getMethod()+"\n"+request.getRequestURI());
+                request.addHeader("Authorization","Bearer "+bearer);return request;
+            } catch(Exception failure) { throw new IllegalStateException("Cannot sign synthetic fixture",failure); }
+        };
+    }
+    @Test void headerOnlyHumanRecipeAdmissionIsDenied() throws Exception {
+        mvc.perform(get("/api/v1/recipes/products/"+UUID.randomUUID())
+                .header("X-Tenant-Id",UUID.randomUUID().toString()).header("X-User-Role","OWNER"))
+                .andExpect(status().isUnauthorized());
+    }
+
     @DynamicPropertySource static void database(DynamicPropertyRegistry properties) {
         String url = System.getenv("INVENTORY_TEST_JDBC_URL");
         if (url != null) {
@@ -51,6 +142,7 @@ class VersionedRecipeIntegrationTest {
     UUID tenant, variant, topping, material, toppingGroup;
     final Instant past = Instant.parse("2026-01-01T00:00:00Z");
     @BeforeEach void setup() {
+        configureAuthority();
         mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
         tenant = UUID.randomUUID(); variant = UUID.randomUUID(); topping = UUID.randomUUID(); material = UUID.randomUUID();
         toppingGroup = UUID.randomUUID();
@@ -67,7 +159,7 @@ class VersionedRecipeIntegrationTest {
     }
     ResultActions publishRequest(RecipeOwnerType type, UUID id, PublishRequest request, String role) throws Exception {
         return mvc.perform(post(path(type,id)+"/versions").header("X-Tenant-Id",tenant)
-                .with(jwt().jwt(j -> j.claim("tenant_id", tenant.toString())).authorities(new SimpleGrantedAuthority("ROLE_"+role)))
+                .with(signed(tenant,role))
                 .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(request)));
     }
     void groups(RecipeOwnerClient.OptionGroup... definitions) {
@@ -94,11 +186,11 @@ class VersionedRecipeIntegrationTest {
     }
     String preview(UUID... selected) {
         return "/api/v1/recipes/variants/"+variant+"/deductions?quantity=3&optionItemIds="+
-                Arrays.stream(selected).map(UUID::toString).collect(java.util.stream.Collectors.joining(","));
+                Arrays.stream(selected).map(UUID::toString).collect(Collectors.joining(","));
     }
     ResultActions read(String url, UUID scopedTenant, String role) throws Exception {
         return mvc.perform(get(url).header("X-Tenant-Id", scopedTenant)
-                .with(jwt().jwt(j -> j.claim("tenant_id", scopedTenant.toString())).authorities(new SimpleGrantedAuthority("ROLE_"+role))));
+                .with(signed(scopedTenant,role)));
     }
     @Test void sizeAndSelectedToppingAggregateWasteInStockUnits() throws Exception {
         publish(PRODUCT_VARIANT,variant,past,List.of(line("30","10")),"MANAGER").andExpect(status().isOk());
@@ -388,8 +480,8 @@ class VersionedRecipeIntegrationTest {
     @Test @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="INVENTORY_TEST_JDBC_URL",matches=".+")
     void concurrentProductionPublishesCannotCommitAMutualCycle()throws Exception{
         UUID a=UUID.randomUUID(),b=UUID.randomUUID();semi(a);semi(b);
-        var barrier=new java.util.concurrent.CyclicBarrier(2);
-        try(var workers=java.util.concurrent.Executors.newFixedThreadPool(2)){
+        var barrier=new CyclicBarrier(2);
+        try(var workers=Executors.newFixedThreadPool(2)){
             var first=workers.submit(()->{barrier.await();return publishRequest(INGREDIENT,a,productionRequest(b,past),"OWNER").andReturn().getResponse().getStatus();});
             var second=workers.submit(()->{barrier.await();return publishRequest(INGREDIENT,b,productionRequest(a,past),"OWNER").andReturn().getResponse().getStatus();});
             assertThat(List.of(first.get(),second.get())).containsExactlyInAnyOrder(200,400);

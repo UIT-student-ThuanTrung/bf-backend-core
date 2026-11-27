@@ -12,6 +12,10 @@ import com.bf.auth.repository.TenantRepository;
 import com.bf.auth.repository.TenantSupportAccessLogRepository;
 import com.bf.auth.repository.UserRepository;
 import com.bf.auth.service.PlatformSupportAccessService;
+import com.bf.auth.service.AccessRevocationStore;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.when;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,11 +50,18 @@ class SupportAccessSecurityTest {
     @Autowired
     private TenantSupportAccessLogRepository accessLogRepository;
 
+    @MockitoBean
+    private AccessRevocationStore accessStore;
+
     private User admin;
     private Tenant tenant;
 
     @BeforeEach
     void setUp() {
+        when(accessStore.now()).thenAnswer(c -> Instant.now());
+        when(accessStore.issuance(any(),any())).thenAnswer(c -> new AccessRevocationStore.Snapshot(Instant.now(),0L,0L));
+        when(accessStore.supportDeadline(any(),any(),any())).thenAnswer(c -> Instant.now().plusSeconds(7200));
+
         admin = User.builder()
                 .username("superadmin_sec_test")
                 .email("admin_sec@platform.com")

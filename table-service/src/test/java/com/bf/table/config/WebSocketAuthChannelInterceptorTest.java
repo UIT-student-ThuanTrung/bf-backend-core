@@ -1,10 +1,13 @@
 package com.bf.table.config;
 
 import org.junit.jupiter.api.AfterEach;
+import com.bf.table.security.AccessVerificationClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.MessageHandler;
+import static org.mockito.Mockito.lenient;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.simp.stomp.StompCommand;
@@ -16,9 +19,16 @@ import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.BinaryMessage;
+import org.springframework.web.socket.TextMessage;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -44,6 +54,7 @@ class WebSocketAuthChannelInterceptorTest {
     private final MessageChannel channel = mock(MessageChannel.class);
     private final JwtDecoder decoder = mock(JwtDecoder.class);
     private final WebSocketSession socket = mock(WebSocketSession.class);
+    private final AccessVerificationClient verification=mock(AccessVerificationClient.class);
     private WebSocketSessionLifecycle sessions;
     private WebSocketAuthChannelInterceptor interceptor;
 
@@ -54,11 +65,12 @@ class WebSocketAuthChannelInterceptorTest {
             @Override public Clock withZone(ZoneId zone) { return this; }
             @Override public Instant instant() { return now.get(); }
         };
-        sessions = new WebSocketSessionLifecycle(clock);
+        lenient().when(verification.verifyUntil(any(),any(),any())).thenAnswer(call->System.nanoTime()+1_000_000_000L);
+        sessions = new WebSocketSessionLifecycle(clock, verification);
         when(socket.getId()).thenReturn("transport");
         when(socket.isOpen()).thenReturn(true);
         sessions.decorate(new TextWebSocketHandler()).afterConnectionEstablished(socket);
-        interceptor = new WebSocketAuthChannelInterceptor(decoder, sessions);
+        interceptor = new WebSocketAuthChannelInterceptor(decoder, sessions, verification);
         when(decoder.decode("valid")).thenReturn(Jwt.withTokenValue("valid").header("alg", "RS256")
                 .header("kid", "test").subject(user.toString()).claim("tenant_id", tenant.toString())
                 .claim("branch_id", branch.toString()).claim("aud", List.of("bf-table-ws"))
@@ -200,4 +212,68 @@ class WebSocketAuthChannelInterceptorTest {
         assertThatThrownBy(() -> sessions.requireIdentity("transport")).isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(this::connect).isInstanceOf(AccessDeniedException.class);
     }
+    @Test
+    void revocationAfterEnqueueIsRecheckedAtActualTransportSend() throws Exception {
+        WebSocketSession transport=mock(WebSocketSession.class);
+        when(transport.getId()).thenReturn("dispatch");when(transport.isOpen()).thenReturn(true);
+        var delegated=new AtomicReference<WebSocketSession>();
+        sessions.decorate(new TextWebSocketHandler() {
+            @Override public void afterConnectionEstablished(WebSocketSession session){delegated.set(session);}
+        }).afterConnectionEstablished(transport);
+        sessions.authenticate("dispatch",new WebSocketSessionLifecycle.Identity(user,tenant,branch,expires),"signed");
+        TextMessage queued=new TextMessage("MESSAGE\ndestination:"+topic(tenant,branch)+"\n\nprotected-payload\0");
+        doThrow(new AccessVerificationClient.Denied(401)).when(verification).verifyUntil(any(),any(),any());
+        delegated.get().sendMessage(queued);
+        verify(transport,never()).sendMessage(any());
+        verify(transport).close(CloseStatus.POLICY_VIOLATION);
+    }
+
+    @Test
+    void binaryMessageRevocationAfterEnqueueCannotReachTransport() throws Exception {
+        WebSocketSession transport = mock(WebSocketSession.class);
+        when(transport.getId()).thenReturn("binary-dispatch");
+        when(transport.isOpen()).thenReturn(true);
+        var delegated = new AtomicReference<WebSocketSession>();
+        sessions.decorate(new TextWebSocketHandler() {
+            @Override public void afterConnectionEstablished(WebSocketSession session) {
+                delegated.set(session);
+            }
+        }).afterConnectionEstablished(transport);
+        sessions.authenticate("binary-dispatch", new WebSocketSessionLifecycle.Identity(user, tenant, branch, expires), "signed");
+        BinaryMessage queued = new BinaryMessage(("MESSAGE\r\ndestination:" + topic(tenant, branch)
+                + "\r\n\r\nprotected-payload\0").getBytes(StandardCharsets.UTF_8));
+        doThrow(new AccessVerificationClient.Denied(401)).when(verification).verifyUntil(any(), any(), any());
+        delegated.get().sendMessage(queued);
+        verify(transport, never()).sendMessage(any());
+        verify(transport).close(CloseStatus.POLICY_VIOLATION);
+    }
+
+    @Test
+    void expiryDuringVerificationCannotReachTransport() throws Exception {
+        WebSocketSession transport=mock(WebSocketSession.class);
+        when(transport.getId()).thenReturn("deadline");when(transport.isOpen()).thenReturn(true);
+        var delegated=new AtomicReference<WebSocketSession>();
+        sessions.decorate(new TextWebSocketHandler() {
+            @Override public void afterConnectionEstablished(WebSocketSession session){delegated.set(session);}
+        }).afterConnectionEstablished(transport);
+        sessions.authenticate("deadline",new WebSocketSessionLifecycle.Identity(user,tenant,branch,expires),"signed");
+        doAnswer(call->{now.set(expires.plusMillis(1));return System.nanoTime()+1_000_000_000L;}).when(verification).verifyUntil(any(),any(),any());
+        delegated.get().sendMessage(new TextMessage("MESSAGE\n\nprotected-payload\0"));
+        verify(transport,never()).sendMessage(any());
+        verify(transport).close(CloseStatus.POLICY_VIOLATION);
+    }
+
+    @Test void queuedConnectCannotReachBrokerAfterItsDecisionDeadline() throws Exception {
+        var accessor=frame(StompCommand.CONNECT,null,"Bearer valid");Message<?> message=send(accessor);
+        accessor.setHeader(WebSocketAuthChannelInterceptor.ADMISSION_DEADLINE,System.nanoTime()-1);
+        assertThatThrownBy(()->interceptor.beforeHandle(message,channel,mock(MessageHandler.class))).isInstanceOf(AccessDeniedException.class);
+        verify(socket).close(CloseStatus.POLICY_VIOLATION);
+    }
+    @Test void queuedSubscribeCannotReuseAnExpiredDecision() throws Exception {
+        connect();var accessor=frame(StompCommand.SUBSCRIBE,topic(tenant,branch));Message<?> message=send(accessor);
+        accessor.setHeader(WebSocketAuthChannelInterceptor.ADMISSION_DEADLINE,System.nanoTime()-1);
+        assertThatThrownBy(()->interceptor.beforeHandle(message,channel,mock(MessageHandler.class))).isInstanceOf(AccessDeniedException.class);
+        verify(socket).close(CloseStatus.POLICY_VIOLATION);
+    }
+
 }

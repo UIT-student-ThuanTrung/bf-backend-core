@@ -31,6 +31,7 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 
 import java.time.Instant;
+import static org.mockito.Mockito.lenient;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -61,6 +62,9 @@ class PlatformSupportAccessServiceTest {
     @Mock
     private JwtTokenService jwtTokenService;
 
+    @Mock
+    private AccessRevocationStore accessStore;
+
     @InjectMocks
     private PlatformSupportAccessServiceImpl platformSupportAccessService;
 
@@ -71,6 +75,8 @@ class PlatformSupportAccessServiceTest {
 
     @BeforeEach
     void setUp() {
+        lenient().when(accessStore.now()).thenAnswer(c -> Instant.now());
+
         tenantId = UUID.randomUUID();
         adminId = UUID.randomUUID();
 
@@ -106,6 +112,9 @@ class PlatformSupportAccessServiceTest {
         when(jwtTokenService.generateSupportAccessToken(eq(admin), eq(tenant), eq("TICKET-9981"), any(UUID.class), eq(2700L)))
                 .thenReturn("mock-delegated-support-jwt");
 
+        when(tenantSupportAccessLogRepository.saveAndFlush(any(TenantSupportAccessLog.class))).thenAnswer(call -> {
+            TenantSupportAccessLog saved=call.getArgument(0);saved.setId(UUID.randomUUID());return saved;
+        });
         SupportAccessResponse response = platformSupportAccessService.grantSupportAccess(
                 tenantId, request, adminId, "127.0.0.1", "AdminPortal/2.0"
         );
@@ -119,7 +128,7 @@ class PlatformSupportAccessServiceTest {
         assertThat(response.consentBasis()).isEqualTo("TERMS_OF_SERVICE_SECTION_8_2");
 
         ArgumentCaptor<TenantSupportAccessLog> logCaptor = ArgumentCaptor.forClass(TenantSupportAccessLog.class);
-        verify(tenantSupportAccessLogRepository).save(logCaptor.capture());
+        verify(tenantSupportAccessLogRepository).saveAndFlush(logCaptor.capture());
         TenantSupportAccessLog savedLog = logCaptor.getValue();
         assertThat(savedLog.getTenantId()).isEqualTo(tenantId);
         assertThat(savedLog.getAdminId()).isEqualTo(adminId);
@@ -196,7 +205,7 @@ class PlatformSupportAccessServiceTest {
                 .expiresAt(Instant.now().plusSeconds(1800))
                 .build();
 
-        when(tenantSupportAccessLogRepository.findById(sessionId)).thenReturn(Optional.of(accessLog));
+        when(tenantSupportAccessLogRepository.findLockedById(sessionId)).thenReturn(Optional.of(accessLog));
         when(userRepository.findById(adminId)).thenReturn(Optional.of(admin));
 
         platformSupportAccessService.revokeSupportAccess(sessionId, adminId, "127.0.0.1", "AdminPortal/2.0");
