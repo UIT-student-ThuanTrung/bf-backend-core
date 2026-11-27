@@ -180,7 +180,14 @@ class RepositoryConsistencyTests(unittest.TestCase):
             ("api-gateway", "catalog-service", "publishToMavenLocal"),
             ("auth-service", "auth-service", "bootJar"),
             ("auth-service", "api-gateway", "bootJar"),
+            # The dedicated revocation workflow owns the four-provider fixture.
+            ("auth-service", "recipe-service", "bootJar"),
+            ("auth-service", "table-service", "bootJar"),
         })
+        revocation = (ROOT / ".github/workflows/auth-revocation.yml").read_text(encoding="utf-8")
+        for module in ("auth-service", "api-gateway", "recipe-service", "table-service", "common-library"):
+            self.assertIn(f"      - '{module}/**'", revocation)
+        self.assertIn("./infra/test-required-auth-revocation.ps1 -Slice All", revocation)
         gateway = (ROOT / "api-gateway/build.gradle").read_text(encoding="utf-8")
         self.assertIn("dependsOn ':catalog-service:publishToMavenLocal'", gateway)
         catalog = (ROOT / "catalog-service/build.gradle").read_text(encoding="utf-8")

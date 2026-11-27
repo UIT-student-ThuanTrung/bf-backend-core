@@ -97,6 +97,9 @@ class RevocationProvidersPostgresTest {
         var env=new HashMap<String,String>();
         env.put("SPRING_DATASOURCE_URL",fixture.url+"?currentSchema="+schema);
         env.put("SPRING_DATASOURCE_USERNAME",fixture.role);env.put("SPRING_DATASOURCE_PASSWORD",fixture.password);
+        // QA must start from tracked configuration, never an ignored developer import.
+        env.put("SPRING_CONFIG_IMPORT", "");
+        if (module.equals("recipe-service")) env.put("RECIPE_INVENTORY_SECRET", internal);
         env.put("SPRING_JPA_HIBERNATE_DDL_AUTO","create");
         env.put("SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_JWK_SET_URI","http://127.0.0.1:"+AUTH.getFirst()+"/.well-known/jwks.json");
         env.put("TABLE_WEBSOCKET_JWT_ISSUER","bf-auth-service");env.put("TABLE_WEBSOCKET_JWT_AUDIENCE","bf-table-ws");
@@ -323,14 +326,20 @@ class RevocationProvidersPostgresTest {
     }
     @Test void recipeDirectBearerAdmissionChecksRevocation() throws Exception {
         Actor admin=actor(true),tenant=actor(false);String token=support(admin,tenant);String path="/api/v1/recipes/products/"+UUID.randomUUID()+"/deductions";
-        long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);int coldDenials=0;
+        long until=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);int coldDenials=0,coldTimeouts=0;
         while(true) {
-            int status=call(recipe,"GET",path,token,null).status();
+            int status;
+            try { status=call(recipe,"GET",path,token,null).status(); }
+            catch(HttpTimeoutException coldRoute) {
+                coldTimeouts++;
+                assertThat(System.nanoTime()).as("Recipe protected readiness including transport timeouts bounded to ten seconds").isLessThan(until);
+                continue;
+            }
+            assertThat(System.nanoTime()).as("Recipe protected readiness bounded to ten seconds").isLessThan(until);
             if(status==404)break;
             assertThat(status).as("Recipe read-only readiness fails closed with503").isEqualTo(503);coldDenials++;
-            assertThat(System.nanoTime()).as("Recipe protected readiness bounded to ten seconds").isLessThan(until);
         }
-        Files.writeString(output.resolve("readiness.log"),"recipe denied503="+coldDenials+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);
+        Files.writeString(output.resolve("readiness.log"),"recipe denied503="+coldDenials+" transportTimeouts="+coldTimeouts+"\n",StandardOpenOption.CREATE,StandardOpenOption.APPEND);
         assertThat(call(recipe,"GET",path,token,null).status()).isEqualTo(404);
         call(AUTH.getFirst(),"DELETE","/api/v1/platform/tenants/support-sessions/"+session(token),jwt(admin),null);
         assertThat(call(recipe,"GET",path,token,null).status()).isEqualTo(401);

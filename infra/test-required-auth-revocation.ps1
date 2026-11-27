@@ -108,9 +108,9 @@ function Invoke-AuthRevocation {
             $result=Invoke-QaGradle $task $envs (Join-Path $output ($task.Replace(':','-')+'.log')) ([bool]$Online)
             $result.reports=@(Export-QaReports $task $result.startUtc $output $password)
             $ledger.tasks+= $result
-            if($result.exitCode -ne 0){throw ('Required identity task failed: '+$task)}
+            if($result.exitCode -ne 0){throw ('Required revocation task failed: '+$task)}
             & $PythonPath -B (Join-Path $script:QaRepository '.github/scripts/verify_auth_revocation_results.py') --root $script:QaRepository --task $task --started $result.startUtc --slice $Slice --run-id $run
-            if($LASTEXITCODE -ne 0){throw 'Required identity XML manifest failed.'}
+            if($LASTEXITCODE -ne 0){throw 'Required revocation XML manifest failed.'}
         }
         foreach($path in $ledger.sourceManifest.Keys){
             if((Get-FileHash -LiteralPath (Join-Path $script:QaRepository $path) -Algorithm SHA256).Hash -cne $ledger.sourceManifest[$path]){
@@ -133,7 +133,9 @@ function Invoke-AuthRevocation {
         } catch {$ledger.cleanup='FAILED_OR_REFUSED';$ledger.status='FAILED'}
         [IO.File]::WriteAllText((Join-Path $output 'ledger.json'),($ledger | ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
     }
-    if($ledger.status -ne 'PASS' -or $ledger.cleanup -ne 'PASS'){throw ('Identity QA failed; redacted evidence: '+$output)}
-    Write-Output ('Identity QA PASS: '+$output)
+    if($ledger.status -ne 'PASS' -or $ledger.cleanup -ne 'PASS'){
+        throw ('Access revocation QA failed: '+$ledger.error+'; cleanup='+$ledger.cleanup+'; redacted evidence: '+$output)
+    }
+    Write-Output ('Access revocation QA PASS: '+$output)
 }
 if($MyInvocation.InvocationName -ne '.'){Invoke-AuthRevocation}
