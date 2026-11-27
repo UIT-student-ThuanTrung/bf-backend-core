@@ -24,7 +24,9 @@ import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Component;
-import org.springframework.util.AntPathMatcher;
+import org.springframework.http.server.PathContainer;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
 import reactor.core.publisher.Sinks;
@@ -96,7 +98,9 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     public static final String USER_REVOCATION_PREFIX = "blacklist:user:";
     public static final String TENANT_REVOCATION_PREFIX = "blacklist:tenant:";
 
-    private static final List<String> WHITELIST_PATHS = List.of(
+    private static final PathPattern API = PathPatternParser.defaultInstance.parse("/api/**");
+    private static final PathPattern LOGOUT = PathPatternParser.defaultInstance.parse("/api/v1/auth/logout");
+    private static final List<PathPattern> WHITELIST_PATHS = List.of(
             "/api/v1/auth/registration/**",
             "/api/v1/auth/tenants/resolve",
             "/api/v1/auth/staffs/login",
@@ -104,7 +108,6 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
             "/api/v1/auth/forgot-password",
             "/api/v1/auth/reset-password",
             "/api/v1/auth/reset-password/validate",
-            "/api/v1/auth/logout",
             "/api/v1/platform/auth/**",
             "/.well-known/jwks.json",
             "/api/v1/auth/.well-known/jwks.json",
@@ -112,13 +115,12 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
             "/swagger-ui/**",
             "/swagger-ui.html",
             "/webjars/**"
-    );
+    ).stream().map(PathPatternParser.defaultInstance::parse).toList();
 
     private final AccessVerificationClient verification;
     private final ReactiveJwtDecoder jwtDecoder;
     private final ReactiveStringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final AntPathMatcher pathMatcher = new AntPathMatcher();
 
     @Value("${gateway.auth.enabled:true}")
     private boolean authEnabled;
@@ -129,7 +131,8 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest request = exchange.getRequest();
-        String path = request.getURI().getPath();
+        PathContainer route = request.getPath().pathWithinApplication();
+        String path = route.value();
 
         // 1. Cho phép đi thẳng nếu là CORS Preflight (OPTIONS)
         if (HttpMethod.OPTIONS.equals(request.getMethod())) {
@@ -142,7 +145,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
         }
 
         // 3. Nếu là route công khai (Whitelist) hoặc tài nguyên tĩnh ngoài /api
-        if (!path.startsWith("/api/") || isWhitelisted(path)) {
+        if (!API.matches(route) || isWhitelisted(route, request.getMethod())) {
             // Header Sanitization: Loại bỏ các header người dùng và secret giả mạo từ client
             ServerHttpRequest sanitizedRequest = request.mutate()
                     .headers(h -> {
@@ -221,13 +224,9 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
         return exchange.getResponse().writeWith(Mono.just(exchange.getResponse().bufferFactory().wrap(body)));
     }
 
-    private boolean isWhitelisted(String path) {
-        for (String pattern : WHITELIST_PATHS) {
-            if (pathMatcher.match(pattern, path)) {
-                return true;
-            }
-        }
-        return false;
+    private boolean isWhitelisted(PathContainer path, HttpMethod method) {
+        return (HttpMethod.POST.equals(method) && LOGOUT.matches(path))
+                || WHITELIST_PATHS.stream().anyMatch(pattern -> pattern.matches(path));
     }
 
     private Mono<Void> writeUnauthorizedResponse(ServerWebExchange exchange, String message, String path) {

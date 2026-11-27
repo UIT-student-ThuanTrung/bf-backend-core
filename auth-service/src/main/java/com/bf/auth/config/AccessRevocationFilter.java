@@ -14,13 +14,28 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.http.server.PathContainer;
+import org.springframework.web.util.ServletRequestPathUtils;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 @Component
 public class AccessRevocationFilter extends OncePerRequestFilter {
     public static final String ADMISSION_STARTED = AccessRevocationFilter.class.getName() + ".started";
+    private static final PathPatternParser ROUTES = PathPatternParser.defaultInstance;
+    private static final PathPattern API = ROUTES.parse("/api/**");
+    private static final PathPattern LOGOUT = ROUTES.parse("/api/v1/auth/logout");
+    private static final PathPattern RECEIPT_LOOKUP =
+            ROUTES.parse("/api/v1/auth/receipt-approvals/{id:[a-fA-F0-9-]{36}}");
+    private static final List<PathPattern> PUBLIC_PATHS = List.of(
+            "/api/v1/auth/registration/**", "/api/v1/platform/auth/**", "/api/v1/auth/login",
+            "/api/v1/auth/staffs/login", "/api/v1/auth/tenants/resolve", "/api/v1/auth/reset-password",
+            "/api/v1/auth/reset-password/validate", "/api/v1/auth/forgot-password",
+            "/api/v1/auth/.well-known/jwks.json").stream().map(ROUTES::parse).toList();
 
     /** Stamp before existing local JWT authentication; attributes are server-owned. */
     public static final class AdmissionStart extends OncePerRequestFilter {
@@ -34,19 +49,23 @@ public class AccessRevocationFilter extends OncePerRequestFilter {
     private final AccessVerificationService service;
     private final ObjectMapper json=new ObjectMapper().findAndRegisterModules();
     public AccessRevocationFilter(AccessVerificationService service) { this.service=service; }
-    static boolean requiresVerification(String method,String p) {
-        return !("OPTIONS".equals(method) || !p.startsWith("/api/") || p.startsWith("/api/v1/auth/registration/")
-            || p.startsWith("/api/v1/platform/auth/") || p.equals("/api/v1/auth/login") || p.equals("/api/v1/auth/staffs/login")
-            || p.equals("/api/v1/auth/tenants/resolve") || p.equals("/api/v1/auth/logout") || p.startsWith("/api/v1/auth/reset-password")
-            || p.equals("/api/v1/auth/forgot-password") || p.contains("/.well-known/"));
+    static boolean requiresVerification(String method, String path) {
+        return requiresVerification(method, PathContainer.parsePath(path));
     }
-    @Override protected boolean shouldNotFilter(HttpServletRequest q) {
-        return !requiresVerification(q.getMethod(),q.getRequestURI());
+    private static boolean requiresVerification(String method, PathContainer path) {
+        return API.matches(path) && !"OPTIONS".equals(method)
+                && !("POST".equals(method) && LOGOUT.matches(path))
+                && PUBLIC_PATHS.stream().noneMatch(pattern -> pattern.matches(path));
     }
     @Override protected void doFilterInternal(HttpServletRequest q,HttpServletResponse r,FilterChain chain) throws IOException,ServletException {
+        PathContainer path = ServletRequestPathUtils.parse(q).pathWithinApplication();
+        if (!requiresVerification(q.getMethod(), path)) {
+            chain.doFilter(q, r);
+            return;
+        }
         String bearer=q.getHeader("Authorization");
         // Preserve the existing machine receipt lookup, never human management admission.
-        if(bearer==null && "GET".equals(q.getMethod()) && q.getRequestURI().matches("/api/v1/auth/receipt-approvals/[a-fA-F0-9-]{36}")) {
+        if(bearer==null && "GET".equals(q.getMethod()) && RECEIPT_LOOKUP.matches(path)) {
             chain.doFilter(q,r);return;
         }
         try {
@@ -54,7 +73,7 @@ public class AccessRevocationFilter extends OncePerRequestFilter {
             Object admission = q.getAttribute(ADMISSION_STARTED);
             if (!(admission instanceof Long started) || System.nanoTime() - started >= TimeUnit.SECONDS.toNanos(1))
                 throw new RevocationOperationException(503);
-            var decision=service.verify(bearer.substring(7).trim(),q.getMethod(),q.getRequestURI(),"AUTH");
+            var decision=service.verify(bearer.substring(7).trim(),q.getMethod(),path.value(),"AUTH");
             try {
                 var claims=SignedJWT.parse(bearer.substring(7).trim()).getJWTClaimsSet();
                 var authentication=SecurityContextHolder.getContext().getAuthentication();

@@ -9,6 +9,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.http.server.PathContainer;
+import org.springframework.web.util.ServletRequestPathUtils;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 import java.io.IOException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -56,6 +60,7 @@ import org.springframework.web.client.RestTemplate;
 @RequiredArgsConstructor
 @Slf4j
 public class SecurityConfig {
+    private static final PathPattern RECIPES = PathPatternParser.defaultInstance.parse("/api/v1/recipes/**");
 
     private final JwtRoleConverter jwtRoleConverter;
     private final AccessVerificationClient accessVerification;
@@ -111,7 +116,8 @@ public class SecurityConfig {
                 .addFilterAfter(tenantContextFilter, BearerTokenAuthenticationFilter.class)
                 .addFilterAfter(new OncePerRequestFilter() {
                     @Override protected void doFilterInternal(HttpServletRequest q,HttpServletResponse r,FilterChain chain) throws IOException,ServletException {
-                        if(q.getRequestURI().startsWith("/api/v1/recipes")) {
+                        PathContainer path = ServletRequestPathUtils.parse(q).pathWithinApplication();
+                        if (RECIPES.matches(path)) {
                             try {
                                 var authentication=SecurityContextHolder.getContext().getAuthentication();
                                 if(!(authentication instanceof JwtAuthenticationToken jwt)) throw new AccessVerificationClient.Denied(401);
@@ -120,7 +126,7 @@ public class SecurityConfig {
                                 String branch=jwt.getToken().getClaimAsString("branch_id");
                                 if(tenant==null) throw new AccessVerificationClient.Denied(403);
                                 if(TenantContextHolder.getBranchId()!=null && !Objects.equals(TenantContextHolder.getBranchId().toString(),branch)) throw new AccessVerificationClient.Denied(401);
-                                long deadline=accessVerification.verifyUntil(jwt.getToken().getTokenValue(),q.getMethod(),q.getRequestURI());
+                                long deadline=accessVerification.verifyUntil(jwt.getToken().getTokenValue(),q.getMethod(),path.value());
                                 try {
                                     TenantContextHolder.setTenantId(UUID.fromString(tenant));
                                     TenantContextHolder.setBranchId(branch==null?null:UUID.fromString(branch));

@@ -11,6 +11,9 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.http.server.PathContainer;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 
 import java.nio.charset.StandardCharsets;
 import java.text.ParseException;
@@ -24,6 +27,9 @@ import java.util.concurrent.TimeUnit;
 
 @Service
 public class AccessVerificationService {
+    private static final PathPattern PLATFORM = PathPatternParser.defaultInstance.parse("/api/v1/platform/**");
+    private static final PathPattern PLATFORM_TENANT = PathPatternParser.defaultInstance.parse("/api/v1/platform/tenants/{tenant}");
+    private static final PathPattern RECIPES = PathPatternParser.defaultInstance.parse("/api/v1/recipes/**");
     public record Credential(UUID user, UUID tenant, UUID session, String key, Instant expiry,
                              long revision, Long tenantRevision, boolean support) {}
     public record Decision(String credentialDigest, String contextDigest, long validForMillis) {}
@@ -71,6 +77,12 @@ public class AccessVerificationService {
         if(!capacity.tryAcquire()) throw new RevocationOperationException(503);
         try {
             Credential c=credential(token);
+            if (profile == null || !Set.of("AUTH","GATEWAY","RECIPE","TABLE").contains(profile)
+                    || method == null || path == null || !path.startsWith("/")) {
+                throw new RevocationOperationException(403);
+            }
+            // Match MVC path segments, but bind the decision digest to the exact caller-supplied path.
+            PathContainer route = PathContainer.parsePath(path);
             final JWTClaimsSet claims;
             final String requiredRole;
             try { claims=SignedJWT.parse(token).getJWTClaimsSet();requiredRole=claims.getStringClaim("role"); }
@@ -95,11 +107,17 @@ public class AccessVerificationService {
                         || state.sessionRevoked()!=null || !state.sessionExpiry().isAfter(state.now()) || deadline.isAfter(state.sessionExpiry()))
                         throw new RevocationOperationException(401);
                     if("TABLE".equals(profile)) throw new RevocationOperationException(403);
-                    if(path.startsWith("/api/v1/platform/") && !("GET".equals(method) && path.equals("/api/v1/platform/tenants/"+c.tenant())))
-                        throw new RevocationOperationException(403);
+                    if (PLATFORM.matches(route)) {
+                        var match = PLATFORM_TENANT.matchAndExtract(route);
+                        if (!"GET".equals(method) || match == null
+                                || !c.tenant().toString().equals(match.getUriVariables().get("tenant"))) {
+                            throw new RevocationOperationException(403);
+                        }
+                    }
                 }
-                if(!Set.of("AUTH","GATEWAY","RECIPE","TABLE").contains(profile) || method==null || path==null
-                    || ("RECIPE".equals(profile) && (c.tenant()==null || !path.startsWith("/api/v1/recipes")))) throw new RevocationOperationException(403);
+                if ("RECIPE".equals(profile) && (c.tenant() == null || !RECIPES.matches(route))) {
+                    throw new RevocationOperationException(403);
+                }
                 long elapsed=TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started);
                 long valid=Math.min(1000-elapsed,deadline.toEpochMilli()-state.now().toEpochMilli()-elapsed);
                 if(elapsed>=750 || valid<=0) throw new RevocationOperationException(503);

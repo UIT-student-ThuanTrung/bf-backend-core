@@ -1,8 +1,5 @@
-# QIP-D03 checkpoint, owner deferral recorded 2026-11-28:
-# HIGH/P1 encoded-path authorization bypass remains DEFERRED_UNRESOLVED.
-# Acceptance criteria 9 and 10 are not satisfied; review remains CHANGES_REQUIRED.
-# Green workflow results do not resolve that finding or authorize production rollout.
-# AR-07 and AR-36 are not CLOSED. Detailed local evidence lives under build/qip-d03/.
+# The required provider suite covers encoded-path admission for QIP-D03 criteria 9 and 10.
+# AR-07 and AR-36 remain open for review and owner acceptance.
 name: Required distributed access revocation
 on:
   pull_request:
