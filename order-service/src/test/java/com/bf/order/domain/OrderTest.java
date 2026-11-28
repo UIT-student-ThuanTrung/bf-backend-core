@@ -14,6 +14,64 @@ import java.util.Set;
 import java.util.UUID;
 
 class OrderTest {
+    @Test
+    void fullPaymentPreservesExistingDineInClaim() {
+        var order = order();
+        order.add(item());
+        var amount = order.balanceDue();
+        var payment = order.recordPayment(UUID.randomUUID(), "CASH", amount, null, actor, now);
+        assertThat(payment.amount()).isEqualByComparingTo(amount);
+        assertThat(order.status()).isEqualTo(Order.Status.PAID);
+        assertThat(order.holdsTable()).as("v3.6: payment does not release the table").isTrue();
+    }
+
+    @Test
+    void partialAndFinalPaymentsDoNotReacquireAnExplicitlyReleasedClaim() {
+        var order = order();
+        order.add(item());
+        order.releaseTable();
+        order.recordPayment(UUID.randomUUID(), "CASH", BigDecimal.ONE, null, actor, now);
+        assertThat(order.holdsTable()).isFalse();
+        order.recordPayment(UUID.randomUUID(), "CARD", order.balanceDue(), null, actor, now);
+        assertThat(order.status()).isEqualTo(Order.Status.PAID);
+        assertThat(order.holdsTable()).isFalse();
+    }
+
+    @Test
+    void takeawayPaymentNeverAcquiresATableClaim() {
+        var order = new Order(UUID.randomUUID(), tenant, branch,
+                new Order.OpenShift(UUID.randomUUID(), tenant, branch, "OPEN"), null,
+                actor, now, Order.Source.POS, Order.Type.TAKEAWAY);
+        order.add(item());
+        order.recordPayment(UUID.randomUUID(), "CASH", BigDecimal.ONE, null, actor, now);
+        assertThat(order.holdsTable()).isFalse();
+        order.recordPayment(UUID.randomUUID(), "CARD", order.balanceDue(), null, actor, now);
+        assertThat(order.holdsTable()).isFalse();
+        assertThat(order.tableId()).isNull();
+    }
+
+    @Test
+    void settledServingOrderKeepsItsClaimUntilExplicitReleaseWithoutChangingMoney() {
+        var order = order();
+        var item = item();
+        order.add(item);
+        order.recordPayment(UUID.randomUUID(), "CASH", order.balanceDue(), null, actor, now);
+        var snapshot = order.paidSnapshot();
+        var payments = List.copyOf(order.payments());
+        send(order, item);
+        order.progress(item.orderItemId(), Order.Progress.IN_PROGRESS);
+        order.progress(item.orderItemId(), Order.Progress.DONE);
+        order.progress(item.orderItemId(), Order.Progress.SERVED);
+        assertThat(order.completed()).isTrue();
+        assertThat(order.holdsTable()).isTrue();
+        order.releaseTable();
+        order.releaseTable();
+        assertThat(order.holdsTable()).isFalse();
+        assertThat(order.paidSnapshot()).isSameAs(snapshot);
+        assertThat(order.payments()).containsExactlyElementsOf(payments);
+        assertThatThrownBy(() -> order.add(item())).hasMessage("FINANCIAL_DATA_LOCKED");
+    }
+
     @Test void incompleteCaptureDoesNotInventBaseAndLegacyShapeIsPreserved() {
         var mapper = JsonMapper.builder().findAndAddModules().build();
         var variant = UUID.randomUUID();

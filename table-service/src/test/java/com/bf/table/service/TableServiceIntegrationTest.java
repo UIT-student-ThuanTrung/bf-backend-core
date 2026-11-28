@@ -40,6 +40,35 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @ActiveProfiles("test")
 class TableServiceIntegrationTest {
 
+    @Test
+    void paymentProjectionStaysOccupiedUntilReleaseAndOldEventsCannotFreeNewClaim() {
+        var area = areaService.createArea(new CreateAreaRequest("AR50", "Lifecycle", 1), branchId);
+        var table = tableService.createTable(new CreateTableRequest(area.id(), "AR50", "Lifecycle", 4, 0, 0), branchId);
+        UUID firstOrder = UUID.randomUUID(), nextOrder = UUID.randomUUID();
+        Instant now = Instant.parse("2026-11-28T00:00:00Z");
+        var occupied = new TableService.TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
+                1, 1, "OCCUPIED", now);
+        var paid = new TableService.TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
+                1, 2, "OCCUPIED", now);
+        var released = new TableService.TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
+                2, 3, "AVAILABLE", now);
+        assertThat(tableService.receiveTableEvent(occupied, tenantId, branchId).durable()).isTrue();
+        tableService.receiveTableEvent(paid, tenantId, branchId);
+        assertThat(tableService.verifyTable(table.id(), tenantId, branchId).status()).isEqualTo("OCCUPIED");
+        tableService.receiveTableEvent(released, tenantId, branchId);
+        assertThat(tableService.verifyTable(table.id(), tenantId, branchId).status()).isEqualTo("AVAILABLE");
+        tableService.receiveTableEvent(new TableService.TableEventRequest(UUID.randomUUID(), table.id(), nextOrder,
+                3, 2, "OCCUPIED", now), tenantId, branchId);
+        tableService.receiveTableEvent(released, tenantId, branchId);
+        tableService.receiveTableEvent(paid, tenantId, branchId);
+        // Same-epoch lower-version AVAILABLE must also be ignored.
+        tableService.receiveTableEvent(new TableService.TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
+                3, 1, "AVAILABLE", now), tenantId, branchId);
+        var current = tableService.getTableById(table.id(), branchId);
+        assertThat(current.status()).isEqualTo(TableStatus.OCCUPIED);
+        assertThat(current.currentOrderId()).isEqualTo(nextOrder);
+    }
+
     @Autowired
     private TableService tableService;
 
