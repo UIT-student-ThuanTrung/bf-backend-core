@@ -313,6 +313,7 @@ class OrderCashflowPostgresTest {
         assertThat(first.statusCode()).as(first.body()).isEqualTo(200);
         var firstView = json.readTree(first.body()).at("/data/order");
         assertThat(firstView.path("paidTotal").decimalValue()).isEqualByComparingTo("40000");
+        assertThat(firstView.path("holdsTable").asBoolean()).isTrue();
         relayPayments();
         assertThat(
                         cashflow.root()
@@ -367,6 +368,7 @@ class OrderCashflowPostgresTest {
         var secondView = json.readTree(second.body()).at("/data/order");
         assertThat(secondView.path("paidTotal").decimalValue()).isEqualByComparingTo("100000");
         assertThat(secondView.path("status").asText()).isEqualTo("PAID");
+        assertThat(secondView.path("holdsTable").asBoolean()).isTrue();
         relayPayments();
         assertThat(pay(orderId, ready.version(), "bridge-a", "CASH", "40000").statusCode())
                 .isEqualTo(200);
@@ -431,6 +433,25 @@ class OrderCashflowPostgresTest {
                                                 + " acknowledged_at IS NOT NULL",
                                         Integer.class))
                 .isEqualTo(2);
+        var release = client.send(HttpRequest.newBuilder(URI.create(orderBase
+                        + "/api/v1/orders/" + orderId + "/release-table"))
+                .header("X-Internal-Secret", gatewaySecret)
+                .header("X-Tenant-Id", tenant.toString()).header("X-Branch-Id", branch.toString())
+                .header("X-User-Id", actor.toString()).header("X-User-Role", "CASHIER")
+                .header("If-Match", "\"" + secondView.path("version").asInt() + "\"")
+                .header("Idempotency-Key", "bridge-release")
+                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(release.statusCode()).as(release.body()).isEqualTo(200);
+        var releasedView = json.readTree(release.body()).at("/data/order");
+        assertThat(releasedView.path("holdsTable").asBoolean()).isFalse();
+        assertThat(releasedView.path("paidTotal")).isEqualTo(secondView.path("paidTotal"));
+        assertThat(releasedView.path("totals")).isEqualTo(secondView.path("totals"));
+        assertThat(releasedView.path("payments")).isEqualTo(secondView.path("payments"));
+        relayPayments();
+        assertThat(orders.root().queryForObject("SELECT count(*) FROM " + orders.schema()
+                + ".order_outbox WHERE target='CASHFLOW'", Integer.class)).isEqualTo(2);
+        assertThat(cashflow.root().queryForObject("SELECT count(*) FROM " + cashflow.schema()
+                + ".cashbook_entries", Integer.class)).isEqualTo(2);
         exportReconciliation();
     }
 

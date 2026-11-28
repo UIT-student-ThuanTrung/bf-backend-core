@@ -58,6 +58,10 @@ import tools.jackson.databind.json.JsonMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.sql.SQLException;
@@ -69,6 +73,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -83,6 +88,257 @@ import java.util.function.Supplier;
  */
 @Tag("order-postgres")
 class OrderBusinessPostgresTest {
+    @Test
+    void fullPaymentHttpPreservesClaimAndCommittedTableProjection() throws Exception {
+        var table = UUID.randomUUID();
+        var ready = add(create(table));
+        var before = as(scope, () -> repository.get(ready.order().orderId()));
+        var response = lifecycleHttp(ready.order().orderId(), "pay", ready.order().version(),
+                "claim-full-pay", new PaymentInput("CASH", ready.order().balanceDue(), null), scope);
+        assertThat(response.statusCode()).isEqualTo(200);
+        var paid = json.readValue(json.readTree(response.body()).path("data").toString(), Result.class);
+        var committed = as(scope, () -> repository.get(ready.order().orderId()));
+        var event = root.queryForObject("SELECT payload::text FROM " + schema
+                + ".order_outbox WHERE target='TABLE' AND operation_id=?", String.class, paid.operationId());
+        boolean duplicateBlocked = false;
+        try {
+            create(table);
+        } catch (OrderFailure failure) {
+            assertThat(failure.code()).isEqualTo("ORDER_OR_TABLE_ALREADY_CLAIMED");
+            duplicateBlocked = true;
+        }
+        System.out.println("AR50_EFFECT " + json.writeValueAsString(Map.of(
+                "holdsTable", committed.order().holdsTable(), "claimEpoch", committed.claimEpoch(),
+                "beforeEpoch", before.claimEpoch(), "duplicateCreateBlocked", duplicateBlocked,
+                "tableEvent", json.readTree(event), "paymentCount", count("order_payments"))));
+        assertThat(committed.order().holdsTable()).isTrue();
+        assertThat(committed.claimEpoch()).isEqualTo(before.claimEpoch());
+        assertThat(duplicateBlocked).isTrue();
+        assertThat(json.readTree(event).path("status").asText()).isEqualTo("OCCUPIED");
+        assertThat(paid.order().status()).isEqualTo(Order.Status.PAID);
+    }
+
+    @Test
+    void partialFinalPaymentsAndLostResponseReplayKeepClaimUntilControlledRelease() throws Exception {
+        var table = UUID.randomUUID();
+        var ready = add(create(table));
+        UUID id = ready.order().orderId();
+        long epoch = as(scope, () -> repository.get(id).claimEpoch());
+        var partialBody = new PaymentInput("CASH", BigDecimal.ONE, "partial");
+        var partialResponse = lifecycleHttp(id, "pay", ready.order().version(), "partial-claim", partialBody, scope);
+        var partial = lifecycleResult(partialResponse);
+        assertThat(partial.order().holdsTable()).isTrue();
+        var finalBody = new PaymentInput("CARD", partial.order().balanceDue(), "final");
+        var finalResponse = lifecycleHttp(id, "pay", partial.order().version(), "final-claim", finalBody, scope);
+        var paid = lifecycleResult(finalResponse);
+        assertThat(paid.order().holdsTable()).isTrue();
+        var paidStored = as(scope, () -> repository.get(id));
+        assertThat(paidStored.claimEpoch()).isEqualTo(epoch);
+        var money = paidStored.order().paidSnapshot();
+        var payments = paidStored.order().payments();
+        var sent = send(paid);
+        var serving = as(scope, () -> repository.get(id));
+        for (var item : serving.order().items()) {
+            serving.order().progress(item.orderItemId(), Order.Progress.IN_PROGRESS);
+            serving.order().progress(item.orderItemId(), Order.Progress.DONE);
+            serving.order().progress(item.orderItemId(), Order.Progress.SERVED);
+        }
+        var served = as(scope, () -> repository.save(serving, sent.order().version()));
+        assertThat(served.order().completed()).isTrue();
+        assertThat(served.order().holdsTable()).isTrue();
+        assertThat(served.order().paidSnapshot()).isEqualTo(money);
+        int releaseVersion = served.version();
+        assertThatThrownBy(() -> create(table)).hasMessage("ORDER_OR_TABLE_ALREADY_CLAIMED");
+        assertThat(root.queryForList("SELECT payload->>'status' FROM " + schema
+                + ".order_outbox WHERE target='TABLE' AND order_id=?", String.class, id))
+                .containsOnly("OCCUPIED");
+
+        var releaseResponse = lifecycleHttp(id, "release-table", releaseVersion, "controlled-release", null, scope);
+        var released = lifecycleResult(releaseResponse);
+        assertThat(released.order().holdsTable()).isFalse();
+        var releasedStored = as(scope, () -> repository.get(id));
+        assertThat(releasedStored.claimEpoch()).isEqualTo(epoch + 1);
+        assertThat(releasedStored.order().paidSnapshot()).isEqualTo(money);
+        assertThat(releasedStored.order().payments()).containsExactlyElementsOf(payments);
+        int events = count("order_outbox");
+        int operations = count("order_operations");
+        var persistedResponses = root.queryForList("SELECT response::text FROM " + schema
+                + ".order_operations WHERE order_id=? ORDER BY idempotency_key", String.class, id);
+        // ApiResponse.timestamp is per HTTP delivery; the persisted application result is replayed.
+        assertThat(lifecycleResult(lifecycleHttp(id, "release-table", releaseVersion, "controlled-release", null, scope)))
+                .isEqualTo(released);
+        assertThat(lifecycleResult(lifecycleHttp(id, "pay", partial.order().version(), "final-claim", finalBody, scope)))
+                .isEqualTo(paid); // Replay is historical, not a claim reacquisition.
+        assertThat(lifecycleResult(lifecycleHttp(id, "pay", ready.order().version(), "partial-claim", partialBody, scope)))
+                .isEqualTo(partial);
+        assertThat(root.queryForList("SELECT response::text FROM " + schema
+                + ".order_operations WHERE order_id=? ORDER BY idempotency_key", String.class, id))
+                .containsExactlyElementsOf(persistedResponses);
+        assertThat(as(scope, () -> repository.get(id).order().holdsTable())).isFalse();
+        assertThat(count("order_outbox")).isEqualTo(events);
+        assertThat(count("order_operations")).isEqualTo(operations);
+        assertThat(count("order_payments")).isEqualTo(2);
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_outbox WHERE target='CASHFLOW'", Integer.class)).isEqualTo(2);
+        assertThat(root.queryForObject("SELECT payload->>'status' FROM " + schema
+                + ".order_outbox WHERE target='TABLE' AND order_id=? ORDER BY created_at DESC LIMIT 1",
+                String.class, id)).isEqualTo("AVAILABLE");
+        var next = create(table);
+        assertThat(as(scope, () -> repository.get(next.order().orderId()).claimEpoch())).isGreaterThan(epoch + 1);
+        System.out.println("AR50_RELEASE " + json.writeValueAsString(Map.of(
+                "paymentCount", 2, "epochBefore", epoch, "epochReleased", releasedStored.claimEpoch(),
+                "historicalReplaysUnchanged", true, "nextClaimHeld", next.order().holdsTable())));
+    }
+
+    @Test
+    void paymentsPreserveReleasedAndTakeawayClaimsInPostgres() throws Exception {
+        var ready = add(create(UUID.randomUUID()));
+        var released = lifecycleResult(lifecycleHttp(ready.order().orderId(), "release-table",
+                ready.order().version(), "release-before-pay", null, scope));
+        long epoch = as(scope, () -> repository.get(ready.order().orderId()).claimEpoch());
+        var partial = lifecycleResult(lifecycleHttp(ready.order().orderId(), "pay", released.order().version(),
+                "released-partial", new PaymentInput("CASH", BigDecimal.ONE, null), scope));
+        var paid = lifecycleResult(lifecycleHttp(ready.order().orderId(), "pay", partial.order().version(),
+                "released-final", new PaymentInput("CARD", partial.order().balanceDue(), null), scope));
+        assertThat(partial.order().holdsTable()).isFalse();
+        assertThat(paid.order().holdsTable()).isFalse();
+        assertThat(as(scope, () -> repository.get(ready.order().orderId()).claimEpoch())).isEqualTo(epoch);
+        var takeaway = add(takeaway(shift));
+        int epochs = count("order_table_epochs");
+        var takeawayPaid = lifecycleResult(lifecycleHttp(takeaway.order().orderId(), "pay", takeaway.order().version(),
+                "takeaway-paid", new PaymentInput("CASH", takeaway.order().balanceDue(), null), scope));
+        assertThat(takeawayPaid.order().holdsTable()).isFalse();
+        assertThat(takeawayPaid.order().tableId()).isNull();
+        assertThat(count("order_table_epochs")).isEqualTo(epochs);
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_outbox WHERE target='TABLE' AND order_id=?", Integer.class,
+                takeaway.order().orderId())).isZero();
+    }
+
+    @Test
+    void deniedPaymentAndFullPaymentRollbackLeaveClaimEpochAndOutboxUntouched() throws Exception {
+        var ready = add(create(UUID.randomUUID()));
+        UUID id = ready.order().orderId();
+        var payment = new PaymentInput("CASH", ready.order().balanceDue(), null);
+        int outbox = count("order_outbox"), operations = count("order_operations");
+        long epoch = as(scope, () -> repository.get(id).claimEpoch());
+        for (var foreign : List.of(role(OrderScope.Role.WAITER),
+                new OrderScope(UUID.randomUUID(), branch, actor, OrderScope.Role.CASHIER),
+                new OrderScope(tenant, UUID.randomUUID(), actor, OrderScope.Role.CASHIER))) {
+            assertThat(lifecycleHttp(id, "pay", ready.order().version(), "denied-claim", payment, foreign).statusCode())
+                    .isIn(403, 404);
+        }
+        assertThatThrownBy(() -> as(scope, () -> transactions.write(sql -> {
+            service.pay(id, ready.order().version(), "rollback-full-claim", payment);
+            throw new IllegalStateException("forced full-payment rollback");
+        }))).hasMessage("forced full-payment rollback");
+        var current = as(scope, () -> repository.get(id));
+        assertThat(current.order().holdsTable()).isTrue();
+        assertThat(current.claimEpoch()).isEqualTo(epoch);
+        assertThat(current.version()).isEqualTo(ready.order().version());
+        assertThat(current.order().paidSnapshot()).isNull();
+        assertThat(count("order_payments")).isZero();
+        assertThat(count("order_outbox")).isEqualTo(outbox);
+        assertThat(count("order_operations")).isEqualTo(operations);
+    }
+
+    @Test
+    void concurrentPaymentReleaseAndCreateKeepOneHolderAndOnePayment() throws Exception {
+        var table = UUID.randomUUID();
+        var ready = add(create(table));
+        UUID id = ready.order().orderId();
+        var payment = new PaymentInput("CASH", ready.order().balanceDue(), null);
+        var barrier = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(3)) {
+            var pay = pool.submit(() -> { barrier.await(); return lifecycleHttp(id, "pay", ready.order().version(), "race-pay", payment, scope); });
+            var release = pool.submit(() -> { barrier.await(); return lifecycleHttp(id, "release-table", ready.order().version(), "race-release", null, scope); });
+            var create = pool.submit(() -> {
+                barrier.await();
+                try { create(table); return 201; }
+                catch (OrderFailure failure) { assertThat(failure.code()).isEqualTo("ORDER_OR_TABLE_ALREADY_CLAIMED"); return 409; }
+            });
+            barrier.countDown();
+            int payStatus = pay.get(15, TimeUnit.SECONDS).statusCode();
+            int releaseStatus = release.get(15, TimeUnit.SECONDS).statusCode();
+            int createStatus = create.get(15, TimeUnit.SECONDS);
+            assertThat(List.of(payStatus, releaseStatus)).containsExactlyInAnyOrder(200, 412);
+            assertThat(createStatus).isIn(201, 409);
+            var current = as(scope, () -> repository.get(id));
+            if (payStatus == 412) {
+                var retried = lifecycleResult(lifecycleHttp(id, "pay", current.version(), "race-pay-retry", payment, scope));
+                assertThat(retried.order().holdsTable()).isFalse();
+            } else {
+                assertThat(current.order().holdsTable()).isTrue();
+                lifecycleResult(lifecycleHttp(id, "release-table", current.version(), "race-release-retry", null, scope));
+            }
+            if (createStatus == 409) create(table);
+            assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                    + ".orders WHERE table_id=? AND holds_table", Integer.class, table)).isEqualTo(1);
+            assertThat(count("order_payments")).isEqualTo(1);
+            assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                    + ".order_outbox WHERE target='CASHFLOW'", Integer.class)).isEqualTo(1);
+            assertThat(as(scope, () -> repository.get(id).order().holdsTable())).isFalse();
+            System.out.println("AR50_RACE " + json.writeValueAsString(Map.of(
+                    "payStatus", payStatus, "releaseStatus", releaseStatus, "createStatus", createStatus,
+                    "finalActiveHolders", 1, "finalPayments", 1)));
+        }
+    }
+
+    @Test
+    void simultaneousFullPaymentRetriesCommitOneClaimPreservingResult() throws Exception {
+        var ready = add(create(UUID.randomUUID()));
+        UUID id = ready.order().orderId();
+        var input = new PaymentInput("CASH", ready.order().balanceDue(), null);
+        var barrier = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            Callable<HttpResponse<String>> operation = () -> {
+                barrier.await();
+                return lifecycleHttp(id, "pay", ready.order().version(), "same-full-payment", input, scope);
+            };
+            var first = pool.submit(operation);
+            var second = pool.submit(operation);
+            barrier.countDown();
+            var a = first.get(15, TimeUnit.SECONDS);
+            var b = second.get(15, TimeUnit.SECONDS);
+            assertThat(lifecycleResult(a).order().holdsTable()).isTrue();
+            assertThat(lifecycleResult(b)).isEqualTo(lifecycleResult(a));
+        }
+        assertThat(count("order_payments")).isEqualTo(1);
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_outbox WHERE target='CASHFLOW'", Integer.class)).isEqualTo(1);
+        assertThat(lifecycleHttp(id, "pay", ready.order().version(), "same-full-payment",
+                new PaymentInput("CASH", BigDecimal.ONE, null), scope).statusCode()).isEqualTo(409);
+        assertThat(lifecycleHttp(id, "pay", ready.order().version(), "stale-new-payment", input, scope)
+                .statusCode()).isEqualTo(412);
+        assertThat(count("order_payments")).isEqualTo(1);
+    }
+
+    static Result lifecycleResult(HttpResponse<String> response) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        return json.readValue(json.readTree(response.body()).path("data").toString(), Result.class);
+    }
+
+    static HttpResponse<String> lifecycleHttp(UUID id, String action, int version, String key,
+                                               Object body, OrderScope identity) throws Exception {
+        int port = app.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/api/v1/orders/" + id + "/" + action))
+                .timeout(Duration.ofSeconds(10))
+                .header("X-Internal-Secret", "qa-business-gateway")
+                .header("X-Tenant-Id", identity.tenantId().toString())
+                .header("X-Branch-Id", identity.branchId().toString())
+                .header("X-User-Id", identity.userId().toString())
+                .header("X-User-Role", identity.role().name())
+                .header("If-Match", "\"" + version + "\"")
+                .header("Idempotency-Key", key)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body == null ? "" : json.writeValueAsString(body)))
+                .build();
+        try (var client = HttpClient.newHttpClient()) {
+            return client.send(request, HttpResponse.BodyHandlers.ofString());
+        }
+    }
+
     static HikariDataSource admin;
     static JdbcTemplate root, jdbc;
     static String schema, role;

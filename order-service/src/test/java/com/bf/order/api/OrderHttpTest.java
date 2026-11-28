@@ -1,28 +1,44 @@
 package com.bf.order.api;
 
 import com.bf.order.OrderServiceApplication;
-import com.bf.order.api.OrderApi.*;
-import com.bf.order.domain.*;
+import com.bf.order.api.OrderApi.Create;
+import com.bf.order.api.OrderApi.ItemInput;
+import com.bf.order.api.OrderApi.Result;
+import com.bf.order.api.OrderApi.Send;
+import com.bf.order.api.OrderApi.View;
+import com.bf.order.domain.OrderFailure;
+import com.bf.order.domain.VatCalculator;
 import com.bf.order.domain.Order;
-import com.bf.order.persistence.*;
+import com.bf.order.persistence.OrderDatabaseRoleGuard;
+import com.bf.order.persistence.OrderSchemaGuard;
 import com.bf.order.service.OrderService;
-import java.nio.file.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
-import java.util.*;
-import org.junit.jupiter.api.*;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.web.servlet.*;
+import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.json.JsonMapper;
-import static org.assertj.core.api.Assertions.*;
-import static org.mockito.Mockito.*;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(classes=OrderServiceApplication.class, properties={
     "order.gateway-secret=qa-order-http", "spring.flyway.enabled=false",
@@ -119,6 +135,20 @@ class OrderHttpTest {
         mvc.perform(trusted(post("/api/v1/orders/"+id+"/pay"),"WAITER")).andExpect(status().isForbidden());
         mvc.perform(trusted(get("/api/v1/orders/"+id),"KITCHEN")).andExpect(status().isForbidden());
         verifyNoInteractions(service);
+    }
+    @Test void existingControlledReleaseKeepsVersionReplayHeadersAndCurrentCallerPolicy() throws Exception {
+        when(service.releaseTable(id, 2, "release")).thenReturn(new Result(view(), null));
+        mvc.perform(trusted(post("/api/v1/orders/" + id + "/release-table"), "WAITER")
+                        .header("If-Match", "\"2\"").header("Idempotency-Key", "release"))
+                .andExpect(status().isOk()).andExpect(header().string("ETag", "\"2\""));
+        verify(service).releaseTable(id, 2, "release");
+        mvc.perform(post("/api/v1/orders/" + id + "/release-table")
+                        .header("If-Match", "\"2\"").header("Idempotency-Key", "anonymous"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(trusted(post("/api/v1/orders/" + id + "/release-table"), "KITCHEN")
+                        .header("If-Match", "\"2\"").header("Idempotency-Key", "denied"))
+                .andExpect(status().isForbidden());
+        verifyNoMoreInteractions(service);
     }
     @Test void exportsActualRuntimeOrderOpenApi() throws Exception {
         var response=mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()).andReturn().getResponse();
