@@ -2,6 +2,8 @@ server:
   port: ${PORT:8083}
 
 spring:
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
   application:
     name: auth-service
   data:
