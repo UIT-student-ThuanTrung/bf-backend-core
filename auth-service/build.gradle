@@ -61,3 +61,32 @@ tasks.named('test') {
         }
     }
 }
+
+['revocationStorePostgresTest': 'com.bf.auth.identity.RevocationStorePostgresTest',
+ 'revocationProvidersPostgresTest': 'com.bf.auth.identity.RevocationProvidersPostgresTest'].each { taskName, testClass ->
+    tasks.register(taskName, Test) {
+        group = 'verification'
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        useJUnitPlatform()
+        filter { includeTestsMatching testClass; failOnNoMatchingTests = true }
+        failOnNoDiscoveredTests = true
+        maxParallelForks = 1
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf('Revocation evidence must be fresh') { true }
+        if (taskName == 'revocationProvidersPostgresTest') {
+            dependsOn ':auth-service:bootJar', ':api-gateway:bootJar', ':recipe-service:bootJar', ':table-service:bootJar'
+        }
+        doFirst {
+            if (!(System.getenv('BF_QA_RUN_ID') ==~ /[a-f0-9]{32}/)
+                || !(System.getenv('AUTH_TEST_JDBC_URL') ==~ /jdbc:postgresql:\/\/127[.]0[.]0[.]1:[0-9]+\/auth_identity_test/)) {
+                throw new GradleException('Owned revocation QA fixture required.')
+            }
+        }
+        afterSuite { descriptor, result ->
+            if (descriptor.parent == null && (result.testCount == 0 || result.failedTestCount != 0 || result.skippedTestCount != 0)) {
+                throw new GradleException('Required revocation tests must discover and pass with zero skips.')
+            }
+        }
+    }
+}

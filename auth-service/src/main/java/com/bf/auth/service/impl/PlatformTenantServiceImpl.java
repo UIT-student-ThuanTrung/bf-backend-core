@@ -32,11 +32,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.Objects;
+import com.bf.auth.service.AccessRevocationStore;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class PlatformTenantServiceImpl implements PlatformTenantService {
+    private final AccessRevocationStore accessStore;
+
 
     private final TenantRepository tenantRepository;
     private final UserRepository userRepository;
@@ -89,6 +93,8 @@ public class PlatformTenantServiceImpl implements PlatformTenantService {
     @Override
     @Transactional
     public TenantPlatformSummaryResponse updateTenantStatus(UUID tenantId, UpdateTenantStatusRequest request, UUID adminId, String ipAddress, String userAgent) {
+        accessStore.lockTenant(tenantId);
+
         Tenant tenant = tenantRepository.findById(tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Tenant not found with id: " + tenantId));
 
@@ -99,6 +105,11 @@ public class PlatformTenantServiceImpl implements PlatformTenantService {
 
         TenantStatus previousStatus = tenant.getStatus();
         TenantStatus newStatus = request.status();
+
+        if (previousStatus == newStatus && Objects.equals(tenant.getSuspensionReason(), request.reason())) {
+            User currentOwner = tenant.getOwnerId() == null ? null : TenantContextHolder.executeAsSystem(() -> userRepository.findById(tenant.getOwnerId()).orElse(null));
+            return toSummaryResponse(tenant,currentOwner);
+        }
 
         tenant.setStatus(newStatus);
         if (newStatus == TenantStatus.SUSPENDED || newStatus == TenantStatus.INACTIVE) {

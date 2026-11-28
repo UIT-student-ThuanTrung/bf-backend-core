@@ -15,8 +15,10 @@ import com.bf.auth.entity.enums.TenantStatus;
 import com.bf.auth.service.PlatformAuditLogService;
 import com.bf.auth.service.PlatformSupportAccessService;
 import com.bf.auth.service.PlatformTenantService;
+import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.common.dto.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -45,6 +47,11 @@ import java.util.UUID;
 @RequestMapping("/api/v1/platform/tenants")
 @RequiredArgsConstructor
 @Tag(name = "US-58: Platform Tenant Management", description = "Quản lý danh sách gian hàng, khóa/mở khóa, đổi gói cước, chỉ số vận hành và cấp quyền truy cập hỗ trợ dành cho SUPER_ADMIN")
+@ApiResponses({
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="401",description="Invalid, expired or revoked access/session"),
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="403",description="Tenant or support operation scope forbidden"),
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="503",description="Required access authority or transaction outcome unavailable")
+})
 @PreAuthorize("hasRole('SUPER_ADMIN')")
 public class PlatformTenantController {
 
@@ -118,6 +125,7 @@ public class PlatformTenantController {
     }
 
     @Operation(summary = "Cấp quyền truy cập hỗ trợ tạm thời vào dữ liệu gian hàng (Delegated Support Access)")
+    @ApiResponses(@io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode="201",description="Persisted support session and required audit committed"))
     @PostMapping("/{tenantId:[0-9a-fA-F\\-]{36}}/support-access")
     public ResponseEntity<ApiResponse<SupportAccessResponse>> grantSupportAccess(
             @PathVariable UUID tenantId,
@@ -158,7 +166,8 @@ public class PlatformTenantController {
         String ipAddress = getClientIp(servletRequest);
         String userAgent = getUserAgent(servletRequest);
 
-        platformSupportAccessService.revokeSupportAccess(sessionId, adminId, ipAddress, userAgent);
+        TenantContextHolder.runForTenant(tenantId, () ->
+                platformSupportAccessService.revokeSupportAccess(sessionId, adminId, ipAddress, userAgent));
         return ResponseEntity.ok(ApiResponse.success(null, "Support access session revoked successfully"));
     }
 

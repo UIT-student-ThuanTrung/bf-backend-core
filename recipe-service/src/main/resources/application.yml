@@ -58,3 +58,9 @@ security:
 recipe:
   order-secret: ${RECIPE_ORDER_SECRET:recipe-internal-secret}
 
+
+# QIP-D03: provision purpose-only machine credentials separately; never persist bearer values.
+access:
+  verify:
+    uri: ${ACCESS_VERIFY_URI:}
+    credential: ${ACCESS_VERIFY_CREDENTIAL:}

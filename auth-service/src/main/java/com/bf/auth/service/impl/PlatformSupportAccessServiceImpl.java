@@ -14,6 +14,7 @@ import com.bf.auth.repository.TenantRepository;
 import com.bf.auth.repository.TenantSupportAccessLogRepository;
 import com.bf.auth.repository.UserRepository;
 import com.bf.auth.service.JwtTokenService;
+import com.bf.auth.service.AccessRevocationStore;
 import com.bf.auth.service.PlatformSupportAccessService;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
@@ -39,6 +40,7 @@ public class PlatformSupportAccessServiceImpl implements PlatformSupportAccessSe
     private final TenantSupportAccessLogRepository tenantSupportAccessLogRepository;
     private final PlatformAuditLogRepository platformAuditLogRepository;
     private final JwtTokenService jwtTokenService;
+    private final AccessRevocationStore accessStore;
 
     @Override
     @Transactional
@@ -60,7 +62,7 @@ public class PlatformSupportAccessServiceImpl implements PlatformSupportAccessSe
                         .orElseThrow(() -> new ResourceNotFoundException("Admin not found with id: " + adminId))
         );
 
-        Instant now = Instant.now();
+        Instant now = accessStore.now();
         Instant expiresAt = now.plus(Duration.ofMinutes(durationMinutes));
         long durationSeconds = Duration.ofMinutes(durationMinutes).toSeconds();
         String consentBasis = (request.consentBasis() != null && !request.consentBasis().isBlank())
@@ -75,8 +77,9 @@ public class PlatformSupportAccessServiceImpl implements PlatformSupportAccessSe
                 .consentBasis(consentBasis)
                 .expiresAt(expiresAt)
                 .build();
-        TenantSupportAccessLog savedLog = tenantSupportAccessLogRepository.save(accessLog);
-        UUID sessionId = (savedLog != null && savedLog.getId() != null) ? savedLog.getId() : UUID.randomUUID();
+        TenantSupportAccessLog savedLog = tenantSupportAccessLogRepository.saveAndFlush(accessLog);
+        if (savedLog == null || savedLog.getId() == null) throw new IllegalStateException("Support session persistence failed");
+        UUID sessionId = savedLog.getId();
 
         String accessToken = jwtTokenService.generateSupportAccessToken(
                 admin, tenant, request.ticketNumber(), sessionId, durationSeconds
@@ -120,15 +123,20 @@ public class PlatformSupportAccessServiceImpl implements PlatformSupportAccessSe
     @Override
     @Transactional
     public void revokeSupportAccess(UUID sessionId, UUID adminId, String ipAddress, String userAgent) {
-        TenantSupportAccessLog accessLog = tenantSupportAccessLogRepository.findById(sessionId)
+        TenantSupportAccessLog accessLog = tenantSupportAccessLogRepository.findLockedById(sessionId)
                 .orElseThrow(() -> new ResourceNotFoundException("Support access session not found with id: " + sessionId));
+
+        UUID requestedTenant=TenantContextHolder.getTenantId();
+        if (requestedTenant!=null && !requestedTenant.equals(accessLog.getTenantId())) {
+            throw new ResourceNotFoundException("Support access session not found");
+        }
 
         if (accessLog.getRevokedAt() != null) {
             log.info("Support access session '{}' was already revoked at {}", sessionId, accessLog.getRevokedAt());
             return;
         }
 
-        accessLog.setRevokedAt(Instant.now());
+        accessLog.setRevokedAt(accessStore.now());
         tenantSupportAccessLogRepository.save(accessLog);
 
         User admin = TenantContextHolder.executeAsSystem(() ->

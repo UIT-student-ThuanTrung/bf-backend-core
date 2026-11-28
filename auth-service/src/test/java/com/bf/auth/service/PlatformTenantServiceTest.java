@@ -64,6 +64,9 @@ class PlatformTenantServiceTest {
     @Mock
     private TokenRevocationService tokenRevocationService;
 
+    @Mock
+    private AccessRevocationStore accessStore;
+
     @InjectMocks
     private PlatformTenantServiceImpl platformTenantService;
 

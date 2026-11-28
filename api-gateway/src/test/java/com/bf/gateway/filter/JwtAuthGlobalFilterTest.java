@@ -5,6 +5,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
+import com.bf.gateway.security.AccessVerificationClient;
+import static org.mockito.Mockito.lenient;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.data.redis.core.ReactiveStringRedisTemplate;
@@ -14,12 +16,23 @@ import org.springframework.http.HttpStatus;
 import org.springframework.mock.http.server.reactive.MockServerHttpRequest;
 import org.springframework.mock.web.server.MockServerWebExchange;
 import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtException;
+import org.springframework.security.oauth2.jwt.BadJwtException;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
 import java.time.Instant;
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
+import reactor.netty.http.client.HttpClient;
+import reactor.netty.http.server.HttpServer;
+import reactor.netty.DisposableServer;
+import reactor.netty.http.client.HttpClientRequest;
+import reactor.netty.Connection;
+import static org.mockito.Mockito.mock;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -36,6 +49,9 @@ class JwtAuthGlobalFilterTest {
     private ReactiveJwtDecoder jwtDecoder;
 
     @Mock
+    private AccessVerificationClient verification;
+
+    @Mock
     private ReactiveStringRedisTemplate redisTemplate;
 
     @Mock
@@ -48,7 +64,9 @@ class JwtAuthGlobalFilterTest {
 
     @BeforeEach
     void setUp() {
-        filter = new JwtAuthGlobalFilter(jwtDecoder, redisTemplate);
+        lenient().when(verification.verifyUntil(any(),any(),any())).thenAnswer(call->Mono.just(System.nanoTime()+1_000_000_000L));
+
+        filter = new JwtAuthGlobalFilter(verification, jwtDecoder, redisTemplate);
         ReflectionTestUtils.setField(filter, "authEnabled", true);
         ReflectionTestUtils.setField(filter, "internalSecretKey", "test-internal-secret");
     }
@@ -85,6 +103,8 @@ class JwtAuthGlobalFilterTest {
     @Test
     @DisplayName("Redis Blacklist: Token nằm trong danh sách đen -> Trả về 401")
     void tokenInBlacklist_Returns401() {
+        when(verification.verifyUntil(any(),any(),any())).thenReturn(Mono.error(new AccessVerificationClient.Denied(401)));
+
         String token = "sample.jwt.token";
         String jti = UUID.randomUUID().toString();
         Jwt jwt = Jwt.withTokenValue(token)
@@ -96,7 +116,6 @@ class JwtAuthGlobalFilterTest {
                 .build();
 
         when(jwtDecoder.decode(token)).thenReturn(Mono.just(jwt));
-        when(redisTemplate.hasKey(JwtAuthGlobalFilter.BLACKLIST_PREFIX + jti)).thenReturn(Mono.just(true));
 
         MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/products")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
@@ -113,6 +132,8 @@ class JwtAuthGlobalFilterTest {
     @Test
     @DisplayName("User đổi mật khẩu: Token cũ có iat <= revoked_at -> Trả về 401")
     void userPasswordChanged_TokenOld_Returns401() {
+        when(verification.verifyUntil(any(),any(),any())).thenReturn(Mono.error(new AccessVerificationClient.Denied(401)));
+
         String token = "old.jwt.token";
         String jti = UUID.randomUUID().toString();
         String userId = "user-123";
@@ -130,10 +151,6 @@ class JwtAuthGlobalFilterTest {
                 .build();
 
         when(jwtDecoder.decode(token)).thenReturn(Mono.just(jwt));
-        when(redisTemplate.hasKey(JwtAuthGlobalFilter.BLACKLIST_PREFIX + jti)).thenReturn(Mono.just(false));
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.get(JwtAuthGlobalFilter.USER_REVOCATION_PREFIX + userId + ":revoked_at"))
-                .thenReturn(Mono.just(String.valueOf(revokedAt)));
 
         MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/products")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
@@ -167,12 +184,6 @@ class JwtAuthGlobalFilterTest {
                 .build();
 
         when(jwtDecoder.decode(token)).thenReturn(Mono.just(jwt));
-        when(redisTemplate.hasKey(JwtAuthGlobalFilter.BLACKLIST_PREFIX + jti)).thenReturn(Mono.just(false));
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.get(JwtAuthGlobalFilter.USER_REVOCATION_PREFIX + userId + ":revoked_at"))
-                .thenReturn(Mono.just(String.valueOf(revokedAt)));
-        when(valueOperations.get(JwtAuthGlobalFilter.TENANT_REVOCATION_PREFIX + "tenant-1:revoked_at"))
-                .thenReturn(Mono.empty());
         when(chain.filter(any())).thenReturn(Mono.empty());
 
         MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/products")
@@ -189,6 +200,8 @@ class JwtAuthGlobalFilterTest {
     @Test
     @DisplayName("Tenant bị khóa trên nền tảng: Token có iat <= tenant revoked_at -> Trả về 403 Forbidden")
     void tenantSuspended_BlocksRequestWith403() {
+        when(verification.verifyUntil(any(),any(),any())).thenReturn(Mono.error(new AccessVerificationClient.Denied(403)));
+
         String token = "tenant.locked.token";
         String jti = UUID.randomUUID().toString();
         String userId = "user-456";
@@ -207,12 +220,6 @@ class JwtAuthGlobalFilterTest {
                 .build();
 
         when(jwtDecoder.decode(token)).thenReturn(Mono.just(jwt));
-        when(redisTemplate.hasKey(JwtAuthGlobalFilter.BLACKLIST_PREFIX + jti)).thenReturn(Mono.just(false));
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.get(JwtAuthGlobalFilter.USER_REVOCATION_PREFIX + userId + ":revoked_at"))
-                .thenReturn(Mono.empty());
-        when(valueOperations.get(JwtAuthGlobalFilter.TENANT_REVOCATION_PREFIX + tenantId + ":revoked_at"))
-                .thenReturn(Mono.just(String.valueOf(tenantRevokedAt)));
 
         MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/products")
                 .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
@@ -245,10 +252,6 @@ class JwtAuthGlobalFilterTest {
                 .build();
 
         when(jwtDecoder.decode(token)).thenReturn(Mono.just(jwt));
-        when(redisTemplate.hasKey(JwtAuthGlobalFilter.BLACKLIST_PREFIX + jti)).thenReturn(Mono.just(false));
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.get(JwtAuthGlobalFilter.USER_REVOCATION_PREFIX + adminId + ":revoked_at"))
-                .thenReturn(Mono.empty());
         when(chain.filter(any())).thenReturn(Mono.empty());
 
         MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/platform/tenants")
@@ -313,12 +316,6 @@ class JwtAuthGlobalFilterTest {
                 .build();
 
         when(jwtDecoder.decode(token)).thenReturn(Mono.just(jwt));
-        when(redisTemplate.hasKey(JwtAuthGlobalFilter.BLACKLIST_PREFIX + jti)).thenReturn(Mono.just(false));
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.get(JwtAuthGlobalFilter.USER_REVOCATION_PREFIX + userId + ":revoked_at"))
-                .thenReturn(Mono.empty());
-        when(valueOperations.get(JwtAuthGlobalFilter.TENANT_REVOCATION_PREFIX + tenantId + ":revoked_at"))
-                .thenReturn(Mono.just(String.valueOf(tenantRevokedAt)));
         when(chain.filter(any())).thenReturn(Mono.empty());
 
         MockServerHttpRequest request = MockServerHttpRequest.get("/api/v1/products")
@@ -331,4 +328,68 @@ class JwtAuthGlobalFilterTest {
 
         verify(chain).filter(any());
     }
+    @Test void unavailableDecoderAuthorityReturns503WithExistingEnvelope() {
+        var exchange=MockServerWebExchange.from(MockServerHttpRequest.get("/api/v1/products")
+                .header(HttpHeaders.AUTHORIZATION,"Bearer synthetic-fixture"));
+        when(jwtDecoder.decode("synthetic-fixture")).thenReturn(Mono.error(new JwtException("Synthetic JWKS dependency unavailable")));
+        StepVerifier.create(filter.filter(exchange,chain)).verifyComplete();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        StepVerifier.create(exchange.getResponse().getBodyAsString()).assertNext(body->
+                assertThat(body).contains("\"timestamp\"","\"path\":\"/api/v1/products\"","\"status\":503")).verifyComplete();
+        verify(chain,never()).filter(any());verify(verification,never()).verifyUntil(any(),any(),any());
+    }
+    @Test void invalidCredentialDecodeRemains401() {
+        var exchange=MockServerWebExchange.from(MockServerHttpRequest.get("/api/v1/products")
+                .header(HttpHeaders.AUTHORIZATION,"Bearer synthetic-invalid"));
+        when(jwtDecoder.decode("synthetic-invalid")).thenReturn(Mono.error(new BadJwtException("Invalid signature")));
+        StepVerifier.create(filter.filter(exchange,chain)).verifyComplete();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        verify(chain,never()).filter(any());verify(verification,never()).verifyUntil(any(),any(),any());
+    }
+
+    private MockServerWebExchange dispatchFixture() {
+        when(jwtDecoder.decode("dispatch-fixture")).thenReturn(Mono.just(Jwt.withTokenValue("dispatch-fixture")
+                .header("alg","RS256").subject("fixture-user").claim("tenant_id","fixture-tenant").claim("role","OWNER").build()));
+        return MockServerWebExchange.from(MockServerHttpRequest.get("/api/v1/products")
+                .header(HttpHeaders.AUTHORIZATION,"Bearer dispatch-fixture"));
+    }
+    @Test void connectionQueueCannotExtendAdmissionDeadline() {
+        var exchange=dispatchFixture();when(chain.filter(any())).thenReturn(Mono.never());
+        StepVerifier.withVirtualTime(()->filter.filter(exchange,chain)).thenAwait(Duration.ofSeconds(2)).verifyComplete();
+        assertThat(exchange.getResponse().getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    }
+    @Test void actualNettyDispatchPreservesContextAndAllowsAdmittedSlowResponse() {
+        DisposableServer server = HttpServer.create().host("127.0.0.1").port(0)
+                .handle((request, response) -> response.sendString(
+                        Mono.delay(Duration.ofMillis(1400)).map(ignored -> "admitted-response")))
+                .bindNow(Duration.ofSeconds(10));
+        try {
+            var exchange = dispatchFixture();
+            HttpClient client = filter.admissionDispatchCustomizer().customize(HttpClient.create());
+            AtomicReference<String> response = new AtomicReference<>();
+            when(chain.filter(any())).thenReturn(client.get()
+                    .uri("http://127.0.0.1:" + server.port() + "/owned-admission-probe")
+                    .responseSingle((reply, body) -> body.asString()).doOnNext(response::set).then());
+            StepVerifier.create(filter.filter(exchange, chain)).expectComplete().verify(Duration.ofSeconds(5));
+            assertThat(response.get()).isEqualTo("admitted-response");
+            assertThat(exchange.getResponse().getStatusCode()).isNull();
+        } finally {
+            server.disposeNow(Duration.ofSeconds(10));
+        }
+    }
+
+    @Test void admittedBusinessResponseIsNotCancelledByAdmissionTimer() {
+        var exchange=dispatchFixture();HttpClient transport=mock(HttpClient.class);
+        HttpClientRequest request=mock(HttpClientRequest.class);
+        AtomicReference<BiConsumer<? super HttpClientRequest,? super Connection>> prepared=new AtomicReference<>();
+        when(transport.doOnRequest(any())).thenAnswer(call->{prepared.set(call.getArgument(0));return transport;});
+        filter.admissionDispatchCustomizer().customize(transport);
+        when(chain.filter(any())).thenReturn(Mono.deferContextual(context->{
+            when(request.currentContextView()).thenReturn(context);prepared.get().accept(request,null);
+            return Mono.delay(Duration.ofSeconds(2)).then();
+        }));
+        StepVerifier.withVirtualTime(()->filter.filter(exchange,chain)).thenAwait(Duration.ofSeconds(3)).verifyComplete();
+        assertThat(exchange.getResponse().getStatusCode()).isNull();
+    }
+
 }

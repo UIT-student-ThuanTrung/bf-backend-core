@@ -1,5 +1,28 @@
 package com.bf.recipe.edgecase;
 
+import com.bf.recipe.security.AccessVerificationClient;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.RSAKey;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.context.annotation.Import;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
+import java.time.Instant;
+import java.util.Date;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doAnswer;
+
 import com.bf.recipe.client.CatalogIntegrationClient;
 import com.bf.recipe.client.InventoryIntegrationClient;
 import com.bf.recipe.client.dto.ProductDto;
@@ -15,7 +38,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
@@ -30,14 +52,57 @@ import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
 @DisplayName("Edge Cases & Exception Testing: Kiểm thử dữ liệu biên, lỗi validation và tương thích đơn vị đo lường")
+@Import(RecipeEdgeCasesTest.SignedFixtureConfig.class)
 class RecipeEdgeCasesTest {
+    private static final RSAKey FIXTURE_KEY = fixtureKey();
+    private final Set<String> admissions = ConcurrentHashMap.newKeySet();
+    @MockitoBean AccessVerificationClient accessAuthority;
+    private static RSAKey fixtureKey() {
+        try { return new RSAKeyGenerator(2048).generate(); }
+        catch(Exception failure) { throw new IllegalStateException("Synthetic fixture key failed",failure); }
+    }
+    @TestConfiguration(proxyBeanMethods=false)
+    static class SignedFixtureConfig {
+        @Bean @Primary JwtDecoder signedFixtureDecoder() throws Exception {
+            return NimbusJwtDecoder.withPublicKey(FIXTURE_KEY.toRSAPublicKey()).build();
+        }
+    }
+    private void configureAuthority() {
+        // A single request-bound registration authorizes only this fixture request.
+        // Unknown tokens, contexts and replays are denied. Actual PostgreSQL is a separate gate.
+        doAnswer(call -> {
+            String token=call.getArgument(0),method=call.getArgument(1),path=call.getArgument(2);
+            if(!admissions.remove(token+"\n"+method+"\n"+path)) throw new AccessVerificationClient.Denied(401);
+            return System.nanoTime()+1_000_000_000L;
+        }).when(accessAuthority).verifyUntil(anyString(),anyString(),anyString());
+    }
+    private RequestPostProcessor signed(UUID scopedTenant,String role) {
+        return request -> {
+            try {
+                Instant now=Instant.now();
+                var claims=new JWTClaimsSet.Builder().issuer("bf-auth-service").subject(UUID.randomUUID().toString())
+                        .jwtID(UUID.randomUUID().toString()).issueTime(Date.from(now)).expirationTime(Date.from(now.plusSeconds(300)))
+                        .claim("access_version",1L).claim("security_revision",0L).claim("tenant_revision",0L)
+                        .claim("access_profile","STAFF").claim("tenant_id",scopedTenant.toString()).claim("role",role);
+                var token=new SignedJWT(new JWSHeader(JWSAlgorithm.RS256),claims.build());
+                token.sign(new RSASSASigner(FIXTURE_KEY));String bearer=token.serialize();
+                admissions.add(bearer+"\n"+request.getMethod()+"\n"+request.getRequestURI());
+                request.addHeader("Authorization","Bearer "+bearer);return request;
+            } catch(Exception failure) { throw new IllegalStateException("Cannot sign synthetic fixture",failure); }
+        };
+    }
+    @Test void headerOnlyHumanRecipeAdmissionIsDenied() throws Exception {
+        mockMvc.perform(get("/api/v1/recipes/products/"+UUID.randomUUID())
+                .header("X-Tenant-Id",UUID.randomUUID().toString()).header("X-User-Role","OWNER"))
+                .andExpect(status().isUnauthorized());
+    }
+
 
     @Autowired
     private WebApplicationContext context;
@@ -55,6 +120,7 @@ class RecipeEdgeCasesTest {
 
     @BeforeEach
     void setUp() {
+        configureAuthority();
         mockMvc = MockMvcBuilders
                 .webAppContextSetup(context)
                 .apply(SecurityMockMvcConfigurers.springSecurity())
@@ -87,8 +153,7 @@ class RecipeEdgeCasesTest {
         ));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
@@ -113,8 +178,7 @@ class RecipeEdgeCasesTest {
         ));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
@@ -134,8 +198,7 @@ class RecipeEdgeCasesTest {
         ));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(zeroRequest)))
@@ -149,8 +212,7 @@ class RecipeEdgeCasesTest {
         ));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(negativeRequest)))
@@ -171,8 +233,7 @@ class RecipeEdgeCasesTest {
         ));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(blankUnitRequest)))
@@ -188,8 +249,7 @@ class RecipeEdgeCasesTest {
         SaveRecipeRequest emptyRequest = new SaveRecipeRequest(Collections.emptyList());
 
         mockMvc.perform(post("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(emptyRequest)))
@@ -211,8 +271,7 @@ class RecipeEdgeCasesTest {
         ));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + nonExistentProductId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
@@ -235,8 +294,7 @@ class RecipeEdgeCasesTest {
         ));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
@@ -260,8 +318,7 @@ class RecipeEdgeCasesTest {
         ));
 
         mockMvc.perform(post("/api/v1/recipes/products/" + productId)
-                        .with(jwt().jwt(jwt -> jwt.claim("tenant_id", tenantId.toString()))
-                                .authorities(new SimpleGrantedAuthority("ROLE_OWNER")))
+                        .with(signed(tenantId,"OWNER"))
                         .header("X-Tenant-Id", tenantId.toString())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))

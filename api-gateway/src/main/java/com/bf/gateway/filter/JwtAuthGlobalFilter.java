@@ -1,6 +1,9 @@
 package com.bf.gateway.filter;
 
 import com.bf.gateway.filter.dto.ErrorResponse;
+import com.bf.gateway.security.AccessVerificationClient;
+import java.time.Duration;
+import java.util.concurrent.TimeUnit;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -18,10 +21,19 @@ import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpResponse;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
+import org.springframework.security.oauth2.jwt.BadJwtException;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Component;
-import org.springframework.util.AntPathMatcher;
+import org.springframework.http.server.PathContainer;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.Sinks;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.context.annotation.Bean;
+import org.springframework.cloud.gateway.config.HttpClientCustomizer;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -32,7 +44,7 @@ import java.util.List;
  * Nhiệm vụ:
  * 1. Bỏ qua xác thực cho các route công khai (Whitelist: Auth login, refresh, docs, etc.)
  * 2. Giải mã và thẩm định chữ ký JWT qua JWKS (asymmetric RS256)
- * 3. Kiểm tra Redis Blacklist xem token đơn lẻ (jti), phiên người dùng (userId) hay gian hàng (tenantId) đã bị thu hồi chưa
+ * 3. Verify request-bound revocation and scope through the Auth PostgreSQL authority.
  * 4. Header Sanitization: Xóa bỏ các header giả mạo 'X-Internal-Secret', 'X-Tenant-Id', 'X-Branch-Id', 'X-User-Id', 'X-User-Role' do Client tự gửi lên
  * 5. Header Enrichment: Bóc tách 'tenant_id', 'branch_id', 'user_id', 'role' từ JWT claims đã xác thực và đính kèm 'X-Internal-Secret' vào downstream request.
  */
@@ -40,6 +52,41 @@ import java.util.List;
 @Component
 @RequiredArgsConstructor
 public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
+
+    private record VerifiedJwt(Jwt jwt,long deadline) {}
+    private static final class AdmissionExpired extends RuntimeException {}
+    private static final class DispatchGuard {
+        final long deadline;
+        final AtomicInteger phase=new AtomicInteger(); // pending, dispatched, expired
+        final Sinks.One<Void> dispatched=Sinks.one();
+        DispatchGuard(long deadline) { this.deadline=deadline; }
+        void admit() {
+            if(System.nanoTime()>=deadline || phase.get()==2)throw new AdmissionExpired();
+            if(phase.compareAndSet(0,1)) {
+                if(System.nanoTime()>=deadline) { phase.set(2);throw new AdmissionExpired(); }
+                dispatched.tryEmitEmpty();
+            }
+            if(phase.get()!=1 || System.nanoTime()>=deadline)throw new AdmissionExpired();
+        }
+        Mono<Void> monitor(Mono<Void> operation) {
+            long remaining=deadline-System.nanoTime();
+            if(remaining<=0)return Mono.error(new AdmissionExpired());
+            Mono<Void> waiting=dispatched.asMono().timeout(Duration.ofNanos(remaining))
+                    .onErrorResume(TimeoutException.class,error->phase.compareAndSet(0,2)?Mono.error(new AdmissionExpired()):Mono.empty())
+                    .then(Mono.never());
+            return Mono.firstWithSignal(operation,waiting);
+        }
+    }
+    private static boolean admissionExpired(Throwable failure) {
+        for(int depth=0;failure!=null && depth<8;depth++,failure=failure.getCause())
+            if(failure instanceof AdmissionExpired)return true;
+        return false;
+    }
+    @Bean
+    HttpClientCustomizer admissionDispatchCustomizer() {
+        return client->client.doOnRequest((request,connection)->
+                request.currentContextView().<DispatchGuard>getOrEmpty(DispatchGuard.class).ifPresent(DispatchGuard::admit));
+    }
 
     public static final String HEADER_INTERNAL_SECRET = "X-Internal-Secret";
     public static final String HEADER_TENANT_ID = "X-Tenant-Id";
@@ -51,7 +98,9 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     public static final String USER_REVOCATION_PREFIX = "blacklist:user:";
     public static final String TENANT_REVOCATION_PREFIX = "blacklist:tenant:";
 
-    private static final List<String> WHITELIST_PATHS = List.of(
+    private static final PathPattern API = PathPatternParser.defaultInstance.parse("/api/**");
+    private static final PathPattern LOGOUT = PathPatternParser.defaultInstance.parse("/api/v1/auth/logout");
+    private static final List<PathPattern> WHITELIST_PATHS = List.of(
             "/api/v1/auth/registration/**",
             "/api/v1/auth/tenants/resolve",
             "/api/v1/auth/staffs/login",
@@ -59,7 +108,6 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
             "/api/v1/auth/forgot-password",
             "/api/v1/auth/reset-password",
             "/api/v1/auth/reset-password/validate",
-            "/api/v1/auth/logout",
             "/api/v1/platform/auth/**",
             "/.well-known/jwks.json",
             "/api/v1/auth/.well-known/jwks.json",
@@ -67,12 +115,12 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
             "/swagger-ui/**",
             "/swagger-ui.html",
             "/webjars/**"
-    );
+    ).stream().map(PathPatternParser.defaultInstance::parse).toList();
 
+    private final AccessVerificationClient verification;
     private final ReactiveJwtDecoder jwtDecoder;
     private final ReactiveStringRedisTemplate redisTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
-    private final AntPathMatcher pathMatcher = new AntPathMatcher();
 
     @Value("${gateway.auth.enabled:true}")
     private boolean authEnabled;
@@ -83,7 +131,8 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest request = exchange.getRequest();
-        String path = request.getURI().getPath();
+        PathContainer route = request.getPath().pathWithinApplication();
+        String path = route.value();
 
         // 1. Cho phép đi thẳng nếu là CORS Preflight (OPTIONS)
         if (HttpMethod.OPTIONS.equals(request.getMethod())) {
@@ -96,7 +145,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
         }
 
         // 3. Nếu là route công khai (Whitelist) hoặc tài nguyên tĩnh ngoài /api
-        if (!path.startsWith("/api/") || isWhitelisted(path)) {
+        if (!API.matches(route) || isWhitelisted(route, request.getMethod())) {
             // Header Sanitization: Loại bỏ các header người dùng và secret giả mạo từ client.
             // Ngoại lệ: Giữ lại X-Tenant-Id và X-Branch-Id cho route đăng nhập nhân viên (/api/v1/auth/staffs/login)
             // vì nhân viên xác thực bằng username + PIN cần ngữ cảnh tenant để phân biệt tài khoản theo từng quán.
@@ -129,135 +178,60 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
             return writeUnauthorizedResponse(exchange, "Bearer token must not be empty", path);
         }
 
-        // 5. Xác thực và giải mã chữ ký JWT qua JWKS
-        return jwtDecoder.decode(token)
-                .flatMap(jwt -> {
-                    String jti = jwt.getId();
-                    String userId = jwt.getSubject();
-                    Instant issuedAt = jwt.getIssuedAt();
-                    Mono<Boolean> isRevokedMono = Mono.just(false);
-
-                    // Kiểm tra Redis Blacklist xem token đã bị thu hồi đơn lẻ (Logout) chưa qua jti
-                    if (redisTemplate != null && jti != null && !jti.isBlank()) {
-                        isRevokedMono = redisTemplate.hasKey(BLACKLIST_PREFIX + jti)
-                                .onErrorReturn(false);
-                    }
-
-                    return isRevokedMono.flatMap(isRevoked -> {
-                        if (Boolean.TRUE.equals(isRevoked)) {
-                            log.warn("[AUTH GATEWAY] Blocked revoked token with jti: {}", jti);
-                            return writeUnauthorizedResponse(exchange, "Authentication token has been revoked (logged out)", path);
-                        }
-
-                        // Kiểm tra thu hồi toàn bộ phiên của User (đổi mật khẩu hoặc admin revoke)
-                        Mono<Boolean> isUserRevokedMono = Mono.just(false);
-                        if (redisTemplate != null && userId != null && !userId.isBlank() && issuedAt != null) {
-                            isUserRevokedMono = redisTemplate.opsForValue().get(USER_REVOCATION_PREFIX + userId + ":revoked_at")
-                                    .map(revokedAtStr -> {
-                                        try {
-                                            long revokedAtEpoch = Long.parseLong(revokedAtStr);
-                                            return issuedAt.getEpochSecond() <= revokedAtEpoch;
-                                        } catch (NumberFormatException e) {
-                                            return false;
-                                        }
-                                    })
-                                    .defaultIfEmpty(false)
-                                    .onErrorReturn(false);
-                        }
-
-                        return isUserRevokedMono.flatMap(isUserRevoked -> {
-                            if (Boolean.TRUE.equals(isUserRevoked)) {
-                                log.warn("[AUTH GATEWAY] Blocked revoked session for userId: {} (password reset/revocation)", userId);
-                                return writeUnauthorizedResponse(exchange, "Authentication token has been revoked due to password change", path);
-                            }
-
-                            String tenantId = jwt.getClaimAsString("tenant_id");
-                            String branchId = jwt.getClaimAsString("branch_id");
-                            String role = jwt.getClaimAsString("role");
-                            Boolean isPlatformAdmin = jwt.getClaimAsBoolean("is_platform_admin");
-                            String fullName = jwt.getClaimAsString("full_name");
-                            String username = jwt.getClaimAsString("username");
-                            String userName = (fullName != null && !fullName.isBlank())
-                                    ? fullName.trim()
-                                    : (username != null && !username.isBlank() ? username.trim() : "");
-
-                            if ((tenantId == null || tenantId.isBlank()) && !Boolean.TRUE.equals(isPlatformAdmin) && !"SUPER_ADMIN".equals(role)) {
-                                log.warn("[AUTH GATEWAY] Token missing required 'tenant_id' claim. Subject: {}", jwt.getSubject());
-                                return writeUnauthorizedResponse(exchange, "Invalid authentication token: missing 'tenant_id' claim", path);
-                            }
-
-                            // Kiểm tra thu hồi toàn bộ phiên của Tenant (khi Tenant bị khóa trên toàn nền tảng)
-                            Mono<Boolean> isTenantRevokedMono = Mono.just(false);
-                            if (redisTemplate != null && tenantId != null && !tenantId.isBlank() && issuedAt != null) {
-                                var ops = redisTemplate.opsForValue();
-                                if (ops != null) {
-                                    Mono<String> getMono = ops.get(TENANT_REVOCATION_PREFIX + tenantId + ":revoked_at");
-                                    if (getMono != null) {
-                                        isTenantRevokedMono = getMono
-                                                .map(revokedAtStr -> {
-                                                    try {
-                                                        long revokedAtEpoch = Long.parseLong(revokedAtStr);
-                                                        return issuedAt.getEpochSecond() <= revokedAtEpoch;
-                                                    } catch (NumberFormatException e) {
-                                                        return false;
-                                                    }
-                                                })
-                                                .defaultIfEmpty(false)
-                                                .onErrorReturn(false);
-                                    }
-                                }
-                            }
-
-                            return isTenantRevokedMono.flatMap(isTenantRevoked -> {
-                                if (Boolean.TRUE.equals(isTenantRevoked)) {
-                                    log.warn("[AUTH GATEWAY] Blocked request for locked tenantId: {}", tenantId);
-                                    return writeForbiddenResponse(exchange, "Store is currently suspended by platform administration", path);
-                                }
-
-                                // 6. Header Sanitization & Enrichment:
-                                // Xóa sạch các header do client tự gửi lên và gán lại bằng dữ liệu chuẩn từ JWT kèm X-Internal-Secret
-                                ServerHttpRequest.Builder reqBuilder = request.mutate()
-                                        .headers(h -> {
-                                            h.remove(HEADER_INTERNAL_SECRET);
-                                            h.remove(HEADER_TENANT_ID);
-                                            h.remove(HEADER_BRANCH_ID);
-                                            h.remove(HEADER_USER_ID);
-                                            h.remove(HEADER_USER_ROLE);
-                                            h.remove(HEADER_USER_NAME);
-                                        })
-                                        .header(HEADER_INTERNAL_SECRET, internalSecretKey)
-                                        .header(HEADER_BRANCH_ID, branchId != null ? branchId : "")
-                                        .header(HEADER_USER_ID, userId != null ? userId : "")
-                                        .header(HEADER_USER_ROLE, role != null ? role : "")
-                                        .header(HEADER_USER_NAME, userName);
-
-                                if (tenantId != null && !tenantId.isBlank()) {
-                                    reqBuilder.header(HEADER_TENANT_ID, tenantId);
-                                }
-
-                                ServerHttpRequest mutatedRequest = reqBuilder.build();
-
-                                log.debug("[AUTH GATEWAY] Successfully authenticated user: '{}', role: '{}', tenant: '{}', branch: '{}' for path: {}",
-                                        userId, role, tenantId, branchId, path);
-
-                                return chain.filter(exchange.mutate().request(mutatedRequest).build());
-                            });
-                        });
-                    });
-                })
-                .onErrorResume(e -> e instanceof org.springframework.security.oauth2.jwt.JwtException || e instanceof IllegalArgumentException, e -> {
-                    log.warn("[AUTH GATEWAY] Token verification failed on path {}: {}", path, e.getMessage());
-                    return writeUnauthorizedResponse(exchange, "Invalid or expired token: " + e.getMessage(), path);
-                });
+        long started=System.nanoTime();
+        return jwtDecoder.decode(token).timeout(Duration.ofMillis(250))
+            .flatMap(jwt -> {
+                if(jwt.getClaimAsString("tenant_id")==null && !("SUPER_ADMIN".equals(jwt.getClaimAsString("role"))
+                        && Boolean.TRUE.equals(jwt.getClaimAsBoolean("is_platform_admin"))
+                        && !Boolean.TRUE.equals(jwt.getClaimAsBoolean("is_support_access"))))
+                    return writeUnauthorizedResponse(exchange,"Token missing 'tenant_id' claim",path).then(Mono.<VerifiedJwt>empty());
+                return verification.verifyUntil(token,request.getMethod().name(),path).map(deadline->new VerifiedJwt(jwt,deadline));
+            })
+            .onErrorResume(error -> {
+                if(error instanceof BadJwtException) return writeUnauthorizedResponse(exchange,"Invalid or expired token",path).then(Mono.empty());
+                int status=error instanceof AccessVerificationClient.Denied denied?denied.status():
+                        503;
+                return reject(exchange,status,path).then(Mono.empty());
+            }).flatMap(verified -> {
+                Jwt jwt=verified.jwt();
+                long deadline=Math.min(verified.deadline(),started+TimeUnit.SECONDS.toNanos(1));
+                if(System.nanoTime()>=deadline) return reject(exchange,503,path);
+                String tenantId=jwt.getClaimAsString("tenant_id");
+                String branchId=jwt.getClaimAsString("branch_id");
+                String role=jwt.getClaimAsString("role");
+                ServerHttpRequest forwarded=request.mutate().headers(h->{
+                    h.remove(HEADER_INTERNAL_SECRET);h.remove(HEADER_TENANT_ID);h.remove(HEADER_BRANCH_ID);
+                    h.remove(HEADER_USER_ID);h.remove(HEADER_USER_ROLE);h.remove(HEADER_USER_NAME);
+                    h.set(HEADER_INTERNAL_SECRET,internalSecretKey);
+                    h.set(HEADER_USER_ID,jwt.getSubject());h.set(HEADER_USER_ROLE,role==null?"":role);
+                    h.set(HEADER_BRANCH_ID,branchId==null?"":branchId);
+                    if(tenantId!=null) h.set(HEADER_TENANT_ID,tenantId);
+                    String name=jwt.getClaimAsString("full_name");h.set(HEADER_USER_NAME,name==null?"":name);
+                }).build();
+                DispatchGuard guard=new DispatchGuard(deadline);
+                return guard.monitor(chain.filter(exchange.mutate().request(forwarded).build())
+                        .contextWrite(context->context.put(DispatchGuard.class,guard)));
+            }).onErrorResume(JwtAuthGlobalFilter::admissionExpired,error->reject(exchange,503,path));
     }
 
-    private boolean isWhitelisted(String path) {
-        for (String pattern : WHITELIST_PATHS) {
-            if (pathMatcher.match(pattern, path)) {
-                return true;
-            }
+    private Mono<Void> reject(ServerWebExchange exchange,int status,String path) {
+        if(status==401) return writeUnauthorizedResponse(exchange,"Invalid or revoked access credential",path);
+        if(status==403) return writeForbiddenResponse(exchange,"Access scope or status forbidden",path);
+        exchange.getResponse().setStatusCode(HttpStatus.SERVICE_UNAVAILABLE);
+        exchange.getResponse().getHeaders().setContentType(MediaType.APPLICATION_JSON);
+        exchange.getResponse().getHeaders().set("Cache-Control","no-store");
+        byte[] body;
+        try {
+            body=objectMapper.writeValueAsBytes(ErrorResponse.of(503,"Service Unavailable","Access authority unavailable",path));
+        } catch(JsonProcessingException serialization) {
+            return Mono.error(serialization);
         }
-        return false;
+        return exchange.getResponse().writeWith(Mono.just(exchange.getResponse().bufferFactory().wrap(body)));
+    }
+
+    private boolean isWhitelisted(PathContainer path, HttpMethod method) {
+        return (HttpMethod.POST.equals(method) && LOGOUT.matches(path))
+                || WHITELIST_PATHS.stream().anyMatch(pattern -> pattern.matches(path));
     }
 
     private Mono<Void> writeUnauthorizedResponse(ServerWebExchange exchange, String message, String path) {

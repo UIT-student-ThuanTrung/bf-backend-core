@@ -12,6 +12,9 @@ spring:
       port: ${REDIS_PORT:6379}
 
   datasource:
+    hikari:
+      connection-timeout: 250
+      validation-timeout: 250
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:auth_db}
     username: ${DB_USER:postgres}
     password: ${DB_PASSWORD:secretpassword}
@@ -55,3 +58,14 @@ security:
     max-failed-attempts: ${AUTH_MAX_FAILED_ATTEMPTS:5}
     lockout-duration-minutes: ${AUTH_LOCKOUT_DURATION_MINUTES:15}
     reset-token-expiration-minutes: ${AUTH_RESET_TOKEN_EXPIRATION_MINUTES:30}
+
+# QIP-D03: provision purpose-only machine credentials separately; never persist bearer values.
+access:
+  verify:
+    uri: ${ACCESS_VERIFY_URI:}
+    credential: ${ACCESS_VERIFY_CREDENTIAL:}
+bf:
+  service-trust:
+    grants-file: ${ACCESS_VERIFY_GRANTS_FILE:}
+    environment: ${ACCESS_VERIFY_ENVIRONMENT:}
+    allow-loopback-http: false

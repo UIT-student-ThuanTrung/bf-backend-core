@@ -1,5 +1,16 @@
 package com.bf.auth.security;
 
+import com.bf.auth.config.RsaKeyProvider;
+import com.bf.auth.service.AccessVerificationService;
+import com.bf.auth.exception.RevocationOperationException;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
+import java.util.Date;
 import com.bf.auth.dto.response.PageResponse;
 import com.bf.auth.dto.response.PlatformAuditLogResponse;
 import com.bf.auth.dto.response.TenantPlatformSummaryResponse;
@@ -30,6 +41,7 @@ import java.util.UUID;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -44,7 +56,28 @@ class PlatformSecurityIntegrationTest {
 
     private static final String INTERNAL_SECRET = "bf-internal-secret-token-2026";
 
+    private final Set<String> issued=ConcurrentHashMap.newKeySet();
     private MockMvc mockMvc;
+    private final UUID actor = UUID.randomUUID();
+    @Autowired private RsaKeyProvider signingKeys;
+    @MockitoBean private AccessVerificationService authority;
+
+    private String bearer(String role) throws Exception {
+        var claims = new JWTClaimsSet.Builder().issuer("bf-auth-service").subject(actor.toString())
+                .jwtID(UUID.randomUUID().toString()).issueTime(Date.from(Instant.now()))
+                .expirationTime(Date.from(Instant.now().plusSeconds(300))).claim("role", role)
+                .claim("access_version", 1L).claim("security_revision", 0L);
+        if ("SUPER_ADMIN".equals(role)) {
+            claims.claim("is_platform_admin", true).claim("access_profile", "ADMIN");
+        } else {
+            claims.claim("tenant_id", UUID.randomUUID().toString()).claim("tenant_revision", 0L)
+                    .claim("access_profile", "STAFF");
+        }
+        var token = new SignedJWT(new JWSHeader(JWSAlgorithm.RS256), claims.build());
+        token.sign(new RSASSASigner(signingKeys.getPrivateKey()));
+        issued.add(token.serialize());
+        return "Bearer " + token.serialize();
+    }
 
     @Autowired
     private WebApplicationContext context;
@@ -65,6 +98,14 @@ class PlatformSecurityIntegrationTest {
 
     @BeforeEach
     void setUp() {
+        // Real filters, RSA and RBAC remain active. PostgreSQL authority has its own
+        // actual-provider suite; this double binds each decision to the exact request.
+        when(authority.verify(anyString(),anyString(),anyString(),anyString())).thenAnswer(call -> {
+            String token=call.getArgument(0),method=call.getArgument(1),path=call.getArgument(2),profile=call.getArgument(3);
+            if(!issued.contains(token) || !"GET".equals(method) || !Set.of("/api/v1/platform/tenants","/api/v1/platform/audit-logs").contains(path) || !"AUTH".equals(profile)) throw new RevocationOperationException(401);
+            return new AccessVerificationService.Decision(AccessVerificationService.digest(token),
+                    AccessVerificationService.digest(method+"\n"+path+"\n"+profile),1000);
+        });
         mockMvc = MockMvcBuilders.webAppContextSetup(context)
                 .apply(springSecurity())
                 .build();
@@ -84,8 +125,9 @@ class PlatformSecurityIntegrationTest {
     @DisplayName("Security 2: Chặn request giả mạo header nội bộ khi sai X-Internal-Secret -> HTTP 401 Unauthorized")
     void getTenants_InvalidInternalSecret_Returns401() throws Exception {
         mockMvc.perform(get("/api/v1/platform/tenants")
-                        .header(InternalAuthFilter.USER_ID_HEADER, UUID.randomUUID().toString())
+                        .header(InternalAuthFilter.USER_ID_HEADER, actor.toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "SUPER_ADMIN")
+                        .header("Authorization", bearer("SUPER_ADMIN"))
                         .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, "forged-secret-key")
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isUnauthorized())
@@ -97,8 +139,9 @@ class PlatformSecurityIntegrationTest {
     @DisplayName("Security 3: Chặn người dùng có role OWNER gọi /api/v1/platform/tenants -> HTTP 403 Forbidden")
     void getTenants_OwnerRole_Returns403() throws Exception {
         mockMvc.perform(get("/api/v1/platform/tenants")
-                        .header(InternalAuthFilter.USER_ID_HEADER, UUID.randomUUID().toString())
+                        .header(InternalAuthFilter.USER_ID_HEADER, actor.toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "OWNER")
+                        .header("Authorization", bearer("OWNER"))
                         .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, INTERNAL_SECRET)
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isForbidden())
@@ -110,8 +153,9 @@ class PlatformSecurityIntegrationTest {
     @DisplayName("Security 4: Chặn người dùng có role CASHIER gọi /api/v1/platform/tenants -> HTTP 403 Forbidden")
     void getTenants_CashierRole_Returns403() throws Exception {
         mockMvc.perform(get("/api/v1/platform/tenants")
-                        .header(InternalAuthFilter.USER_ID_HEADER, UUID.randomUUID().toString())
+                        .header(InternalAuthFilter.USER_ID_HEADER, actor.toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "CASHIER")
+                        .header("Authorization", bearer("CASHIER"))
                         .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, INTERNAL_SECRET)
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isForbidden())
@@ -142,8 +186,9 @@ class PlatformSecurityIntegrationTest {
                 .thenReturn(new PageImpl<>(List.of(summary)));
 
         mockMvc.perform(get("/api/v1/platform/tenants")
-                        .header(InternalAuthFilter.USER_ID_HEADER, UUID.randomUUID().toString())
+                        .header(InternalAuthFilter.USER_ID_HEADER, actor.toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "SUPER_ADMIN")
+                        .header("Authorization", bearer("SUPER_ADMIN"))
                         .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, INTERNAL_SECRET)
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk())
@@ -155,8 +200,9 @@ class PlatformSecurityIntegrationTest {
     @DisplayName("Security 6: Chặn role OWNER gọi /api/v1/platform/audit-logs -> HTTP 403 Forbidden")
     void getAuditLogs_OwnerRole_Returns403() throws Exception {
         mockMvc.perform(get("/api/v1/platform/audit-logs")
-                        .header(InternalAuthFilter.USER_ID_HEADER, UUID.randomUUID().toString())
+                        .header(InternalAuthFilter.USER_ID_HEADER, actor.toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "OWNER")
+                        .header("Authorization", bearer("OWNER"))
                         .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, INTERNAL_SECRET)
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isForbidden())
@@ -175,12 +221,24 @@ class PlatformSecurityIntegrationTest {
                 .thenReturn(pageResponse);
 
         mockMvc.perform(get("/api/v1/platform/audit-logs")
-                        .header(InternalAuthFilter.USER_ID_HEADER, UUID.randomUUID().toString())
+                        .header(InternalAuthFilter.USER_ID_HEADER, actor.toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "SUPER_ADMIN")
+                        .header("Authorization", bearer("SUPER_ADMIN"))
                         .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, INTERNAL_SECRET)
                         .contentType(MediaType.APPLICATION_JSON))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
+    }
+
+    @Test
+    void headerOnlyIdentityCannotAdmitPlatformRequests() throws Exception {
+        mockMvc.perform(get("/api/v1/platform/tenants")
+                        .header(InternalAuthFilter.USER_ID_HEADER, actor.toString())
+                        .header(InternalAuthFilter.USER_ROLE_HEADER, "SUPER_ADMIN")
+                        .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, INTERNAL_SECRET))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.code").value(401));
     }
 
     @Test

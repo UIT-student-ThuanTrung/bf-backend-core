@@ -1,5 +1,7 @@
 package com.bf.table.config;
 
+import com.bf.table.security.AccessVerificationClient;
+
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.classic.spi.ThrowableProxyUtil;
@@ -43,6 +45,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
 import java.time.Instant;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
@@ -57,6 +60,10 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "server.address=127.0.0.1",
@@ -66,6 +73,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ActiveProfiles("test")
 @DirtiesContext
 class WebSocketSecurityIntegrationTest {
+    @MockitoBean
+    private AccessVerificationClient accessVerification;
+
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final WebSocketJwtConfigTest.Keys KEYS = createKeys();
     private final List<Client> clients = new ArrayList<>();
@@ -110,6 +120,7 @@ class WebSocketSecurityIntegrationTest {
 
     @BeforeEach
     void observeBrokerAndLogs() {
+        when(accessVerification.verifyUntil(any(),any(),any())).thenAnswer(call->System.nanoTime()+1_000_000_000L);
         logs.start();
         ((Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME)).addAppender(logs);
         observer = new ExecutorChannelInterceptor() {
@@ -218,6 +229,24 @@ class WebSocketSecurityIntegrationTest {
     }
 
     @Test
+    void httpFallbackTransportsAreUnavailableForBothEndpointAliases() throws Exception {
+        try (HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()) {
+            for (String endpoint : List.of("/ws/tables", "/ws/pos")) {
+                for (String transport : List.of("xhr", "xhr_streaming", "xhr_send", "eventsource", "htmlfile", "jsonp", "jsonp_send")) {
+                    boolean post = transport.startsWith("xhr") || transport.endsWith("_send");
+                    var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + endpoint
+                                    + "/000/" + UUID.randomUUID() + "/" + transport))
+                            .timeout(Duration.ofSeconds(2)).header("Content-Type", "application/json")
+                            .method(post ? "POST" : "GET", post ? HttpRequest.BodyPublishers.ofString("[]") : HttpRequest.BodyPublishers.noBody())
+                            .build();
+                    assertThat(http.send(request, HttpResponse.BodyHandlers.discarding()).statusCode())
+                            .as("Disabled HTTP transport %s on %s", transport, endpoint).isEqualTo(404);
+                }
+            }
+        }
+    }
+
+    @Test
     void nativeAndSockJsReceiveOnlyOwnTenantBranchPublisherEvents() throws Exception {
         UUID otherTenant = UUID.randomUUID();
         UUID otherBranch = UUID.randomUUID();
@@ -238,6 +267,18 @@ class WebSocketSecurityIntegrationTest {
                 .doesNotContain(tableB.toString());
         assertThat(b).contains(tableB.toString(), otherTenant.toString(), otherBranch.toString())
                 .doesNotContain(tableA.toString());
+    }
+
+    @Test
+    void revokedDecisionDropsNativeAndSockJsOutboundAfterBrokerEnqueue() throws Exception {
+        Client nativeClient=client(false),sockJsClient=client(true);
+        accepted(nativeClient,token(builder->{}));accepted(sockJsClient,token(builder->{}));
+        subscribe(nativeClient,topic(KEYS.tenant,KEYS.branch));subscribe(sockJsClient,topic(KEYS.tenant,KEYS.branch));
+        doThrow(new AccessVerificationClient.Denied(401)).when(accessVerification)
+                .verifyUntil(any(),eq("MESSAGE"),any());
+        publisher.broadcastTableLocked(KEYS.tenant,KEYS.branch,UUID.randomUUID(),KEYS.user.toString());
+        nativeClient.closed.get(5,TimeUnit.SECONDS);sockJsClient.closed.get(5,TimeUnit.SECONDS);
+        assertThat(nativeClient.messages).isEmpty();assertThat(sockJsClient.messages).isEmpty();
     }
 
     @Test

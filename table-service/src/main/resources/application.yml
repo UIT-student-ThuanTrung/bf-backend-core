@@ -46,3 +46,9 @@ table:
       issuer: ${TABLE_WEBSOCKET_JWT_ISSUER:bf-auth-service}
       audience: ${TABLE_WEBSOCKET_JWT_AUDIENCE:bf-table-ws}
       jwk-set-uri: ${TABLE_WEBSOCKET_JWT_JWK_SET_URI:http://${AUTH_SERVICE_HOST:localhost}:${AUTH_SERVICE_PORT:8083}/.well-known/jwks.json}
+
+# QIP-D03: provision purpose-only machine credentials separately; never persist bearer values.
+access:
+  verify:
+    uri: ${ACCESS_VERIFY_URI:}
+    credential: ${ACCESS_VERIFY_CREDENTIAL:}
