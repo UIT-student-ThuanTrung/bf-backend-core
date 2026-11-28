@@ -6,7 +6,10 @@ import com.bf.order.domain.OrderFailure;
 import com.bf.order.integration.OrderDependencies;
 import com.bf.order.persistence.OrderTransactionExecutor;
 import com.bf.order.security.OrderScope;
+import jakarta.annotation.PreDestroy;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -19,6 +22,14 @@ public class OrderOutbox {
     private final OrderDependencies dependencies;
     private final List<OrderScope> authorities;
     private final int maxAttempts;
+    private final ExecutorService fastDispatchExecutor =
+            Executors.newFixedThreadPool(
+                    2,
+                    r -> {
+                        Thread t = new Thread(r, "order-outbox-fast-dispatch");
+                        t.setDaemon(true);
+                        return t;
+                    });
     public OrderOutbox(OrderTransactionExecutor transactions, OrderJobExecutor jobs, OrderDependencies dependencies,
                        @Value("${order.outbox.authorities:}") String authorities,
                        @Value("${order.outbox.max-attempts:8}") int maxAttempts) {
@@ -37,14 +48,41 @@ public class OrderOutbox {
                          UUID actorId, OrderScope.Role actorRole) {}
     @Scheduled(fixedDelayString = "${order.outbox.poll-ms:1000}")
     public void poll() {
-        for (var authority : authorities) jobs.execute(authority, () -> {
-            for (int i = 0; i < 20; i++) {
-                var leased = claim();
-                if (leased == null) break;
-                deliver(leased);
-            }
-            return null;
-        });
+        for (var authority : authorities) drainScope(authority);
+    }
+
+    /**
+     * NFR-01: Immediate best-effort async dispatch right after commit so KDS receives tickets
+     * without waiting for the 1s scheduled poll. Scheduled poll remains the durable retry net.
+     */
+    public void dispatchAsync(OrderScope scope) {
+        if (scope == null || authorities.isEmpty()) return;
+        fastDispatchExecutor.execute(
+                () -> {
+                    try {
+                        drainScope(scope);
+                    } catch (Exception ignored) {
+                        // Scheduled poll will retry safely if immediate dispatch cannot run.
+                    }
+                });
+    }
+
+    private void drainScope(OrderScope scope) {
+        jobs.execute(
+                scope,
+                () -> {
+                    for (int i = 0; i < 20; i++) {
+                        var leased = claim();
+                        if (leased == null) break;
+                        deliver(leased);
+                    }
+                    return null;
+                });
+    }
+
+    @PreDestroy
+    void shutdownFastDispatch() {
+        fastDispatchExecutor.shutdownNow();
     }
     public Leased claim() {
         return transactions.write(sql -> {

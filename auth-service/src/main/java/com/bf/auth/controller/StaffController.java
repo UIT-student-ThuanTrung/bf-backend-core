@@ -1,5 +1,6 @@
 package com.bf.auth.controller;
 
+import com.bf.auth.dto.request.AssignStaffBranchRequest;
 import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.request.StaffLoginRequest;
 import com.bf.auth.dto.response.StaffLoginResponse;
@@ -13,10 +14,14 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/auth/staffs")
@@ -28,9 +33,9 @@ public class StaffController {
 
     @Operation(
             summary = "Tạo tài khoản nhân viên nội bộ (Staff PIN)",
-            description = "Chủ gian hàng tạo tài khoản cho nhân viên (Thu ngân, Bếp, Kho) với username đơn giản và mã PIN 4 số được mã hóa BCrypt."
+            description = "Chủ gian hàng hoặc Quản lý chi nhánh tạo tài khoản cho nhân viên với username đơn giản và mã PIN 4 số."
     )
-    @PreAuthorize("hasAnyRole('OWNER', 'ADMIN')")
+    @PreAuthorize("hasAnyRole('OWNER', 'ADMIN', 'MANAGER')")
     @PostMapping
     public ResponseEntity<ApiResponse<StaffResponse>> createStaff(
             @Valid @RequestBody CreateStaffRequest request
@@ -38,6 +43,20 @@ public class StaffController {
         StaffResponse response = staffService.createStaff(request);
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(ApiResponse.created(response, "Staff account created successfully"));
+    }
+
+    @Operation(
+            summary = "Gán chi nhánh cho nhân viên (Assign Branch)",
+            description = "Chủ gian hàng hoặc Quản lý chi nhánh gán nhân viên vào một chi nhánh. Nếu Quản lý gọi, hệ thống sẽ tự động gán chi nhánh của Quản lý đó."
+    )
+    @PreAuthorize("hasAnyRole('OWNER', 'ADMIN', 'MANAGER')")
+    @PutMapping("/{staffId}/branch")
+    public ResponseEntity<ApiResponse<StaffResponse>> assignBranch(
+            @PathVariable UUID staffId,
+            @RequestBody(required = false) AssignStaffBranchRequest request
+    ) {
+        StaffResponse response = staffService.assignBranch(staffId, request);
+        return ResponseEntity.ok(ApiResponse.success(response, "Staff assigned to branch successfully"));
     }
 
     @Operation(

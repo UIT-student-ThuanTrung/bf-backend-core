@@ -146,12 +146,17 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
         // 3. Nếu là route công khai (Whitelist) hoặc tài nguyên tĩnh ngoài /api
         if (!API.matches(route) || isWhitelisted(route, request.getMethod())) {
-            // Header Sanitization: Loại bỏ các header người dùng và secret giả mạo từ client
+            // Header Sanitization: Loại bỏ các header người dùng và secret giả mạo từ client.
+            // Ngoại lệ: Giữ lại X-Tenant-Id và X-Branch-Id cho route đăng nhập nhân viên (/api/v1/auth/staffs/login)
+            // vì nhân viên xác thực bằng username + PIN cần ngữ cảnh tenant để phân biệt tài khoản theo từng quán.
+            boolean isStaffLogin = "/api/v1/auth/staffs/login".equals(path);
             ServerHttpRequest sanitizedRequest = request.mutate()
                     .headers(h -> {
                         h.remove(HEADER_INTERNAL_SECRET);
-                        h.remove(HEADER_TENANT_ID);
-                        h.remove(HEADER_BRANCH_ID);
+                        if (!isStaffLogin) {
+                            h.remove(HEADER_TENANT_ID);
+                            h.remove(HEADER_BRANCH_ID);
+                        }
                         h.remove(HEADER_USER_ID);
                         h.remove(HEADER_USER_ROLE);
                         h.remove(HEADER_USER_NAME);

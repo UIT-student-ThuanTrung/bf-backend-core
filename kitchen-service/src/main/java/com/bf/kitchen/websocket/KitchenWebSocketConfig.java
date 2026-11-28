@@ -8,6 +8,7 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.web.socket.config.annotation.EnableWebSocketMessageBroker;
 import org.springframework.web.socket.config.annotation.StompEndpointRegistry;
 import org.springframework.web.socket.config.annotation.WebSocketMessageBrokerConfigurer;
+import org.springframework.web.socket.config.annotation.WebSocketTransportRegistration;
 
 @Configuration
 @EnableWebSocketMessageBroker
@@ -31,7 +32,7 @@ public class KitchenWebSocketConfig implements WebSocketMessageBrokerConfigurer 
     @Override
     public void configureMessageBroker(MessageBrokerRegistry registry) {
         ThreadPoolTaskScheduler heartBeatScheduler = new ThreadPoolTaskScheduler();
-        heartBeatScheduler.setPoolSize(1);
+        heartBeatScheduler.setPoolSize(4);
         heartBeatScheduler.setThreadNamePrefix("kitchen-ws-heartbeat-");
         heartBeatScheduler.initialize();
 
@@ -40,6 +41,14 @@ public class KitchenWebSocketConfig implements WebSocketMessageBrokerConfigurer 
                 .setTaskScheduler(heartBeatScheduler);
 
         registry.setApplicationDestinationPrefixes("/app");
+    }
+
+    @Override
+    public void configureWebSocketTransport(WebSocketTransportRegistration registration) {
+        // NFR-11: Tối ưu dung lượng và timeout khi nhiều tenant/KDS kết nối đồng thời
+        registration.setMessageSizeLimit(128 * 1024);
+        registration.setSendBufferSizeLimit(512 * 1024);
+        registration.setSendTimeLimit(20 * 1000);
     }
 
     @Override

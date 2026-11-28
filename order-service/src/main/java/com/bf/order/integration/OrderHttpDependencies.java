@@ -25,11 +25,13 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.List;
 import java.math.BigDecimal;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -157,6 +159,80 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
     private record ReferenceRequest(int schemaVersion, UUID requestId, UUID tenantId, UUID branchId,
                                     UUID variantId, List<UUID> optionItemIds) {}
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record RoutedItem(UUID orderItemId) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record RoutedGroup(UUID prepAreaId, List<RoutedItem> items) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record RouteItemsResponse(List<RoutedGroup> groups) {}
+
+    @Override
+    public Map<UUID, UUID> resolvePrepAreas(List<Order.Item> items) {
+        if (items == null || items.isEmpty()) {
+            return Map.of();
+        }
+        String endpoint = environment.getProperty("order.dependencies.kitchen.route-items-url", "");
+        String secret = environment.getProperty("order.dependencies.kitchen.secret", "");
+        if (endpoint.isBlank() || secret.isBlank()) {
+            return Map.of();
+        }
+        List<Map<String, Object>> payloadItems = new ArrayList<>();
+        for (var item : items) {
+            UUID prodId = item.quote().productId();
+            if (prodId == null) {
+                prodId = item.quote().variantId();
+            }
+            if (prodId == null) {
+                continue;
+            }
+            var entry = new HashMap<String, Object>();
+            entry.put("orderItemId", item.orderItemId());
+            entry.put("productId", prodId);
+            if (item.quote().categoryId() != null) {
+                entry.put("categoryId", item.quote().categoryId());
+            }
+            entry.put(
+                    "productName",
+                    item.quote().productName() != null
+                            ? item.quote().productName()
+                            : "Item-" + item.orderItemId().toString().substring(0, 8));
+            entry.put("quantity", item.quantity());
+            if (item.note() != null) {
+                entry.put("note", item.note());
+            }
+            payloadItems.add(entry);
+        }
+        if (payloadItems.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            var routed =
+                    call(
+                            "kitchen",
+                            "route-items",
+                            Map.of("items", payloadItems),
+                            RouteItemsResponse.class);
+            Map<UUID, UUID> resolved = new HashMap<>();
+            if (routed != null && routed.groups() != null) {
+                for (var group : routed.groups()) {
+                    if (group.prepAreaId() == null || group.items() == null) {
+                        continue;
+                    }
+                    for (var item : group.items()) {
+                        if (item.orderItemId() != null) {
+                            resolved.put(item.orderItemId(), group.prepAreaId());
+                        }
+                    }
+                }
+            }
+            return resolved;
+        } catch (Exception ex) {
+            return Map.of();
+        }
+    }
+
     public record DurableAck(UUID eventId, boolean durable) {}
 
     @Override
@@ -171,9 +247,12 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         }
         String action;
         if ("KITCHEN".equals(target)) {
-            if ("ITEM_CANCELLED".equals(payload.path("action").asText())) {
+            String kitchenAction = payload.path("action").asText();
+            if ("ITEM_CANCELLED".equals(kitchenAction)) {
                 action = "cancel-item";
-            } else if ("TABLE_MOVED".equals(payload.path("action").asText())) {
+            } else if ("ITEM_MODIFIED".equals(kitchenAction)) {
+                action = "modify-item";
+            } else if ("TABLE_MOVED".equals(kitchenAction)) {
                 action = "move-table";
             } else if ("TAKEAWAY".equals(payload.path("orderType").asText())) {
                 action = "receive-takeaway";

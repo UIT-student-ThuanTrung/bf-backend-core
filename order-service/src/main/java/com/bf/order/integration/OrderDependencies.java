@@ -14,5 +14,12 @@ public interface OrderDependencies {
     void verifyTable(UUID tableId);
     Order.Quote quote(ItemInput input);
     RecipeReferenceSet references(Order.Item item);
+    /**
+     * Resolves branch-specific prepAreaId per orderItemId via kitchen-service US-39 routing.
+     * Returning an empty map falls back to each item's quote prepAreaId.
+     */
+    default Map<UUID, UUID> resolvePrepAreas(List<Order.Item> items) {
+        return Map.of();
+    }
     void deliver(String target, String storedPayload);
 }

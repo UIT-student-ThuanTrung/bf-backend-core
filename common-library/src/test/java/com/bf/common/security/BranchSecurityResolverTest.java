@@ -123,6 +123,15 @@ class BranchSecurityResolverTest {
                 .hasMessageContaining("Missing branch information");
     }
 
+    @Test
+    @DisplayName("UT-10: Chặn nhân viên truy cập khi context branch là null (chưa gán chi nhánh)")
+    void shouldRejectAccess_WhenStaffHasNullContextBranch() {
+        setAuthentication("CASHIER");
+        assertThatThrownBy(() -> BranchSecurityResolver.resolveBranchId(branchA))
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessageContaining("Access denied: Verified branch authority is required");
+    }
+
     private void setAuthentication(String role) {
         String authority = role.startsWith("ROLE_") ? role : "ROLE_" + role;
         SecurityContextHolder.getContext().setAuthentication(

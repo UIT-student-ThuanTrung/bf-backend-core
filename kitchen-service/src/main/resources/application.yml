@@ -11,6 +11,12 @@ spring:
     password: ${DB_PASSWORD:secretpassword}
     driver-class-name: org.postgresql.Driver
 
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      timeout: 2000ms
+
   jpa:
     hibernate:
       ddl-auto: validate
@@ -38,3 +44,12 @@ security:
 
 kitchen:
   order-secret: ${KITCHEN_ORDER_SECRET:kitchen-internal-secret}
+  redis:
+    enabled: ${KITCHEN_REDIS_ENABLED:false}
+    pubsub-enabled: ${KITCHEN_REDIS_PUBSUB_ENABLED:false}
+    channel: ${KITCHEN_REDIS_CHANNEL:bf:kitchen:events}
+  print:
+    claim-lock-ttl-seconds: ${KITCHEN_PRINT_CLAIM_LOCK_TTL_SECONDS:30}
+    default-store-name: ${STORE_NAME:NHÀ HÀNG FN&B}
+  kds:
+    heartbeat-ttl-seconds: ${KITCHEN_KDS_HEARTBEAT_TTL_SECONDS:45}

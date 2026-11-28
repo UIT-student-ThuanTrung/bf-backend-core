@@ -1,8 +1,10 @@
 package com.bf.kitchen.websocket;
 
+import com.bf.kitchen.repository.StaffPrepAreaAssignmentRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
 import org.springframework.messaging.simp.stomp.StompCommand;
@@ -20,9 +22,10 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * WebSocket STOMP Interceptor for Kitchen KDS / POS:
- * - CONNECT: Extract & authenticate tenantId, branchId, userId from JWT or headers.
- * - SUBSCRIBE: Restrict subscription strictly to /topic/tenants/{tenantId}/branches/{branchId}/**.
+ * WebSocket STOMP Interceptor for Kitchen KDS / POS (US-10, QĐ-11):
+ * - CONNECT: Extract & store tenantId, branchId, userId, role from JWT or headers.
+ * - SUBSCRIBE: Restrict subscription strictly to /topic/tenants/{tenantId}/branches/{branchId}/**
+ *   and enforce QĐ-11 station assignment for KITCHEN role subscribing to /prep-areas/{prepAreaId}.
  */
 @Component
 @Slf4j
@@ -31,11 +34,25 @@ public class KitchenWebSocketAuthChannelInterceptor implements ChannelIntercepto
     public static final String SESSION_TENANT_ID = "SESSION_TENANT_ID";
     public static final String SESSION_BRANCH_ID = "SESSION_BRANCH_ID";
     public static final String SESSION_USER_ID = "SESSION_USER_ID";
+    public static final String SESSION_ROLE = "SESSION_ROLE";
 
     private static final Pattern TOPIC_PATTERN = Pattern.compile(
-            "^/topic/tenants/([0-9a-fA-F\\-]+)/branches/([0-9a-fA-F\\-]+)/.*$");
+            "^/topic/tenants/([0-9a-fA-F\\-]+)/branches/([0-9a-fA-F\\-]+)/(.*)$");
+    private static final Pattern PREP_AREA_SUBTOPIC_PATTERN = Pattern.compile(
+            "^prep-areas/([0-9a-fA-F\\-]+)$");
 
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final StaffPrepAreaAssignmentRepository staffAssignmentRepository;
+
+    public KitchenWebSocketAuthChannelInterceptor() {
+        this(null);
+    }
+
+    @Autowired
+    public KitchenWebSocketAuthChannelInterceptor(
+            @Autowired(required = false) StaffPrepAreaAssignmentRepository staffAssignmentRepository) {
+        this.staffAssignmentRepository = staffAssignmentRepository;
+    }
 
     @Override
     public Message<?> preSend(Message<?> message, MessageChannel channel) {
@@ -58,11 +75,13 @@ public class KitchenWebSocketAuthChannelInterceptor implements ChannelIntercepto
         String tenantHeader = accessor.getFirstNativeHeader("X-Tenant-Id");
         String branchHeader = accessor.getFirstNativeHeader("X-Branch-Id");
         String userHeader = accessor.getFirstNativeHeader("X-User-Id");
+        String roleHeader = accessor.getFirstNativeHeader("X-User-Role");
         String authHeader = accessor.getFirstNativeHeader("Authorization");
 
         UUID tenantId = null;
         UUID branchId = null;
         String userId = userHeader;
+        String role = roleHeader;
 
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
             String token = authHeader.substring(7).trim();
@@ -88,6 +107,12 @@ public class KitchenWebSocketAuthChannelInterceptor implements ChannelIntercepto
                         userId = claims.get("userId").asText();
                     } else if (claims.has("sub")) {
                         userId = claims.get("sub").asText();
+                    }
+
+                    if (claims.has("role")) {
+                        role = claims.get("role").asText();
+                    } else if (claims.has("roles") && claims.get("roles").isArray() && !claims.get("roles").isEmpty()) {
+                        role = claims.get("roles").get(0).asText();
                     }
                 }
             } catch (Exception ex) {
@@ -115,9 +140,12 @@ public class KitchenWebSocketAuthChannelInterceptor implements ChannelIntercepto
                 if (userId != null) {
                     sessionAttributes.put(SESSION_USER_ID, userId);
                 }
+                if (role != null) {
+                    sessionAttributes.put(SESSION_ROLE, normalizeRole(role));
+                }
             }
-            log.info("[KITCHEN WS AUTH] STOMP Client connected successfully: tenantId={}, branchId={}, userId={}",
-                    tenantId, branchId, userId);
+            log.info("[KITCHEN WS AUTH] STOMP Client connected successfully: tenantId={}, branchId={}, userId={}, role={}",
+                    tenantId, branchId, userId, role);
         } else {
             log.warn("[KITCHEN WS AUTH] Connection missing tenantId or branchId header/token");
         }
@@ -152,15 +180,42 @@ public class KitchenWebSocketAuthChannelInterceptor implements ChannelIntercepto
         try {
             UUID topicTenantId = UUID.fromString(matcher.group(1));
             UUID topicBranchId = UUID.fromString(matcher.group(2));
+            String subTopic = matcher.group(3);
 
             if (!sessionTenantId.equals(topicTenantId) || !sessionBranchId.equals(topicBranchId)) {
                 log.error("[KITCHEN WS SECURITY BREACH] Cross-tenant/branch eavesdropping blocked! Session=[{}/{}], Topic=[{}/{}]",
                         sessionTenantId, sessionBranchId, topicTenantId, topicBranchId);
                 throw new AccessDeniedException("Access denied: You are not permitted to subscribe to this tenant/branch channel");
             }
+
+            // QĐ-11: Enforce station assignment when a KITCHEN role subscribes to a specific prep-area topic
+            String sessionRole = (String) sessionAttributes.get(SESSION_ROLE);
+            if ("KITCHEN".equals(sessionRole) && staffAssignmentRepository != null) {
+                Matcher prepMatcher = PREP_AREA_SUBTOPIC_PATTERN.matcher(subTopic);
+                if (prepMatcher.matches()) {
+                    UUID targetPrepAreaId = UUID.fromString(prepMatcher.group(1));
+                    String userIdStr = (String) sessionAttributes.get(SESSION_USER_ID);
+                    if (userIdStr == null || userIdStr.isBlank()) {
+                        throw new AccessDeniedException("Access denied: KITCHEN station subscription requires userId");
+                    }
+                    UUID userId = UUID.fromString(userIdStr);
+                    boolean assigned = staffAssignmentRepository.existsByBranchIdAndUserIdAndPrepAreaId(
+                            sessionBranchId, userId, targetPrepAreaId);
+                    if (!assigned) {
+                        log.warn("[KITCHEN WS QĐ-11] Denied user {} subscribing to unassigned prepArea {}",
+                                userId, targetPrepAreaId);
+                        throw new AccessDeniedException("Access denied: You are not assigned to this prep area");
+                    }
+                }
+            }
         } catch (IllegalArgumentException e) {
             log.error("[KITCHEN WS AUTH] Malformed UUID in subscription topic: {}", destination);
             throw new AccessDeniedException("Invalid destination format");
         }
+    }
+
+    private String normalizeRole(String role) {
+        String upper = role.trim().toUpperCase();
+        return upper.startsWith("ROLE_") ? upper.substring(5) : upper;
     }
 }

@@ -8,8 +8,9 @@ import com.bf.auth.entity.User;
 import com.bf.auth.repository.BranchRepository;
 import com.bf.auth.repository.UserRoleRepository;
 import com.bf.auth.service.JwtTokenService;
-import com.bf.auth.service.AccessRevocationStore;
 import com.bf.auth.exception.RevocationOperationException;
+import com.bf.auth.service.AccessRevocationStore;
+import com.bf.common.multitenancy.TenantContextHolder;
 import com.nimbusds.jose.JOSEObjectType;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -54,12 +55,30 @@ public class JwtTokenServiceImpl implements JwtTokenService {
                     : Collections.emptyList();
             String primaryRole = !roles.isEmpty() ? roles.get(0) : staff.getRoleCode();
 
-            // Fetch default branch for tenant
-            UUID branchId = branchRepository != null
-                    ? branchRepository.findByTenantIdAndIsDefaultTrue(tenantId)
+            // Resolve branch for staff:
+            // 1. If staff is assigned to a specific branch in DB, prioritize it
+            UUID branchId = staff.getBranchId();
+
+            // 2. If staff has no fixed branch, check if request context has a valid branch for this tenant
+            if (branchId == null) {
+                UUID contextBranchId = TenantContextHolder.getBranchId();
+                if (contextBranchId != null && branchRepository != null) {
+                    branchId = branchRepository.findById(contextBranchId)
+                            .filter(b -> tenantId.equals(b.getTenantId()))
+                            .map(Branch::getId)
+                            .orElse(null);
+                }
+            }
+
+            // 3. Fallback to default branch or single branch of tenant
+            if (branchId == null && branchRepository != null) {
+                branchId = branchRepository.findByTenantIdAndIsDefaultTrue(tenantId)
                         .map(Branch::getId)
-                        .orElse(null)
-                    : null;
+                        .orElseGet(() -> {
+                            List<Branch> branches = branchRepository.findByTenantId(tenantId);
+                            return branches.size() == 1 ? branches.get(0).getId() : null;
+                        });
+            }
 
             JWTClaimsSet.Builder claimsBuilder = new JWTClaimsSet.Builder()
                     .subject(staff.getId().toString())

@@ -23,15 +23,15 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
 
     @Override
     public void registerStompEndpoints(StompEndpointRegistry registry) {
-        // Endpoint chuẩn theo domain service (/ws/tables) và alias tương thích ngược (/ws/pos) qua SockJS WebSocket
-        registry.addEndpoint("/ws/tables", "/ws/pos")
+        // Endpoint chuẩn theo domain service (/ws/tables) qua SockJS WebSocket
+        registry.addEndpoint("/ws/tables")
                 .setAllowedOriginPatterns("*")
                 .withSockJS()
                 // HTTP fallback caches frames beyond the final dispatch admission check.
                 .setTransportHandlers(new WebSocketTransportHandler(new DefaultHandshakeHandler()));
 
         // Endpoint WebSocket thuần (Pure WebSocket)
-        registry.addEndpoint("/ws/tables", "/ws/pos")
+        registry.addEndpoint("/ws/tables")
                 .setAllowedOriginPatterns("*");
     }
 

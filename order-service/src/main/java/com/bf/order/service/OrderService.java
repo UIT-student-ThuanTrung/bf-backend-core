@@ -25,6 +25,7 @@ import com.bf.order.persistence.OrderRepository.Stored;
 import com.bf.order.persistence.OrderTransactionExecutor;
 import com.bf.order.security.OrderScope;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcOperations;
 import org.springframework.stereotype.Service;
 
@@ -49,14 +50,25 @@ public class OrderService {
     private final OrderRepository repository;
     private final OrderTransactionExecutor transactions;
     private final OrderDependencies dependencies;
+    private final OrderOutbox outbox;
 
     public OrderService(
             OrderRepository repository,
             OrderTransactionExecutor transactions,
             OrderDependencies dependencies) {
+        this(repository, transactions, dependencies, null);
+    }
+
+    @Autowired
+    public OrderService(
+            OrderRepository repository,
+            OrderTransactionExecutor transactions,
+            OrderDependencies dependencies,
+            @Autowired(required = false) OrderOutbox outbox) {
         this.repository = repository;
         this.transactions = transactions;
         this.dependencies = dependencies;
+        this.outbox = outbox;
     }
 
     public View get(UUID id) {
@@ -231,6 +243,7 @@ public class OrderService {
         shift.require(stored.order().tenantId(), stored.order().branchId());
         var quotes = new HashMap<UUID, Order.Quote>();
         var references = new HashMap<UUID, RecipeReferenceSet>();
+        var itemsForRouting = new java.util.ArrayList<Order.Item>();
         for (UUID itemId : input.orderItemIds()) {
             var item =
                     stored.order().items().stream()
@@ -250,7 +263,17 @@ public class OrderService {
                                     item.note()));
             quotes.put(itemId, quote);
             references.put(itemId, dependencies.references(item));
+            itemsForRouting.add(
+                    new Order.Item(
+                            item.orderItemId(),
+                            quote,
+                            item.quantity(),
+                            item.note(),
+                            item.status(),
+                            item.createdBy(),
+                            item.createdAt()));
         }
+        var resolvedPrepAreas = dependencies.resolvePrepAreas(itemsForRouting);
         var batch =
                 stored.order()
                         .send(
@@ -258,8 +281,11 @@ public class OrderService {
                                 new HashSet<>(input.orderItemIds()),
                                 quotes,
                                 references,
+                                resolvedPrepAreas,
                                 now());
-        return commit(stored, version, key, hash, batch);
+        var result = commit(stored, version, key, hash, batch);
+        triggerFastDispatch();
+        return result;
     }
 
     public Result applyDiscounts(UUID id, int version, String key, ApplyDiscountInput input) {
@@ -402,29 +428,38 @@ public class OrderService {
                 scope.role() == OrderScope.Role.MANAGER || scope.role() == OrderScope.Role.OWNER;
         stored.order().cancelItem(itemId, input.reason(), scope.userId(), isManager);
 
-        return transactions.write(
-                sql -> {
-                    lockKey(sql, key);
-                    var repeated = replay(sql, key, hash);
-                    if (repeated != null) return repeated;
-                    var saved = repository.save(sql, stored, version);
+        var result =
+                transactions.write(
+                        sql -> {
+                            lockKey(sql, key);
+                            var repeated = replay(sql, key, hash);
+                            if (repeated != null) return repeated;
+                            var saved = repository.save(sql, stored, version);
 
-                    UUID eventId = UUID.randomUUID();
-                    var cancelEvent =
-                            Map.of(
-                                    "action",
-                                    "ITEM_CANCELLED",
-                                    "eventId",
-                                    eventId,
-                                    "orderId",
+                            UUID eventId = UUID.randomUUID();
+                            var cancelEvent =
+                                    Map.of(
+                                            "action",
+                                            "ITEM_CANCELLED",
+                                            "eventId",
+                                            eventId,
+                                            "orderId",
+                                            saved.order().orderId(),
+                                            "orderItemId",
+                                            itemId,
+                                            "reason",
+                                            input.reason());
+                            enqueue(
+                                    sql,
                                     saved.order().orderId(),
-                                    "orderItemId",
-                                    itemId,
-                                    "reason",
-                                    input.reason());
-                    enqueue(sql, saved.order().orderId(), null, eventId, "KITCHEN", cancelEvent);
-                    return remember(sql, key, hash, new Result(View.of(saved), null));
-                });
+                                    null,
+                                    eventId,
+                                    "KITCHEN",
+                                    cancelEvent);
+                            return remember(sql, key, hash, new Result(View.of(saved), null));
+                        });
+        triggerFastDispatch();
+        return result;
     }
 
     public Result moveTable(UUID id, int version, String key, MoveTableInput input) {
@@ -764,6 +799,13 @@ public class OrderService {
                                             parts.stream()
                                                     .map(Order.Part::orderItemId)
                                                     .collect(Collectors.toSet());
+                                    String orderCode =
+                                            "ORD-"
+                                                    + prepared.order()
+                                                            .orderId()
+                                                            .toString()
+                                                            .substring(0, 8)
+                                                            .toUpperCase();
                                     var legacy =
                                             new KitchenEvent(
                                                     eventId,
@@ -779,7 +821,9 @@ public class OrderService {
                                                                             itemIds.contains(
                                                                                     i
                                                                                             .orderItemId()))
-                                                            .toList());
+                                                            .toList(),
+                                                    prepared.order().tableId(),
+                                                    orderCode);
                                     Object payload =
                                             prepared.order().orderType() == Order.Type.DINE_IN
                                                     ? legacy
@@ -797,7 +841,8 @@ public class OrderService {
                                                             prepared.order().queueNo(),
                                                             prepared.order()
                                                                     .queueContext()
-                                                                    .businessDate());
+                                                                    .businessDate(),
+                                                            orderCode);
                                     enqueue(
                                             sql,
                                             prepared.order().orderId(),
@@ -828,7 +873,21 @@ public class OrderService {
             UUID prepAreaId,
             Instant committedAt,
             List<Order.Part> parts,
-            List<Order.Item> items) {}
+            List<Order.Item> items,
+            UUID tableId,
+            String orderCode) {
+        public KitchenEvent(
+                UUID eventId,
+                UUID orderId,
+                UUID batchId,
+                UUID ticketId,
+                UUID prepAreaId,
+                Instant committedAt,
+                List<Order.Part> parts,
+                List<Order.Item> items) {
+            this(eventId, orderId, batchId, ticketId, prepAreaId, committedAt, parts, items, null, null);
+        }
+    }
 
     public record TakeawayKitchenEvent(
             int schemaVersion,
@@ -842,7 +901,47 @@ public class OrderService {
             List<Order.Item> items,
             Order.Type orderType,
             String queueNo,
-            LocalDate businessDate) {}
+            LocalDate businessDate,
+            String orderCode) {
+        public TakeawayKitchenEvent(
+                int schemaVersion,
+                UUID eventId,
+                UUID orderId,
+                UUID batchId,
+                UUID ticketId,
+                UUID prepAreaId,
+                Instant committedAt,
+                List<Order.Part> parts,
+                List<Order.Item> items,
+                Order.Type orderType,
+                String queueNo,
+                LocalDate businessDate) {
+            this(
+                    schemaVersion,
+                    eventId,
+                    orderId,
+                    batchId,
+                    ticketId,
+                    prepAreaId,
+                    committedAt,
+                    parts,
+                    items,
+                    orderType,
+                    queueNo,
+                    businessDate,
+                    null);
+        }
+    }
+
+    private void triggerFastDispatch() {
+        if (outbox != null) {
+            try {
+                outbox.dispatchAsync(OrderScopeContext.require());
+            } catch (Exception ignored) {
+                // Outbox scheduled poll remains the durable safety net.
+            }
+        }
+    }
 
     private void tableEvent(JdbcOperations sql, Stored stored, UUID operationId) {
         if (stored.order().orderType() == Order.Type.TAKEAWAY) return;

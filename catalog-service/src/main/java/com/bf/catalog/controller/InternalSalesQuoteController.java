@@ -51,7 +51,16 @@ public class InternalSalesQuoteController {
             String note
     ) {}
 
-    public record OptionQuote(UUID optionItemId, BigDecimal priceDeltaSnapshot) {}
+    public record OptionQuote(
+            UUID optionItemId,
+            BigDecimal priceDeltaSnapshot,
+            String optionName,
+            String optionGroupName
+    ) {
+        public OptionQuote(UUID optionItemId, BigDecimal priceDeltaSnapshot) {
+            this(optionItemId, priceDeltaSnapshot, null, null);
+        }
+    }
 
     public record SalesQuoteResponse(
             UUID variantId,
@@ -60,8 +69,23 @@ public class InternalSalesQuoteController {
             UUID prepAreaId,
             String revision,
             Instant verifiedAt,
-            List<OptionQuote> options
-    ) {}
+            List<OptionQuote> options,
+            UUID productId,
+            UUID categoryId,
+            String productName,
+            String variantName
+    ) {
+        public SalesQuoteResponse(
+                UUID variantId,
+                BigDecimal unitPriceSnapshot,
+                BigDecimal vatRate,
+                UUID prepAreaId,
+                String revision,
+                Instant verifiedAt,
+                List<OptionQuote> options) {
+            this(variantId, unitPriceSnapshot, vatRate, prepAreaId, revision, verifiedAt, options, null, null, null, null);
+        }
+    }
 
     private final SalesQuoteSelectionService selectionService;
     private final ProductBranchSettingRepository productBranchSettingRepository;
@@ -146,7 +170,9 @@ public class InternalSalesQuoteController {
         }
 
         UUID prepAreaId = selection.prepAreaId();
-        if (legacy && prepAreaId == null) throw new QuoteFailure(409, "ROUTING_NOT_CONFIGURED");
+        if (legacy && prepAreaId == null) {
+            throw new QuoteFailure(409, "ROUTING_NOT_CONFIGURED");
+        }
 
         String revision = "v" + (selection.productUpdatedAt() != null ? selection.productUpdatedAt().toEpochMilli() : 1L);
         Instant verifiedAt = Instant.now();
@@ -158,7 +184,11 @@ public class InternalSalesQuoteController {
                 prepAreaId,
                 revision,
                 verifiedAt,
-                optionQuotes
+                optionQuotes,
+                selection.productId(),
+                selection.categoryId(),
+                null,
+                null
         );
 
         return response;

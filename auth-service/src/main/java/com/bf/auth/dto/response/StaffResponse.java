@@ -12,5 +12,19 @@ public record StaffResponse(
     String fullName,
     String roleCode,
     UserStatus status,
-    Instant createdAt
-) {}
+    Instant createdAt,
+    UUID branchId
+) {
+
+    public StaffResponse(
+            UUID userId,
+            UUID tenantId,
+            String username,
+            String fullName,
+            String roleCode,
+            UserStatus status,
+            Instant createdAt
+    ) {
+        this(userId, tenantId, username, fullName, roleCode, status, createdAt, null);
+    }
+}

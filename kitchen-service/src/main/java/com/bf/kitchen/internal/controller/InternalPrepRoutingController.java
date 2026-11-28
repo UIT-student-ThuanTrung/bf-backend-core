@@ -31,6 +31,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestBody;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -58,14 +60,15 @@ public class InternalPrepRoutingController {
     @Parameter(name = "X-Branch-Id", in = ParameterIn.HEADER, required = true, description = "Canonical UUID in the provisioned tenant/branch grant.")
     public ResponseEntity<ApiResponse<RouteResponseV2>> routeV2(@RequestBody RouteRequestV2 request) {
         var principal = OrderRoutingSecurityConfig.require("KITCHEN_ROUTE_RESOLVE");
-        if (request.schemaVersion()!=2 || request.requestId()==null || !principal.tenantId().equals(request.tenantId())
+        if (request.schemaVersion() != 2 || request.requestId() == null || !principal.tenantId().equals(request.tenantId())
                 || !principal.branchId().equals(request.branchId())) throw new RoutingFailure("SERVICE_SCOPE_FORBIDDEN");
-        if (request.items()==null || request.items().isEmpty()) throw new RoutingFailure("ROUTING_NOT_CONFIGURED");
+        if (request.items() == null || request.items().isEmpty()) throw new RoutingFailure("ROUTING_NOT_CONFIGURED");
         var keys = new HashSet<UUID>();
         var results = new ArrayList<RouteResultV2>();
         for (var item : request.items()) {
-            if(item==null || item.itemKey()==null || !keys.add(item.itemKey()) || item.productId()==null || item.categoryId()==null)
+            if (item == null || item.itemKey() == null || !keys.add(item.itemKey()) || item.productId() == null || item.categoryId() == null) {
                 throw new RoutingFailure("ROUTING_AMBIGUOUS");
+            }
             var route = prepAreaMappingService.resolveRoute(principal.branchId(), item.productId(), item.categoryId());
             results.add(new RouteResultV2(item.itemKey(), item.productId(), item.categoryId(), route.area().getId(), route.matchedBy()));
         }
@@ -75,25 +78,26 @@ public class InternalPrepRoutingController {
     @ExceptionHandler(RoutingFailure.class)
     ResponseEntity<ApiResponse<Void>> routeFailure(RoutingFailure failure) {
         int status = "SERVICE_SCOPE_FORBIDDEN".equals(failure.getMessage()) ? 403 : 409;
-        return ResponseEntity.status(status).body(ApiResponse.error(status,"Routing rejected",Map.of("errorCode",failure.getMessage())));
+        return ResponseEntity.status(status).body(ApiResponse.error(status, "Routing rejected", Map.of("errorCode", failure.getMessage())));
     }
-
 
     @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}")
     private String expectedInternalSecret;
 
+    @Value("${kitchen.order-secret:kitchen-internal-secret}")
+    private String orderSecret;
+
     @Hidden
     @Operation(summary = "Route order items to prep areas (Internal)",
             description = "Called by order-service to resolve prep areas (Kitchen, Bar, etc.) for each line item upon placing an order.")
-    @PostMapping(value = "/v1/kitchen/route-items", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(value = {"/v1/kitchen/route-items", "/route-items"}, consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<RouteItemsResponse>> routeItems(
             @RequestHeader(value = "X-Internal-Secret", required = false) String internalSecret,
             @RequestHeader(value = "X-Tenant-Id", required = false) UUID tenantIdHeader,
             @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
             @Valid @RequestBody RouteItemsRequest request) {
 
-        if (expectedInternalSecret != null && !expectedInternalSecret.isBlank()
-                && !expectedInternalSecret.equals(internalSecret)) {
+        if (!isAuthorizedSecret(internalSecret)) {
             log.warn("[SECURITY ALERT] Rejecting unauthorized internal route items request");
             throw new UnauthorizedException("Unauthorized: Missing or invalid internal gateway/service secret");
         }
@@ -132,5 +136,21 @@ public class InternalPrepRoutingController {
                 request.items().size(), groups.size(), effectiveBranchId);
 
         return ResponseEntity.ok(ApiResponse.success(new RouteItemsResponse(groups), "Items routed to prep areas successfully"));
+    }
+
+    private boolean isAuthorizedSecret(String supplied) {
+        if ((expectedInternalSecret == null || expectedInternalSecret.isBlank())
+                && (orderSecret == null || orderSecret.isBlank())) {
+            return true;
+        }
+        if (supplied == null || supplied.isBlank()) {
+            return false;
+        }
+        byte[] suppliedBytes = supplied.getBytes(StandardCharsets.UTF_8);
+        boolean matchesInternal = expectedInternalSecret != null && !expectedInternalSecret.isBlank()
+                && MessageDigest.isEqual(expectedInternalSecret.getBytes(StandardCharsets.UTF_8), suppliedBytes);
+        boolean matchesOrder = orderSecret != null && !orderSecret.isBlank()
+                && MessageDigest.isEqual(orderSecret.getBytes(StandardCharsets.UTF_8), suppliedBytes);
+        return matchesInternal || matchesOrder;
     }
 }

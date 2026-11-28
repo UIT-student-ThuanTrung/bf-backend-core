@@ -23,7 +23,9 @@ import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -50,11 +52,12 @@ public class GatewayJwtAuthenticationIntegrationTest {
 
     @BeforeEach
     public void setup() {
-        when(verification.verifyUntil(any(),any(),any())).thenAnswer(c -> "missing-tenant-token".equals(c.getArgument(0))
-                ? Mono.error(new AccessVerificationClient.Denied(401)) : Mono.just(System.nanoTime()+1_000_000_000L));
+        when(verification.verifyUntil(any(), any(), any())).thenAnswer(c -> "missing-tenant-token".equals(c.getArgument(0))
+                ? Mono.error(new AccessVerificationClient.Denied(401)) : Mono.just(System.nanoTime() + TimeUnit.MINUTES.toNanos(5)));
 
         this.webTestClient = WebTestClient.bindToServer()
                 .baseUrl("http://localhost:" + port)
+                .responseTimeout(Duration.ofSeconds(30))
                 .build();
     }
 

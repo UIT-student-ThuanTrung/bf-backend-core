@@ -40,6 +40,8 @@ public interface KitchenTicketRepository extends JpaRepository<KitchenTicket, UU
 
     List<KitchenTicket> findByBranchIdAndOrderId(UUID branchId, UUID orderId);
 
+    List<KitchenTicket> findByBranchIdAndOrderIdOrderByReceivedAtAsc(UUID branchId, UUID orderId);
+
     List<KitchenTicket> findByTenantIdAndBranchIdAndOrderId(UUID tenantId, UUID branchId, UUID orderId);
 
     @Query("SELECT t FROM KitchenTicket t WHERE t.branchId = :branchId " +
@@ -50,4 +52,22 @@ public interface KitchenTicketRepository extends JpaRepository<KitchenTicket, UU
             @Param("branchId") UUID branchId,
             @Param("prepAreaId") UUID prepAreaId,
             @Param("statuses") List<KitchenTicketStatus> statuses);
+
+    @Query("SELECT t FROM KitchenTicket t WHERE t.branchId = :branchId " +
+           "AND t.prepArea.id IN :prepAreaIds " +
+           "AND (:statuses IS NULL OR t.status IN :statuses) " +
+           "ORDER BY t.receivedAt ASC")
+    List<KitchenTicket> findTicketsByPrepAreaIdsWithFilter(
+            @Param("branchId") UUID branchId,
+            @Param("prepAreaIds") List<UUID> prepAreaIds,
+            @Param("statuses") List<KitchenTicketStatus> statuses);
+
+    @Query("SELECT t FROM KitchenTicket t WHERE t.branchId = :branchId " +
+           "AND t.prepArea.id = :prepAreaId " +
+           "AND (t.status IN :activeStatuses OR t.hasUnacknowledgedAlert = TRUE) " +
+           "ORDER BY t.receivedAt ASC")
+    List<KitchenTicket> findActiveForStationSync(
+            @Param("branchId") UUID branchId,
+            @Param("prepAreaId") UUID prepAreaId,
+            @Param("activeStatuses") List<KitchenTicketStatus> activeStatuses);
 }

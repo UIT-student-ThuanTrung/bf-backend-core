@@ -1,5 +1,7 @@
 package com.bf.order.domain;
 
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -42,7 +44,16 @@ public final class Order {
         CANCELLED
     }
 
-    public record Option(UUID optionItemId, BigDecimal priceDeltaSnapshot) {
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    public record Option(
+            UUID optionItemId,
+            BigDecimal priceDeltaSnapshot,
+            String optionName,
+            String optionGroupName) {
+        public Option(UUID optionItemId, BigDecimal priceDeltaSnapshot) {
+            this(optionItemId, priceDeltaSnapshot, null, null);
+        }
+
         public Option {
             Objects.requireNonNull(optionItemId);
             if (priceDeltaSnapshot == null
@@ -52,6 +63,7 @@ public final class Order {
         }
     }
 
+    @JsonIgnoreProperties(ignoreUnknown = true)
     public record Quote(
             UUID variantId,
             BigDecimal unitPriceSnapshot,
@@ -59,7 +71,33 @@ public final class Order {
             UUID prepAreaId,
             String revision,
             Instant verifiedAt,
-            List<Option> options) {
+            List<Option> options,
+            UUID productId,
+            UUID categoryId,
+            String productName,
+            String variantName) {
+        public Quote(
+                UUID variantId,
+                BigDecimal unitPriceSnapshot,
+                BigDecimal vatRate,
+                UUID prepAreaId,
+                String revision,
+                Instant verifiedAt,
+                List<Option> options) {
+            this(
+                    variantId,
+                    unitPriceSnapshot,
+                    vatRate,
+                    prepAreaId,
+                    revision,
+                    verifiedAt,
+                    options,
+                    null,
+                    null,
+                    null,
+                    null);
+        }
+
         public Quote {
             Objects.requireNonNull(variantId);
             Objects.requireNonNull(prepAreaId);
@@ -102,7 +140,15 @@ public final class Order {
                     && unitPriceSnapshot.compareTo(other.unitPriceSnapshot) == 0
                     && vatRate.compareTo(other.vatRate) == 0
                     && prepAreaId.equals(other.prepAreaId)
-                    && new HashSet<>(options).equals(new HashSet<>(other.options));
+                    && optionPricingKey(options).equals(optionPricingKey(other.options));
+        }
+
+        private static Set<Map.Entry<UUID, BigDecimal>> optionPricingKey(List<Option> opts) {
+            var set = new HashSet<Map.Entry<UUID, BigDecimal>>();
+            for (var opt : opts) {
+                set.add(Map.entry(opt.optionItemId(), opt.priceDeltaSnapshot()));
+            }
+            return set;
         }
     }
 
@@ -602,11 +648,23 @@ public final class Order {
             Map<UUID, Quote> verified,
             Map<UUID, RecipeReferenceSet> references,
             Instant now) {
+        return send(batchId, selected, verified, references, Map.of(), now);
+    }
+
+    /** Sends selected draft items, optionally applying branch-level US-39 prep area routing. */
+    public Batch send(
+            UUID batchId,
+            Set<UUID> selected,
+            Map<UUID, Quote> verified,
+            Map<UUID, RecipeReferenceSet> references,
+            Map<UUID, UUID> resolvedPrepAreas,
+            Instant now) {
         if (status != Status.DRAFT && status != Status.PENDING && status != Status.PAID)
             throw OrderFailure.conflict("ORDER_NOT_SENDABLE");
         if (selected == null || selected.isEmpty()) throw new OrderFailure(400, "EMPTY_SEND");
         if (batches.stream().anyMatch(b -> b.batchId().equals(batchId)))
             throw OrderFailure.conflict("DUPLICATE_BATCH");
+        Map<UUID, UUID> prepAreaOverrides = resolvedPrepAreas != null ? resolvedPrepAreas : Map.of();
         var tickets = new HashMap<UUID, UUID>();
         var parts = new ArrayList<Part>();
         for (UUID itemId : selected.stream().sorted().toList()) {
@@ -619,13 +677,14 @@ public final class Order {
             refs.requireSelection(
                     item.quote().variantId(),
                     item.quote().options().stream().map(Option::optionItemId).toList());
+            UUID targetPrepAreaId =
+                    prepAreaOverrides.getOrDefault(itemId, item.quote().prepAreaId());
             parts.add(
                     new Part(
                             UUID.randomUUID(),
                             itemId,
-                            tickets.computeIfAbsent(
-                                    item.quote().prepAreaId(), ignored -> UUID.randomUUID()),
-                            item.quote().prepAreaId(),
+                            tickets.computeIfAbsent(targetPrepAreaId, ignored -> UUID.randomUUID()),
+                            targetPrepAreaId,
                             item.quantity(),
                             refs));
         }

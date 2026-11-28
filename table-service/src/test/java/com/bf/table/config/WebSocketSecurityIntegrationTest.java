@@ -120,7 +120,7 @@ class WebSocketSecurityIntegrationTest {
 
     @BeforeEach
     void observeBrokerAndLogs() {
-        when(accessVerification.verifyUntil(any(),any(),any())).thenAnswer(call->System.nanoTime()+1_000_000_000L);
+        when(accessVerification.verifyUntil(any(), any(), any())).thenAnswer(call -> System.nanoTime() + TimeUnit.MINUTES.toNanos(5));
         logs.start();
         ((Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME)).addAppender(logs);
         observer = new ExecutorChannelInterceptor() {
@@ -386,7 +386,7 @@ class WebSocketSecurityIntegrationTest {
 
         Client(boolean sockJs) throws Exception {
             this.sockJs = sockJs;
-            String path = sockJs ? "/ws/pos/000/" + UUID.randomUUID().toString().replace("-", "") + "/websocket" : "/ws/pos";
+            String path = sockJs ? "/ws/tables/000/" + UUID.randomUUID().toString().replace("-", "") + "/websocket" : "/ws/tables";
             var builder = http.newWebSocketBuilder();
             if (!sockJs) {
                 builder.subprotocols("v12.stomp");

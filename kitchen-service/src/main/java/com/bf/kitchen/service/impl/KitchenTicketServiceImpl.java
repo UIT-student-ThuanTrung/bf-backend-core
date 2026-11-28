@@ -1,8 +1,11 @@
 package com.bf.kitchen.service.impl;
 
 import com.bf.common.exception.BadRequestException;
+import com.bf.common.exception.ForbiddenException;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.kitchen.dto.response.KdsStationHealthResponse;
+import com.bf.kitchen.dto.response.KdsStationSyncResponse;
 import com.bf.kitchen.dto.response.KitchenMetricsSummary;
 import com.bf.kitchen.dto.response.KitchenTicketItemResponse;
 import com.bf.kitchen.dto.response.KitchenTicketResponse;
@@ -12,6 +15,7 @@ import com.bf.kitchen.entity.KitchenStatusHistory;
 import com.bf.kitchen.entity.KitchenTicket;
 import com.bf.kitchen.entity.KitchenTicketItem;
 import com.bf.kitchen.entity.PrepArea;
+import com.bf.kitchen.entity.StaffPrepAreaAssignment;
 import com.bf.kitchen.entity.enums.KitchenItemStatus;
 import com.bf.kitchen.entity.enums.KitchenOrderType;
 import com.bf.kitchen.entity.enums.KitchenTicketStatus;
@@ -23,6 +27,8 @@ import com.bf.kitchen.repository.KitchenStatusHistoryRepository;
 import com.bf.kitchen.repository.KitchenTicketItemRepository;
 import com.bf.kitchen.repository.KitchenTicketRepository;
 import com.bf.kitchen.repository.PrepAreaRepository;
+import com.bf.kitchen.repository.StaffPrepAreaAssignmentRepository;
+import com.bf.kitchen.service.KdsStationHealthService;
 import com.bf.kitchen.security.KitchenScopeGuard;
 import com.bf.kitchen.service.KitchenTicketService;
 import com.bf.kitchen.websocket.KitchenEventPublisher;
@@ -30,6 +36,9 @@ import com.bf.kitchen.websocket.KitchenRealtimeEvent;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.GrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -58,6 +67,8 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
     private final KitchenTicketItemRepository kitchenTicketItemRepository;
     private final KitchenStatusHistoryRepository kitchenStatusHistoryRepository;
     private final PrepAreaRepository prepAreaRepository;
+    private final StaffPrepAreaAssignmentRepository staffPrepAreaAssignmentRepository;
+    private final KdsStationHealthService stationHealthService;
     private final KitchenTicketMapper kitchenTicketMapper;
     private final KitchenEventPublisher eventPublisher;
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -115,12 +126,15 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
         Instant now = Instant.now();
         Instant receivedAt = request.getCommittedAt() != null ? request.getCommittedAt() : now;
         UUID batchId = request.getBatchId() != null ? request.getBatchId() : request.getOrderId();
+        boolean kdsOnline = stationHealthService.isStationOnline(tenantId, branchId, prepArea.getId());
+        boolean triggerFallbackPrint = !kdsOnline;
 
         KitchenTicket ticket = KitchenTicket.builder()
                 .id(request.getTicketId())
                 .tenantId(tenantId)
                 .branchId(branchId)
                 .orderId(request.getOrderId())
+                .orderCode("ORD-" + request.getOrderId().toString().substring(0, 8).toUpperCase())
                 .batchId(batchId)
                 .prepArea(prepArea)
                 .eventId(request.getEventId())
@@ -131,6 +145,8 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
                 .queueNo(request.getQueueNo())
                 .status(KitchenTicketStatus.QUEUED)
                 .warningThresholdMinutes(15)
+                .sequenceNo(System.currentTimeMillis())
+                .fallbackPrintTriggered(triggerFallbackPrint)
                 .receivedAt(receivedAt)
                 .build();
 
@@ -207,22 +223,46 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
         log.info("[KITCHEN INGESTION] Saved ticket {} with {} item(s) for branch {}",
                 savedTicket.getTicketNumber(), items.size(), branchId);
 
-        // 5. Broadcast real-time WebSocket event for KDS and Web POS
+        // 5. Broadcast real-time WebSocket event for KDS and Web POS (kèm full ticket snapshot cho NFR-01)
+        KitchenTicketResponse ticketSnapshot = kitchenTicketMapper.toResponse(savedTicket);
         eventPublisher.publishEvent(KitchenRealtimeEvent.builder()
                 .eventType("NEW_TICKET")
                 .tenantId(tenantId)
                 .branchId(branchId)
                 .orderId(savedTicket.getOrderId())
+                .orderCode(savedTicket.getOrderCode())
                 .ticketId(savedTicket.getId())
                 .prepAreaId(prepArea.getId())
                 .orderType(savedTicket.getOrderType().name())
                 .tableName(savedTicket.getTableName())
                 .queueNo(savedTicket.getQueueNo())
                 .status(savedTicket.getStatus().name())
+                .sequenceNo(savedTicket.getSequenceNo())
+                .fallbackPrintRequired(triggerFallbackPrint)
+                .ticket(ticketSnapshot)
                 .hasSoundAlert(true)
                 .callCustomer(false)
-                .message("Phiếu chế biến mới " + savedTicket.getTicketNumber() + " vừa được gửi đến KDS!")
+                .message("Phiếu chế biến mới " + savedTicket.getTicketNumber() + " vừa được gửi đến " + prepArea.getAreaName() + "!")
                 .build());
+
+        if (triggerFallbackPrint) {
+            eventPublisher.publishEvent(KitchenRealtimeEvent.builder()
+                    .eventType("KDS_FALLBACK_PRINT_REQUIRED")
+                    .tenantId(tenantId)
+                    .branchId(branchId)
+                    .orderId(savedTicket.getOrderId())
+                    .orderCode(savedTicket.getOrderCode())
+                    .ticketId(savedTicket.getId())
+                    .prepAreaId(prepArea.getId())
+                    .orderType(savedTicket.getOrderType().name())
+                    .tableName(savedTicket.getTableName())
+                    .queueNo(savedTicket.getQueueNo())
+                    .fallbackPrintRequired(true)
+                    .ticket(ticketSnapshot)
+                    .hasSoundAlert(true)
+                    .message("KDS khu vực " + prepArea.getAreaName() + " đang offline — cần in phiếu dự phòng!")
+                    .build());
+        }
 
         return new KitchenDurableAck(request.getEventId(), true);
     }
@@ -233,7 +273,9 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
         List<KitchenTicket> scoped;
         if (scopeGuard.restrictedToAssignedStations(branchId)) {
             Set<UUID> stationIds = scopeGuard.stations(branchId, prepAreaId);
-            if (stationIds.isEmpty()) { return List.of(); }
+            if (stationIds.isEmpty()) {
+                return List.of();
+            }
             scoped = kitchenTicketRepository.findByTenantIdAndBranchIdAndPrepAreaIdInOrderByReceivedAtAsc(
                     TenantContextHolder.requireTenantId(), branchId, stationIds);
         } else {
@@ -246,6 +288,160 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
         List<KitchenTicket> tickets = scoped.stream()
                 .filter(t -> statuses == null || statuses.isEmpty() || statuses.contains(t.getStatus())).toList();
         return kitchenTicketMapper.toResponseList(tickets);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<KitchenTicketResponse> getTicketsByOrderId(UUID branchId, UUID orderId) {
+        List<KitchenTicket> tickets = kitchenTicketRepository.findByBranchIdAndOrderIdOrderByReceivedAtAsc(branchId, orderId);
+        return kitchenTicketMapper.toResponseList(tickets);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public KdsStationSyncResponse syncStationTickets(UUID branchId, UUID prepAreaId) {
+        PrepArea prepArea = prepAreaRepository.findByIdAndBranchId(prepAreaId, branchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Prep area not found: " + prepAreaId));
+
+        UUID kitchenOnlyUserId = resolveRestrictedKitchenStaffId();
+        if (kitchenOnlyUserId != null) {
+            boolean assigned = staffPrepAreaAssignmentRepository
+                    .existsByBranchIdAndUserIdAndPrepAreaId(branchId, kitchenOnlyUserId, prepAreaId);
+            if (!assigned) {
+                throw new ForbiddenException("Nhân viên bếp/bar không được phân công vào khu vực chế biến này (QĐ-11)");
+            }
+        }
+
+        List<KitchenTicketStatus> activeStatuses = List.of(
+                KitchenTicketStatus.QUEUED,
+                KitchenTicketStatus.IN_PROGRESS,
+                KitchenTicketStatus.READY
+        );
+        List<KitchenTicket> activeTickets = kitchenTicketRepository
+                .findActiveForStationSync(branchId, prepAreaId, activeStatuses);
+        List<KitchenTicketResponse> mapped = kitchenTicketMapper.toResponseList(activeTickets);
+
+        Long latestSeq = activeTickets.stream()
+                .map(KitchenTicket::getSequenceNo)
+                .filter(Objects::nonNull)
+                .max(Long::compareTo)
+                .orElse(0L);
+
+        UUID tenantId = TenantContextHolder.getTenantId() != null ? TenantContextHolder.getTenantId() : prepArea.getTenantId();
+        boolean online = stationHealthService.isStationOnline(tenantId, branchId, prepAreaId);
+
+        return KdsStationSyncResponse.builder()
+                .prepAreaId(prepArea.getId())
+                .prepAreaName(prepArea.getAreaName())
+                .kdsOnline(online)
+                .serverTimestamp(Instant.now())
+                .latestSequenceNo(latestSeq)
+                .totalActiveTickets(mapped.size())
+                .activeTickets(mapped)
+                .build();
+    }
+
+    @Override
+    @Transactional
+    public KitchenTicketItemResponse acknowledgeItemAlert(UUID branchId, UUID ticketItemId, UUID actorId) {
+        KitchenTicketItem item = kitchenTicketItemRepository.findByIdAndBranchId(ticketItemId, branchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Kitchen ticket item not found: " + ticketItemId));
+
+        Instant now = Instant.now();
+        item.setAlertAcknowledgedAt(now);
+        item.setAlertAcknowledgedBy(actorId != null ? actorId : SYSTEM_ACTOR_ID);
+        KitchenTicketItem savedItem = kitchenTicketItemRepository.save(item);
+
+        KitchenTicket ticket = item.getTicket();
+        List<KitchenTicketItem> siblings = kitchenTicketItemRepository.findByBranchIdAndTicketId(branchId, ticket.getId());
+        boolean stillHasUnacked = siblings.stream().anyMatch(s ->
+                (s.getStatus() == KitchenItemStatus.CANCELLED || s.isModified())
+                        && s.getAlertAcknowledgedAt() == null);
+        ticket.setHasUnacknowledgedAlert(stillHasUnacked);
+        kitchenTicketRepository.save(ticket);
+
+        eventPublisher.publishEvent(KitchenRealtimeEvent.builder()
+                .eventType("ALERT_ACKNOWLEDGED")
+                .tenantId(item.getTenantId())
+                .branchId(branchId)
+                .orderId(ticket.getOrderId())
+                .orderCode(ticket.getOrderCode())
+                .ticketId(ticket.getId())
+                .ticketItemId(savedItem.getId())
+                .orderItemId(savedItem.getOrderItemId())
+                .prepAreaId(ticket.getPrepAreaId())
+                .productName(savedItem.getProductName())
+                .status(savedItem.getStatus().name())
+                .hasSoundAlert(false)
+                .message("Đã xác nhận cảnh báo món " + savedItem.getProductName())
+                .build());
+
+        return kitchenTicketMapper.toItemResponse(savedItem);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public KdsStationHealthResponse recordStationHeartbeat(UUID branchId, UUID prepAreaId, String deviceId, String status) {
+        PrepArea prepArea = prepAreaRepository.findByIdAndBranchId(prepAreaId, branchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Prep area not found: " + prepAreaId));
+        UUID tenantId = TenantContextHolder.getTenantId() != null ? TenantContextHolder.getTenantId() : prepArea.getTenantId();
+        Instant heartbeatAt = stationHealthService.recordHeartbeat(tenantId, branchId, prepAreaId, deviceId, status);
+        int activeCount = stationHealthService.countActiveDevices(tenantId, branchId, prepAreaId);
+        boolean online = activeCount > 0;
+        return KdsStationHealthResponse.builder()
+                .prepAreaId(prepArea.getId())
+                .prepAreaName(prepArea.getAreaName())
+                .online(online)
+                .activeDeviceCount(activeCount)
+                .lastHeartbeatAt(heartbeatAt)
+                .fallbackPrintRecommended(!online)
+                .build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public KdsStationHealthResponse getStationHealth(UUID branchId, UUID prepAreaId) {
+        PrepArea prepArea = prepAreaRepository.findByIdAndBranchId(prepAreaId, branchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Prep area not found: " + prepAreaId));
+        UUID tenantId = TenantContextHolder.getTenantId() != null ? TenantContextHolder.getTenantId() : prepArea.getTenantId();
+        int activeCount = stationHealthService.countActiveDevices(tenantId, branchId, prepAreaId);
+        boolean online = activeCount > 0;
+        return KdsStationHealthResponse.builder()
+                .prepAreaId(prepArea.getId())
+                .prepAreaName(prepArea.getAreaName())
+                .online(online)
+                .activeDeviceCount(activeCount)
+                .lastHeartbeatAt(stationHealthService.getLastHeartbeatAt(tenantId, branchId, prepAreaId))
+                .fallbackPrintRecommended(!online)
+                .build();
+    }
+
+    private UUID resolveRestrictedKitchenStaffId() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || auth.getName() == null || auth.getAuthorities() == null) {
+            return null;
+        }
+        boolean hasBroadAccess = auth.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .anyMatch(r -> r.equals("ROLE_OWNER") || r.equals("OWNER")
+                        || r.equals("ROLE_MANAGER") || r.equals("MANAGER")
+                        || r.equals("ROLE_CASHIER") || r.equals("CASHIER")
+                        || r.equals("ROLE_WAITER") || r.equals("WAITER")
+                        || r.equals("ROLE_ADMIN"));
+        if (hasBroadAccess) {
+            return null;
+        }
+        boolean isKitchen = auth.getAuthorities().stream()
+                .map(GrantedAuthority::getAuthority)
+                .anyMatch(r -> r.equals("ROLE_KITCHEN") || r.equals("KITCHEN"));
+        if (!isKitchen) {
+            return null;
+        }
+        try {
+            return UUID.fromString(auth.getName());
+        } catch (IllegalArgumentException ex) {
+            return null;
+        }
     }
 
     @Override

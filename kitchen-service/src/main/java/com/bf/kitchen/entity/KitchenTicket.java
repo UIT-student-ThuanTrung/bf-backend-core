@@ -68,6 +68,12 @@ public class KitchenTicket extends BaseBranchEntity implements Persistable<UUID>
         if (this.receivedAt == null) {
             this.receivedAt = Instant.now();
         }
+        if (this.sequenceNo == null) {
+            this.sequenceNo = System.currentTimeMillis();
+        }
+        if ((this.orderCode == null || this.orderCode.isBlank()) && this.orderId != null) {
+            this.orderCode = "ORD-" + this.orderId.toString().substring(0, 8).toUpperCase();
+        }
     }
 
     @Column(name = "order_id", nullable = false)
@@ -85,6 +91,20 @@ public class KitchenTicket extends BaseBranchEntity implements Persistable<UUID>
 
     @Column(name = "ticket_number", length = 30)
     private String ticketNumber;
+
+    @Column(name = "order_code", length = 40)
+    private String orderCode;
+
+    @Column(name = "sequence_no")
+    private Long sequenceNo;
+
+    @Builder.Default
+    @Column(name = "fallback_print_triggered", nullable = false)
+    private boolean fallbackPrintTriggered = false;
+
+    @Builder.Default
+    @Column(name = "has_unacknowledged_alert", nullable = false)
+    private boolean hasUnacknowledgedAlert = false;
 
     @Builder.Default
     @Enumerated(EnumType.STRING)
@@ -148,24 +168,39 @@ public class KitchenTicket extends BaseBranchEntity implements Persistable<UUID>
         if (items == null || items.isEmpty()) {
             return;
         }
-        boolean allDoneOrCancelled = true;
+        boolean allCancelled = true;
+        boolean allServedOrCancelled = true;
+        boolean allDoneOrServedOrCancelled = true;
         boolean hasInProgress = false;
         boolean hasQueued = false;
 
         for (KitchenTicketItem item : items) {
             KitchenItemStatus s = item.getStatus();
+            if (s != KitchenItemStatus.CANCELLED) {
+                allCancelled = false;
+            }
             if (s == KitchenItemStatus.IN_PROGRESS) {
                 hasInProgress = true;
             } else if (s == KitchenItemStatus.QUEUED) {
                 hasQueued = true;
             }
+            if (s != KitchenItemStatus.SERVED && s != KitchenItemStatus.CANCELLED) {
+                allServedOrCancelled = false;
+            }
             if (s != KitchenItemStatus.DONE && s != KitchenItemStatus.SERVED && s != KitchenItemStatus.CANCELLED) {
-                allDoneOrCancelled = false;
+                allDoneOrServedOrCancelled = false;
             }
         }
 
         Instant now = Instant.now();
-        if (allDoneOrCancelled) {
+        if (allCancelled) {
+            this.status = KitchenTicketStatus.CANCELLED;
+        } else if (allServedOrCancelled) {
+            this.status = KitchenTicketStatus.SERVED;
+            if (this.servedAt == null) {
+                this.servedAt = now;
+            }
+        } else if (allDoneOrServedOrCancelled) {
             this.status = KitchenTicketStatus.READY;
             if (this.startedAt == null) {
                 this.startedAt = now;
