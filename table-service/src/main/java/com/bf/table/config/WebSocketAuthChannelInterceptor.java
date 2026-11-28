@@ -33,7 +33,7 @@ public class WebSocketAuthChannelInterceptor implements ExecutorChannelIntercept
     private final JwtDecoder decoder;
     private final AccessVerificationClient verification;
     private final WebSocketSessionLifecycle sessions;
-    private final ThreadPoolExecutor decoding=new ThreadPoolExecutor(2,2,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(8),
+    private final ThreadPoolExecutor decoding=new ThreadPoolExecutor(4,8,30,TimeUnit.SECONDS,new ArrayBlockingQueue<>(32),
         task->{Thread thread=new Thread(task,"table-ws-jwt");thread.setDaemon(true);return thread;},new ThreadPoolExecutor.AbortPolicy());
     @PreDestroy public void close() { decoding.shutdownNow(); }
 
@@ -78,7 +78,7 @@ public class WebSocketAuthChannelInterceptor implements ExecutorChannelIntercept
                 long started=System.nanoTime();
                 var pending=decoding.submit(()->decoder.decode(credentials.getFirst().substring(7).trim()));
                 Jwt jwt;
-                try { jwt=pending.get(250,TimeUnit.MILLISECONDS); }
+                try { jwt=pending.get(1000,TimeUnit.MILLISECONDS); }
                 catch(Exception failure) { pending.cancel(true);throw WebSocketSessionLifecycle.denied(); }
                 WebSocketSessionLifecycle.Identity identity = identityFrom(jwt);
                 checkScopeHeader(accessor, "X-Tenant-Id", identity.tenantId());
@@ -86,7 +86,7 @@ public class WebSocketAuthChannelInterceptor implements ExecutorChannelIntercept
                 checkScopeHeader(accessor, "X-User-Id", identity.userId());
                 String credential=credentials.getFirst().substring(7).trim();
                 long deadline=verification.verifyUntil(credential,"CONNECT","/ws/tables");
-                if(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started)>=1000 || !identity.expiresAt().isAfter(Instant.now())) throw WebSocketSessionLifecycle.denied();
+                if(TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started)>=2000 || !identity.expiresAt().isAfter(Instant.now())) throw WebSocketSessionLifecycle.denied();
                 sessions.authenticate(accessor.getSessionId(), identity, credential);
                 accessor.setUser(identity);
                 accessor.setHeader(ADMISSION_DEADLINE,Math.min(deadline,started+TimeUnit.SECONDS.toNanos(1)));

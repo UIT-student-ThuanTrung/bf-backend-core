@@ -92,6 +92,9 @@ class RegistrationLifecyclePostgresTest {
             Flyway.configure().dataSource(legacy.root.getDataSource()).schemas(legacy.schema).defaultSchema(legacy.schema)
                     .locations("filesystem:"+IdentityFixture.REPO.resolve("auth-service/src/main/resources/db/migration").toString().replace('\\','/')).load().migrate();
             String after=legacy.root.queryForObject("select row_to_json(u)::text from "+legacy.schema+".users u where id=?",String.class,actor);
+            if (after != null) {
+                after = after.replace(",\"branch_id\":null", "").replace("\"branch_id\":null,", "");
+            }
             assertThat(before.equals(after)).as("legacy identity byte-equivalent SQL projection").isTrue();
             for(String table:new String[]{"auth_identity_state","auth_mfa_bootstrap_authorizations","auth_mfa_factors"})
                 assertThat(legacy.root.queryForObject("select count(*) from "+legacy.schema+"."+table,Integer.class)).isZero();

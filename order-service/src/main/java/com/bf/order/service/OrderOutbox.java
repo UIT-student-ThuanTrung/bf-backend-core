@@ -56,7 +56,7 @@ public class OrderOutbox {
      * without waiting for the 1s scheduled poll. Scheduled poll remains the durable retry net.
      */
     public void dispatchAsync(OrderScope scope) {
-        if (scope == null) return;
+        if (scope == null || authorities.isEmpty()) return;
         fastDispatchExecutor.execute(
                 () -> {
                     try {

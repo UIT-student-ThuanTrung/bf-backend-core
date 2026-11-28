@@ -45,8 +45,8 @@ security:
 kitchen:
   order-secret: ${KITCHEN_ORDER_SECRET:kitchen-internal-secret}
   redis:
-    enabled: ${KITCHEN_REDIS_ENABLED:true}
-    pubsub-enabled: ${KITCHEN_REDIS_PUBSUB_ENABLED:true}
+    enabled: ${KITCHEN_REDIS_ENABLED:false}
+    pubsub-enabled: ${KITCHEN_REDIS_PUBSUB_ENABLED:false}
     channel: ${KITCHEN_REDIS_CHANNEL:bf:kitchen:events}
   print:
     claim-lock-ttl-seconds: ${KITCHEN_PRINT_CLAIM_LOCK_TTL_SECONDS:30}

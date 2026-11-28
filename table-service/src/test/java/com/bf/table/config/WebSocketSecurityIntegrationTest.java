@@ -120,7 +120,7 @@ class WebSocketSecurityIntegrationTest {
 
     @BeforeEach
     void observeBrokerAndLogs() {
-        when(accessVerification.verifyUntil(any(),any(),any())).thenAnswer(call->System.nanoTime()+1_000_000_000L);
+        when(accessVerification.verifyUntil(any(), any(), any())).thenAnswer(call -> System.nanoTime() + TimeUnit.MINUTES.toNanos(5));
         logs.start();
         ((Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME)).addAppender(logs);
         observer = new ExecutorChannelInterceptor() {

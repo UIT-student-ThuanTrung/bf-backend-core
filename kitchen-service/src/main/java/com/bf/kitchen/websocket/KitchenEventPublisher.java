@@ -49,21 +49,19 @@ public class KitchenEventPublisher {
             return;
         }
 
-        // NFR-11: Nếu Redis Pub/Sub được bật và sẵn sàng, fan-out tới tất cả instance kitchen-service.
-        // Nếu Redis offline hoặc bị tắt (local/test), tự động fallback phát trực tiếp qua SimpleBroker cục bộ.
+        // Luôn phân phối trực tiếp tới SimpleBroker cục bộ cho các kết nối hiện tại
+        deliverLocally(event);
+
+        // NFR-11: Nếu Redis Pub/Sub được bật và sẵn sàng, fan-out tới các instance kitchen-service khác
         if (redisPubSubEnabled && stringRedisTemplate != null) {
             try {
                 String payload = objectMapper.writeValueAsString(event);
                 stringRedisTemplate.convertAndSend(redisChannel, payload);
                 log.debug("[KITCHEN REDIS PUBSUB] Published {} to channel {}", event.getEventType(), redisChannel);
-                return;
             } catch (Exception ex) {
-                log.warn("[KITCHEN REDIS PUBSUB FALLBACK] Redis unavailable ({}), falling back to local WebSocket delivery",
-                        ex.getMessage());
+                log.warn("[KITCHEN REDIS PUBSUB] Redis publish failed: {}", ex.getMessage());
             }
         }
-
-        deliverLocally(event);
     }
 
     public void deliverLocally(KitchenRealtimeEvent event) {

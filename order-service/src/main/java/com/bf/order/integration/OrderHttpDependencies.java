@@ -207,26 +207,30 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         if (payloadItems.isEmpty()) {
             return Map.of();
         }
-        var routed =
-                call(
-                        "kitchen",
-                        "route-items",
-                        Map.of("items", payloadItems),
-                        RouteItemsResponse.class);
-        Map<UUID, UUID> resolved = new HashMap<>();
-        if (routed != null && routed.groups() != null) {
-            for (var group : routed.groups()) {
-                if (group.prepAreaId() == null || group.items() == null) {
-                    continue;
-                }
-                for (var item : group.items()) {
-                    if (item.orderItemId() != null) {
-                        resolved.put(item.orderItemId(), group.prepAreaId());
+        try {
+            var routed =
+                    call(
+                            "kitchen",
+                            "route-items",
+                            Map.of("items", payloadItems),
+                            RouteItemsResponse.class);
+            Map<UUID, UUID> resolved = new HashMap<>();
+            if (routed != null && routed.groups() != null) {
+                for (var group : routed.groups()) {
+                    if (group.prepAreaId() == null || group.items() == null) {
+                        continue;
+                    }
+                    for (var item : group.items()) {
+                        if (item.orderItemId() != null) {
+                            resolved.put(item.orderItemId(), group.prepAreaId());
+                        }
                     }
                 }
             }
+            return resolved;
+        } catch (Exception ex) {
+            return Map.of();
         }
-        return resolved;
     }
 
     public record DurableAck(UUID eventId, boolean durable) {}
