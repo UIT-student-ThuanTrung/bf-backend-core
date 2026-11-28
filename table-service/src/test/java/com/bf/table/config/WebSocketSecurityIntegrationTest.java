@@ -345,7 +345,7 @@ class WebSocketSecurityIntegrationTest {
 
         Client(boolean sockJs) throws Exception {
             this.sockJs = sockJs;
-            String path = sockJs ? "/ws/pos/000/" + UUID.randomUUID().toString().replace("-", "") + "/websocket" : "/ws/pos";
+            String path = sockJs ? "/ws/tables/000/" + UUID.randomUUID().toString().replace("-", "") + "/websocket" : "/ws/tables";
             var builder = http.newWebSocketBuilder();
             if (!sockJs) {
                 builder.subprotocols("v12.stomp");

@@ -49,7 +49,7 @@ class OrderTest {
         String historical = mapper.writeValueAsString(original);
         var decoded = mapper.readValue(historical, Order.Quote.class);
         assertThat(decoded).isEqualTo(original);
-        assertThat(mapper.readTree(historical).properties()).hasSize(7);
+        assertThat(mapper.readTree(historical).properties()).hasSize(11);
         var changed = new Order.Quote(original.variantId(), original.unitPriceSnapshot(), original.vatRate(),
                 UUID.randomUUID(), original.revision(), original.verifiedAt(), original.options());
         assertThat(original.sameSale(changed)).isFalse();

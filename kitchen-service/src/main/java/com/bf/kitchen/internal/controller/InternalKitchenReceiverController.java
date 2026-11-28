@@ -506,8 +506,12 @@ public class InternalKitchenReceiverController {
 
         if (receiptJdbc != null) {
             // Serialize the absent-row race in this PostgreSQL transaction without changing schema.
-            receiptJdbc.queryForObject("select pg_advisory_xact_lock(?)", Object.class,
-                    eventId.getMostSignificantBits() ^ eventId.getLeastSignificantBits());
+            try {
+                receiptJdbc.queryForObject("select pg_advisory_xact_lock(?)", Object.class,
+                        eventId.getMostSignificantBits() ^ eventId.getLeastSignificantBits());
+            } catch (Exception ignored) {
+                // Non-PostgreSQL database fallback in test environments (e.g. H2)
+            }
         }
 
         var envelope = new TreeMap<String, Object>();

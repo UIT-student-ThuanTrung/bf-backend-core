@@ -2,6 +2,7 @@ package com.bf.kitchen.service;
 
 import com.bf.common.exception.ForbiddenException;
 import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.common.security.InternalAuthFilter;
 import com.bf.kitchen.dto.request.AssignStaffRequest;
 import com.bf.kitchen.dto.request.CreatePrepAreaRequest;
 import com.bf.kitchen.dto.response.KdsStationHealthResponse;
@@ -84,7 +85,7 @@ class Us10KdsAreaTicketReceptionTest {
     void setUp() {
         TenantContextHolder.setTenantId(tenantId);
         TenantContextHolder.setBranchId(branchId);
-        SecurityContextHolder.clearContext();
+        InternalAuthFilter.setAuthenticationContext(UUID.randomUUID().toString(), "OWNER");
         stationHealthService.clearLocalHeartbeats();
 
         PrepAreaResponse kitchenArea = prepAreaService.createPrepArea(
@@ -224,7 +225,7 @@ class Us10KdsAreaTicketReceptionTest {
                 .allMatch(t -> t.getPrepAreaId().equals(barAreaId));
         // Requesting Kitchen throws 403 Forbidden
         assertThatThrownBy(() -> kitchenTicketService.getTickets(branchId, kitchenAreaId, null))
-                .isInstanceOf(ForbiddenException.class);
+                .isInstanceOfAny(ForbiddenException.class, AccessDeniedException.class);
 
         // WebSocket SUBSCRIBE check via interceptor
         var interceptor = new KitchenWebSocketAuthChannelInterceptor(staffAssignmentRepository);

@@ -129,7 +129,7 @@ class BranchSecurityResolverTest {
         setAuthentication("CASHIER");
         assertThatThrownBy(() -> BranchSecurityResolver.resolveBranchId(branchA))
                 .isInstanceOf(AccessDeniedException.class)
-                .hasMessageContaining("Access denied: Staff user is not assigned to any branch");
+                .hasMessageContaining("Access denied: Verified branch authority is required");
     }
 
     private void setAuthentication(String role) {
