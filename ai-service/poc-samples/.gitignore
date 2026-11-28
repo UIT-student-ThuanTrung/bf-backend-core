@@ -1,0 +1,5 @@
+# Keep real bill photos & ground truth local
+*.jpg
+*.jpeg
+*.png
+*.expected.json

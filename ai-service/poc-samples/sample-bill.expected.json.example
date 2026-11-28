@@ -1,0 +1,18 @@
+{
+  "supplierName": "Công ty TNHH Thực Phẩm ABC",
+  "totalAmount": 325000,
+  "lines": [
+    {
+      "rawName": "Sữa tươi không đường Vinamilk 1L",
+      "quantity": 5,
+      "unitPrice": 35000,
+      "lineTotal": 175000
+    },
+    {
+      "rawName": "Đường cát trắng Biên Hòa",
+      "quantity": 6,
+      "unitPrice": 25000,
+      "lineTotal": 150000
+    }
+  ]
+}
