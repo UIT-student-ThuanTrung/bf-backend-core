@@ -26,6 +26,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -84,13 +86,13 @@ class PasswordResetTokenServiceTest {
                 .used(false)
                 .build();
 
-        when(passwordResetTokenRepository.findByTokenHashAndUsedFalseAndExpiresAtAfter(eq(tokenHash), any(Instant.class)))
-                .thenReturn(Optional.of(existingToken));
+        when(passwordResetTokenRepository.lockByTokenHash(tokenHash)).thenReturn(Optional.of(existingToken));
+        when(passwordResetTokenRepository.consumeIfUsable(existingToken.getId(), existingToken.getUserId(), tokenHash)).thenReturn(1);
 
-        PasswordResetToken validated = passwordResetTokenService.validateToken(rawToken);
+        UUID validated = passwordResetTokenService.consumeToken(rawToken);
 
         assertThat(validated).isNotNull();
-        assertThat(validated.getUserId()).isEqualTo(testUser.getId());
+        assertThat(validated).isEqualTo(testUser.getId());
     }
 
     @Test
@@ -99,10 +101,9 @@ class PasswordResetTokenServiceTest {
         String rawToken = "invalid-or-expired-token";
         String tokenHash = PasswordResetTokenServiceImpl.hashToken(rawToken);
 
-        when(passwordResetTokenRepository.findByTokenHashAndUsedFalseAndExpiresAtAfter(eq(tokenHash), any(Instant.class)))
-                .thenReturn(Optional.empty());
+        when(passwordResetTokenRepository.lockByTokenHash(tokenHash)).thenReturn(Optional.empty());
 
-        assertThatThrownBy(() -> passwordResetTokenService.validateToken(rawToken))
+        assertThatThrownBy(() -> passwordResetTokenService.consumeToken(rawToken))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("Invalid or expired password reset link");
     }
@@ -110,25 +111,27 @@ class PasswordResetTokenServiceTest {
     @Test
     @DisplayName("Xác thực token: Ném BadRequestException khi rawToken rỗng")
     void testValidateToken_BlankRawToken() {
-        assertThatThrownBy(() -> passwordResetTokenService.validateToken(""))
+        assertThatThrownBy(() -> passwordResetTokenService.consumeToken(""))
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("Invalid or expired password reset link");
     }
 
     @Test
-    @DisplayName("Đánh dấu token đã dùng: set used=true và usedAt")
-    void testMarkTokenUsed() {
-        PasswordResetToken token = PasswordResetToken.builder()
-                .id(UUID.randomUUID())
-                .userId(testUser.getId())
-                .used(false)
-                .build();
+    void usedOrExpiredTokenCannotConsume() {
+        String raw = "used-or-expired";
+        String hash = PasswordResetTokenServiceImpl.hashToken(raw);
+        PasswordResetToken token = PasswordResetToken.builder().id(UUID.randomUUID()).userId(testUser.getId()).build();
+        when(passwordResetTokenRepository.lockByTokenHash(hash)).thenReturn(Optional.of(token));
+        when(passwordResetTokenRepository.consumeIfUsable(token.getId(), token.getUserId(), hash)).thenReturn(0);
+        assertThatThrownBy(() -> passwordResetTokenService.consumeToken(raw))
+                .isInstanceOf(BadRequestException.class).hasMessage("Invalid or expired password reset link");
+        verify(passwordResetTokenRepository, never()).save(any());
+    }
 
-        passwordResetTokenService.markTokenUsed(token);
-
-        assertThat(token.isUsed()).isTrue();
-        assertThat(token.getUsedAt()).isNotNull();
-        verify(passwordResetTokenRepository).save(token);
+    @Test
+    void nullTokenCannotConsume() {
+        assertThatThrownBy(() -> passwordResetTokenService.consumeToken(null)).isInstanceOf(BadRequestException.class);
+        verifyNoInteractions(passwordResetTokenRepository);
     }
 
     @Test

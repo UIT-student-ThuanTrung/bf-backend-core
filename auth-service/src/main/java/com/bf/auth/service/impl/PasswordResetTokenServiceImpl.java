@@ -10,6 +10,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -18,6 +19,7 @@ import java.security.SecureRandom;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
+import java.util.UUID;
 
 /**
  * Triển khai dịch vụ sinh và xác thực Password Reset Token theo OWASP Token Hashing Pattern.
@@ -64,26 +66,21 @@ public class PasswordResetTokenServiceImpl implements PasswordResetTokenService 
     }
 
     @Override
-    @Transactional(readOnly = true)
-    public PasswordResetToken validateToken(String rawToken) {
+    @Transactional(propagation = Propagation.MANDATORY)
+    public UUID consumeToken(String rawToken) {
         if (rawToken == null || rawToken.isBlank()) {
             throw new BadRequestException("Invalid or expired password reset link");
         }
 
         String tokenHash = hashToken(rawToken);
 
-        return passwordResetTokenRepository
-                .findByTokenHashAndUsedFalseAndExpiresAtAfter(tokenHash, Instant.now())
+        PasswordResetToken token = passwordResetTokenRepository.lockByTokenHash(tokenHash)
                 .orElseThrow(() -> new BadRequestException("Invalid or expired password reset link"));
-    }
-
-    @Override
-    @Transactional
-    public void markTokenUsed(PasswordResetToken token) {
-        token.setUsed(true);
-        token.setUsedAt(Instant.now());
-        passwordResetTokenRepository.save(token);
-        log.info("Password reset token '{}' marked as used for user ID '{}'", token.getId(), token.getUserId());
+        if (passwordResetTokenRepository.consumeIfUsable(token.getId(), token.getUserId(), tokenHash) != 1) {
+            throw new BadRequestException("Invalid or expired password reset link");
+        }
+        // The managed entity is read-only in this operation; never save it over the native CAS.
+        return token.getUserId();
     }
 
     @Override

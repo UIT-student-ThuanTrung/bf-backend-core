@@ -194,6 +194,27 @@ class RepositoryConsistencyTests(unittest.TestCase):
         self.assertIn("dependsOn 'contractTest'", catalog)
         self.assertEqual(selector.CONSUMERS, {"catalog-service": {"api-gateway"}})
 
+    def test_reset_workflow_and_fresh_task_wiring(self):
+        workflow = (ROOT / ".github/workflows/auth-reset.yml").read_text(encoding="utf-8")
+        for path in ["auth-service/**", "api-gateway/**", "common-library/**", "build.gradle",
+                     "settings.gradle", "gradle.properties", "gradlew", "gradlew.bat", "gradle/**",
+                     "infra/test-required-auth-reset.ps1", "infra/tests/test-required-auth-reset.ps1",
+                     "infra/test-required-auth-revocation.ps1", "infra/tests/test-required-auth-revocation.ps1",
+                     "infra/test-required-postgres.ps1", "infra/tests/test-required-postgres.ps1",
+                     ".github/scripts/verify_auth_reset_results.py", ".github/scripts/tests/test_auth_reset_verification.py",
+                     ".github/scripts/tests/test_affected_modules.py", ".github/workflows/auth-reset.yml"]:
+            self.assertIn(f"      - '{path}'", workflow)
+        self.assertIn("run: ./infra/test-required-auth-reset.ps1 -DockerPath docker", workflow)
+        self.assertNotIn("-Baseline", workflow)
+        self.assertNotIn("continue-on-error", workflow)
+        self.assertIn("if-no-files-found: error", workflow)
+        build = (ROOT / "auth-service/build.gradle").read_text(encoding="utf-8")
+        reset = build.split("tasks.register('passwordResetProvidersPostgresTest', Test)", 1)[1]
+        for guard in ["failOnNoMatchingTests = true", "failOnNoDiscoveredTests = true",
+                      "outputs.upToDateWhen { false }", "outputs.doNotCacheIf", "result.skippedTestCount != 0",
+                      "dependsOn ':auth-service:bootJar', ':api-gateway:bootJar'"]:
+            self.assertIn(guard, reset)
+
     def test_workflow_filters_and_selector_wiring(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         filters = workflow.split("          filters: |\n", 1)[1].split("\n      - name:", 1)[0]
