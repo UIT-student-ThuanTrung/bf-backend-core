@@ -9,7 +9,6 @@ import com.bf.auth.dto.response.SwitchTenantResponse;
 import com.bf.auth.dto.response.TenantSummaryResponse;
 import com.bf.auth.dto.response.UserSummaryResponse;
 import com.bf.auth.dto.response.ValidateResetTokenResponse;
-import com.bf.auth.entity.PasswordResetToken;
 import com.bf.auth.entity.Tenant;
 import com.bf.auth.entity.User;
 import com.bf.auth.entity.enums.TenantStatus;
@@ -219,19 +218,16 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
     public void resetPassword(ResetPasswordRequest request) {
         log.info("Processing password reset with token");
 
-        // 1. Xác thực raw token (kiểm tra hash, used = false, chưa hết hạn)
-        PasswordResetToken resetToken = passwordResetTokenService.validateToken(request.token());
+        // Consume before any password mutation, in this same physical transaction.
+        UUID userId = passwordResetTokenService.consumeToken(request.token());
 
         // 2. Lấy thông tin User sở hữu token
-        User user = userRepository.findById(resetToken.getUserId())
+        User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found associated with reset token"));
 
         // 3. Cập nhật mật khẩu mới được băm BCrypt
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
         userRepository.save(user);
-
-        // 4. Đánh dấu token đã được sử dụng (chỉ dùng 1 lần)
-        passwordResetTokenService.markTokenUsed(resetToken);
 
         // 5. THU HỒI TOÀN BỘ PHIÊN ĐĂNG NHẬP CŨ TRÊN GATEWAY & AUTH-SERVICE
         tokenRevocationService.revokeAllUserTokens(user.getId());
