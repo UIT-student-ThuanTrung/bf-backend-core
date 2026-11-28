@@ -8,6 +8,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.UUID;
 
@@ -27,10 +29,24 @@ public class TableRealtimePublisher {
         String destination = String.format("/topic/tenants/%s/branches/%s/tables", tableData.tenantId(), tableData.branchId());
         TableStatusChangedMessage message = TableStatusChangedMessage.of(tableData);
 
+        if (TransactionSynchronizationManager.isActualTransactionActive()) {
+            if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+                log.warn("[STOMP PUBLISH] Skipped status notification: active transaction has no commit synchronization");
+                return;
+            }
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() { sendTableChange(destination, message); }
+            });
+            return;
+        }
+        sendTableChange(destination, message);
+    }
+
+    private void sendTableChange(String destination, TableStatusChangedMessage message) {
         try {
             messagingTemplate.convertAndSend(destination, message);
             log.info("[STOMP PUBLISH] Broadcasted table change for table {} ({}) to {}",
-                    tableData.tableCode(), tableData.status(), destination);
+                    message.data().tableCode(), message.data().status(), destination);
         } catch (Exception ex) {
             log.error("[STOMP PUBLISH] Failed to broadcast message to {}: {}", destination, ex.getMessage(), ex);
         }

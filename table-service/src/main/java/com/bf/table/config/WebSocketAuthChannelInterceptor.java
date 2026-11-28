@@ -1,172 +1,111 @@
 package com.bf.table.config;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
+import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ChannelInterceptor;
 import org.springframework.messaging.support.MessageHeaderAccessor;
-import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtException;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
-import java.util.Base64;
-import java.util.Map;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
-/**
- * Interceptor an ninh kiểm soát kết nối và đăng ký kênh STOMP theo tiêu chuẩn AC-06:
- * - Khi CONNECT: Trích xuất và xác thực định danh (tenantId, branchId, userId).
- * - Khi SUBSCRIBE: Ngăn chặn tuyệt đối hành vi nghe lén kênh của Tenant hoặc Branch khác.
- */
+/** Authenticates a transport once, then authorizes a branch-bound, subscription-only feed. */
 @Component
-@Slf4j
 public class WebSocketAuthChannelInterceptor implements ChannelInterceptor {
+    private final JwtDecoder decoder;
+    private final WebSocketSessionLifecycle sessions;
 
-    public static final String SESSION_TENANT_ID = "SESSION_TENANT_ID";
-    public static final String SESSION_BRANCH_ID = "SESSION_BRANCH_ID";
-    public static final String SESSION_USER_ID = "SESSION_USER_ID";
-
-    // Regex topic chuẩn: /topic/tenants/{tenantId}/branches/{branchId}/tables
-    private static final Pattern TABLE_TOPIC_PATTERN = Pattern.compile(
-            "^/topic/tenants/([0-9a-fA-F\\-]+)/branches/([0-9a-fA-F\\-]+)/tables.*$");
-
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    public WebSocketAuthChannelInterceptor(@Qualifier("tableWebSocketJwtDecoder") JwtDecoder decoder,
+                                          WebSocketSessionLifecycle sessions) {
+        this.decoder = decoder;
+        this.sessions = sessions;
+    }
 
     @Override
     public Message<?> preSend(Message<?> message, MessageChannel channel) {
-        StompHeaderAccessor accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
-        if (accessor == null) {
+        if (SimpMessageHeaderAccessor.getMessageType(message.getHeaders()) == SimpMessageType.HEARTBEAT) {
             return message;
         }
-
-        StompCommand command = accessor.getCommand();
-
-        if (StompCommand.CONNECT.equals(command)) {
-            handleConnect(accessor);
-        } else if (StompCommand.SUBSCRIBE.equals(command)) {
-            handleSubscribe(accessor);
+        StompHeaderAccessor accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
+        if (accessor == null) {
+            throw WebSocketSessionLifecycle.denied();
         }
-
-        return message;
-    }
-
-    private void handleConnect(StompHeaderAccessor accessor) {
-        String tenantHeader = accessor.getFirstNativeHeader("X-Tenant-Id");
-        String branchHeader = accessor.getFirstNativeHeader("X-Branch-Id");
-        String userHeader = accessor.getFirstNativeHeader("X-User-Id");
-        String authHeader = accessor.getFirstNativeHeader("Authorization");
-
-        UUID tenantId = null;
-        UUID branchId = null;
-        String userId = userHeader;
-
-        // Ưu tiên trích xuất từ JWT token nếu có
-        if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            String token = authHeader.substring(7).trim();
-            try {
-                String[] parts = token.split("\\.");
-                if (parts.length >= 2) {
-                    byte[] decoded = Base64.getUrlDecoder().decode(parts[1]);
-                    JsonNode claims = objectMapper.readTree(new String(decoded, StandardCharsets.UTF_8));
-
-                    if (claims.has("tenantId")) {
-                        tenantId = UUID.fromString(claims.get("tenantId").asText());
-                    } else if (claims.has("tenant_id")) {
-                        tenantId = UUID.fromString(claims.get("tenant_id").asText());
-                    }
-
-                    if (claims.has("branchId")) {
-                        branchId = UUID.fromString(claims.get("branchId").asText());
-                    } else if (claims.has("branch_id")) {
-                        branchId = UUID.fromString(claims.get("branch_id").asText());
-                    }
-
-                    if (claims.has("userId")) {
-                        userId = claims.get("userId").asText();
-                    } else if (claims.has("sub")) {
-                        userId = claims.get("sub").asText();
-                    }
+        // Remove credentials before a framework error can render message headers to logs.
+        List<String> credentials = new ArrayList<>();
+        for (String header : new ArrayList<>(accessor.toNativeHeaderMap().keySet())) {
+            if ("Authorization".equalsIgnoreCase(header)) {
+                List<String> values = accessor.getNativeHeader(header);
+                accessor.removeNativeHeader(header);
+                if (values == null || values.stream().anyMatch(Objects::isNull)) {
+                    throw WebSocketSessionLifecycle.denied();
                 }
-            } catch (Exception ex) {
-                log.warn("[STOMP AUTH] Could not parse claims from Bearer token: {}", ex.getMessage());
+                credentials.addAll(values);
             }
         }
-
-        // Fallback từ các Header tường minh nếu có
-        if (tenantId == null && tenantHeader != null && !tenantHeader.isBlank()) {
+        StompCommand command = accessor.getCommand();
+        if (command == StompCommand.DISCONNECT) {
+            sessions.forget(accessor.getSessionId());
+            return message;
+        }
+        if (command == StompCommand.CONNECT || command == StompCommand.STOMP) {
+            if (credentials.size() != 1 || !credentials.getFirst().startsWith("Bearer ")) {
+                throw WebSocketSessionLifecycle.denied();
+            }
             try {
-                tenantId = UUID.fromString(tenantHeader.trim());
-            } catch (IllegalArgumentException ignored) {}
-        }
-
-        if (branchId == null && branchHeader != null && !branchHeader.isBlank()) {
-            try {
-                branchId = UUID.fromString(branchHeader.trim());
-            } catch (IllegalArgumentException ignored) {}
-        }
-
-        Map<String, Object> sessionAttributes = accessor.getSessionAttributes();
-        if (sessionAttributes != null) {
-            if (tenantId != null) {
-                sessionAttributes.put(SESSION_TENANT_ID, tenantId);
-            }
-            if (branchId != null) {
-                sessionAttributes.put(SESSION_BRANCH_ID, branchId);
-            }
-            if (userId != null) {
-                sessionAttributes.put(SESSION_USER_ID, userId);
+                Jwt jwt = decoder.decode(credentials.getFirst().substring(7).trim());
+                WebSocketSessionLifecycle.Identity identity = identityFrom(jwt);
+                checkScopeHeader(accessor, "X-Tenant-Id", identity.tenantId());
+                checkScopeHeader(accessor, "X-Branch-Id", identity.branchId());
+                checkScopeHeader(accessor, "X-User-Id", identity.userId());
+                sessions.authenticate(accessor.getSessionId(), identity);
+                accessor.setUser(identity);
+                return message;
+            } catch (JwtException | IllegalArgumentException failure) {
+                throw WebSocketSessionLifecycle.denied();
             }
         }
-
-        log.info("[STOMP AUTH] Client connected: user={}, tenant={}, branch={}", userId, tenantId, branchId);
+        WebSocketSessionLifecycle.Identity identity = sessions.requireIdentity(accessor.getSessionId());
+        if (command == StompCommand.SUBSCRIBE && identity.permits(accessor.getDestination())) {
+            accessor.setUser(identity);
+            return message;
+        }
+        if (command == StompCommand.UNSUBSCRIBE) {
+            return message;
+        }
+        throw WebSocketSessionLifecycle.denied();
     }
 
-    private void handleSubscribe(StompHeaderAccessor accessor) {
-        String destination = accessor.getDestination();
-        if (destination == null) {
-            return;
+    static WebSocketSessionLifecycle.Identity identityFrom(Jwt jwt) {
+        Instant expires = jwt.getExpiresAt();
+        if (expires == null || !expires.isAfter(Instant.now())) {
+            throw new IllegalArgumentException("Expired WebSocket identity");
         }
+        return new WebSocketSessionLifecycle.Identity(uuid(jwt.getClaims().get("sub")),
+                uuid(jwt.getClaims().get("tenant_id")), uuid(jwt.getClaims().get("branch_id")), expires);
+    }
 
-        Matcher matcher = TABLE_TOPIC_PATTERN.matcher(destination);
-        if (!matcher.matches()) {
-            // Không phải topic bàn ăn, cho phép qua
-            return;
+    private static UUID uuid(Object value) {
+        if (!(value instanceof String text) || !text.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) {
+            throw new IllegalArgumentException("Invalid WebSocket scope");
         }
+        return UUID.fromString(text);
+    }
 
-        String topicTenantIdStr = matcher.group(1);
-        String topicBranchIdStr = matcher.group(2);
-
-        Map<String, Object> sessionAttributes = accessor.getSessionAttributes();
-        UUID sessionTenantId = sessionAttributes != null ? (UUID) sessionAttributes.get(SESSION_TENANT_ID) : null;
-        UUID sessionBranchId = sessionAttributes != null ? (UUID) sessionAttributes.get(SESSION_BRANCH_ID) : null;
-
-        if (sessionTenantId == null || sessionBranchId == null) {
-            log.warn("[STOMP SECURITY] Denied subscription to {}: Missing authenticated tenant or branch context in session", destination);
-            throw new AccessDeniedException("Access denied: Connection session is missing valid Tenant or Branch identifier.");
+    private static void checkScopeHeader(StompHeaderAccessor accessor, String name, UUID expected) {
+        List<String> values = accessor.getNativeHeader(name);
+        if (values != null && (values.size() != 1 || !expected.equals(uuid(values.getFirst())))) {
+            throw WebSocketSessionLifecycle.denied();
         }
-
-        UUID topicTenantId;
-        UUID topicBranchId;
-        try {
-            topicTenantId = UUID.fromString(topicTenantIdStr);
-            topicBranchId = UUID.fromString(topicBranchIdStr);
-        } catch (IllegalArgumentException ex) {
-            throw new AccessDeniedException("Invalid topic destination.");
-        }
-
-        // AC-06: Kiểm tra nghiêm ngặt phân lập Tenant và Branch
-        if (!sessionTenantId.equals(topicTenantId) || !sessionBranchId.equals(topicBranchId)) {
-            log.warn("[STOMP SECURITY] Blocked unauthorized subscription! Session(tenant={}, branch={}) tried to subscribe Topic(tenant={}, branch={})",
-                    sessionTenantId, sessionBranchId, topicTenantId, topicBranchId);
-            throw new AccessDeniedException("Channel access denied: You do not have permission to subscribe to tables for this Tenant/Branch (AC-06).");
-        }
-
-        log.debug("[STOMP SECURITY] Approved subscription to {}", destination);
     }
 }

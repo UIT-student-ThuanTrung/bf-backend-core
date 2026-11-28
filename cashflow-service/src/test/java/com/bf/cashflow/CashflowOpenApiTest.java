@@ -6,22 +6,50 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.HashSet;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import static org.assertj.core.api.Assertions.*;
+import tools.jackson.databind.json.JsonMapper;
 
-@SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT,properties={"spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration","spring.flyway.enabled=false","cashflow.inventory-secret=test-cashflow-export-only"})
+import static org.assertj.core.api.Assertions.assertThat;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "server.address=127.0.0.1",
+        "spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
+        "spring.flyway.enabled=false", "cashflow.inventory-secret=test-cashflow-export-only"
+})
 class CashflowOpenApiTest {
     @MockitoBean ReceiptExpenseService service;
     @MockitoBean CashShiftService shiftService;
     @Value("${local.server.port}") int port;
-    @Test void exportsActualCashflowConsumerContract()throws Exception{
-        try(var client=HttpClient.newHttpClient()){
-            var response=client.send(HttpRequest.newBuilder(URI.create("http://localhost:"+port+"/v3/api-docs")).GET().build(),HttpResponse.BodyHandlers.ofString());assertThat(response.statusCode()).isEqualTo(200);
-            var doc=tools.jackson.databind.json.JsonMapper.builder().build().readTree(response.body());assertThat(doc.at("/paths/~1internal~1receipt-expenses/post").isMissingNode()).isFalse();
-            String output=System.getProperty("cashflow.openapi.output");if(output!=null)Files.writeString(Path.of(output),response.body());
+
+    @Test
+    void exportsActualCashflowConsumerContract() throws Exception {
+        try (var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build()) {
+            var response = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v3/api-docs"))
+                    .timeout(Duration.ofSeconds(15)).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(response.statusCode()).isEqualTo(200);
+            var doc = JsonMapper.builder().build().readTree(response.body());
+            assertThat(doc.at("/paths/~1internal~1receipt-expenses/post").isMissingNode()).isFalse();
+            for (String endpoint : Set.of("~1api~1v1~1shifts~1current/get", "~1api~1v1~1shifts~1open/post",
+                    "~1api~1v1~1shifts~1{shiftId}~1close/post", "~1internal~1cashflow~1verify-shift/post")) {
+                assertThat(doc.at("/paths/" + endpoint + "/responses/200").isMissingNode()).as(endpoint).isFalse();
+            }
+            Set<String> scopeHeaders = new HashSet<>();
+            for (var parameter : doc.at("/paths/~1api~1v1~1shifts~1current/get/parameters")) {
+                if (Set.of("X-Tenant-Id", "X-Branch-Id").contains(parameter.path("name").asText())) {
+                    assertThat(parameter.path("in").asText()).isEqualTo("header");
+                    assertThat(parameter.path("required").asBoolean()).isTrue();
+                    scopeHeaders.add(parameter.path("name").asText());
+                }
+            }
+            assertThat(scopeHeaders).containsExactlyInAnyOrder("X-Tenant-Id", "X-Branch-Id");
+            String output = System.getProperty("cashflow.openapi.output");
+            if (output != null) Files.writeString(Path.of(output), response.body());
         }
     }
 }

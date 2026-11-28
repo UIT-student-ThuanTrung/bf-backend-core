@@ -25,11 +25,14 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.math.BigDecimal;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -94,35 +97,67 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
 
     @Override
     public Order.Quote quote(ItemInput input) {
-        var quote = call("catalog", "sales-quote", input, Order.Quote.class);
-        if (!input.variantId().equals(quote.variantId())
-                || input.optionItemIds().size() != quote.options().size()
+        var scope = OrderScopeContext.require();
+        UUID request = UUID.randomUUID();
+        var facts = call("catalog", "sales-quote-v2", new CatalogRequest(2, request, scope.tenantId(), scope.branchId(),
+                input.variantId(), input.quantity(), input.optionItemIds(), input.note()), CatalogFacts.class, true);
+        if (facts.schemaVersion()!=2 || !request.equals(facts.requestId()) || !scope.tenantId().equals(facts.tenantId())
+                || !scope.branchId().equals(facts.branchId()) || facts.productId()==null || facts.categoryId()==null
+                || facts.unitPriceSnapshot()==null || facts.vatRate()==null || facts.revision()==null || facts.verifiedAt()==null
+                || !input.variantId().equals(facts.variantId()) || facts.options()==null || facts.options().stream().anyMatch(Objects::isNull)
+                || input.optionItemIds().size() != facts.options().size()
                 || !new HashSet<>(input.optionItemIds())
                         .equals(
-                                quote.options().stream()
+                                facts.options().stream()
                                         .map(Order.Option::optionItemId)
                                         .collect(Collectors.toSet())))
             throw new OrderFailure(503, "INVALID_CATALOG_QUOTE");
-        return quote;
+        UUID itemKey = UUID.randomUUID(), routingRequest = UUID.randomUUID();
+        var routed = call("kitchen", "route-items-v2", new RouteRequest(2, routingRequest, scope.tenantId(), scope.branchId(),
+                List.of(new RouteItem(itemKey, facts.productId(), facts.categoryId()))), RouteResponse.class, true);
+        if (routed.schemaVersion()!=2 || !routingRequest.equals(routed.requestId()) || !scope.tenantId().equals(routed.tenantId())
+                || !scope.branchId().equals(routed.branchId()) || routed.items()==null || routed.items().size()!=1)
+            throw new OrderFailure(503,"INVALID_KITCHEN_ROUTE");
+        var route = routed.items().getFirst();
+        if (route==null || !itemKey.equals(route.itemKey()) || !facts.productId().equals(route.productId())
+                || !facts.categoryId().equals(route.categoryId()) || route.prepAreaId()==null
+                || !List.of("PRODUCT", "CATEGORY", "DEFAULT").contains(route.matchedBy()))
+            throw new OrderFailure(503,"INVALID_KITCHEN_ROUTE");
+        try {
+            return new Order.Quote(facts.variantId(), facts.unitPriceSnapshot(), facts.vatRate(), route.prepAreaId(),
+                    facts.revision(), facts.verifiedAt(), facts.options());
+        } catch (OrderFailure | IllegalArgumentException failure) {
+            throw new OrderFailure(503, "INVALID_CATALOG_QUOTE");
+        }
     }
+
+    private record CatalogRequest(int schemaVersion, UUID requestId, UUID tenantId, UUID branchId, UUID variantId,
+                                  int quantity, List<UUID> optionItemIds, String note) {}
+    private record CatalogFacts(int schemaVersion, UUID requestId, UUID tenantId, UUID branchId, UUID productId,
+                                UUID categoryId, UUID variantId, BigDecimal unitPriceSnapshot,
+                                BigDecimal vatRate, String revision, Instant verifiedAt, List<Order.Option> options) {}
+    private record RouteItem(UUID itemKey, UUID productId, UUID categoryId) {}
+    private record RouteRequest(int schemaVersion, UUID requestId, UUID tenantId, UUID branchId, List<RouteItem> items) {}
+    private record RouteResult(UUID itemKey, UUID productId, UUID categoryId, UUID prepAreaId, String matchedBy) {}
+    private record RouteResponse(int schemaVersion, UUID requestId, UUID tenantId, UUID branchId, List<RouteResult> items) {}
 
     @Override
     public RecipeReferenceSet references(Order.Item item) {
-        var refs =
-                call(
-                        "recipe",
-                        "reference-set",
-                        Map.of(
-                                "variantId",
-                                item.quote().variantId(),
-                                "optionItemIds",
-                                item.quote().options().stream()
-                                        .map(Order.Option::optionItemId)
-                                        .toList()),
-                        RecipeReferenceSet.class);
-        refs.requireVariant(item.quote().variantId());
-        return refs;
+        var scope = OrderScopeContext.require();
+        var requestId = UUID.randomUUID();
+        var selected = item.quote().options().stream().map(Order.Option::optionItemId).toList();
+        try {
+            var refs = call("recipe", "reference-set-v2", new ReferenceRequest(2, requestId, scope.tenantId(),
+                    scope.branchId(), item.quote().variantId(), selected), RecipeReferenceSet.class, true);
+            refs.requireV2(requestId, scope.tenantId(), scope.branchId(), item.quote().variantId(), selected);
+            return refs;
+        } catch (IllegalArgumentException | NullPointerException invalid) {
+            throw new OrderFailure(503, "INVALID_RECIPE_REFERENCE_CAPTURE");
+        }
     }
+
+    private record ReferenceRequest(int schemaVersion, UUID requestId, UUID tenantId, UUID branchId,
+                                    UUID variantId, List<UUID> optionItemIds) {}
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record RoutedItem(UUID orderItemId) {}
@@ -135,19 +170,23 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
 
     @Override
     public Map<UUID, UUID> resolvePrepAreas(List<Order.Item> items) {
-        if (items == null || items.isEmpty()) return Map.of();
+        if (items == null || items.isEmpty()) {
+            return Map.of();
+        }
         String endpoint = environment.getProperty("order.dependencies.kitchen.route-items-url", "");
         String secret = environment.getProperty("order.dependencies.kitchen.secret", "");
         if (endpoint.isBlank() || secret.isBlank()) {
             return Map.of();
         }
-        List<Map<String, Object>> payloadItems = new java.util.ArrayList<>();
+        List<Map<String, Object>> payloadItems = new ArrayList<>();
         for (var item : items) {
             UUID prodId = item.quote().productId();
             if (prodId == null) {
                 prodId = item.quote().variantId();
             }
-            if (prodId == null) continue;
+            if (prodId == null) {
+                continue;
+            }
             var entry = new HashMap<String, Object>();
             entry.put("orderItemId", item.orderItemId());
             entry.put("productId", prodId);
@@ -177,7 +216,9 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         Map<UUID, UUID> resolved = new HashMap<>();
         if (routed != null && routed.groups() != null) {
             for (var group : routed.groups()) {
-                if (group.prepAreaId() == null || group.items() == null) continue;
+                if (group.prepAreaId() == null || group.items() == null) {
+                    continue;
+                }
                 for (var item : group.items()) {
                     if (item.orderItemId() != null) {
                         resolved.put(item.orderItemId(), group.prepAreaId());
@@ -217,15 +258,20 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         } else {
             action = "receive";
         }
-        var ack = call(target.toLowerCase(Locale.ROOT), action, payload, DurableAck.class);
+        boolean routedService = "KITCHEN".equals(target) && ("receive".equals(action) || "receive-takeaway".equals(action));
+        var ack = call(target.toLowerCase(Locale.ROOT), action, payload, DurableAck.class, routedService);
         if (!ack.durable() || !eventId.equals(ack.eventId()))
             throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
     }
 
     private <T> T call(String owner, String action, Object body, Class<T> type) {
+        return call(owner, action, body, type, false);
+    }
+
+    private <T> T call(String owner, String action, Object body, Class<T> type, boolean service) {
         String prefix = "order.dependencies." + owner;
         String endpoint = environment.getProperty(prefix + "." + action + "-url", "");
-        String secret = environment.getProperty(prefix + ".secret", "");
+        String secret = environment.getProperty(prefix + (service ? ".service-credential" : ".secret"), "");
         if (endpoint.isBlank() || secret.isBlank())
             throw new OrderFailure(503, "DEPENDENCY_NOT_CONFIGURED");
         URI uri;
@@ -238,6 +284,13 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         } catch (IllegalArgumentException ex) {
             throw new OrderFailure(503, "DEPENDENCY_CONFIGURATION_INVALID");
         }
+        if (service && !"https".equals(uri.getScheme())) {
+            boolean qa = environment.getProperty("bf.service-trust.allow-loopback-http", Boolean.class, false)
+                    && "isolated-qa".equals(environment.getProperty("bf.service-trust.environment"))
+                    && environment.getProperty("bf.service-trust.qa-run-id",System.getenv("BF_QA_RUN_ID")==null ? "" : System.getenv("BF_QA_RUN_ID")).matches("[a-f0-9]{32}")
+                    && List.of("127.0.0.1", "localhost", "::1", "[::1]").contains(uri.getHost());
+            if (!qa) throw new OrderFailure(503,"DEPENDENCY_CONFIGURATION_INVALID");
+        }
         var request =
                 HttpRequest.newBuilder(uri)
                         .timeout(
@@ -248,7 +301,7 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                                                 3000)))
                         .header("Content-Type", "application/json");
         try {
-            var outgoing = headers.forTarget(secret);
+            var outgoing = service ? headers.forServiceTarget(secret) : headers.forTarget(secret);
             // Cashflow authenticates a service credential and explicit scope at its ingress.
             // Its shared servlet filter interprets X-User-Id as a Gateway impersonation
             // attempt. No Cashflow owner operation consumes an Order user's identity.
@@ -266,19 +319,39 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                                                     json.writeValueAsString(body)))
                                     .build(),
                             HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() < 200 || response.statusCode() >= 300)
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                if (service) {
+                    if (response.statusCode()==401 || response.statusCode()==403)
+                        throw new OrderFailure(response.statusCode(), "SERVICE_AUTHORIZATION_REJECTED");
+                    var error = json.readTree(response.body()).path("errors").path("errorCode").asText();
+                    if ("recipe".equals(owner)) {
+                        if ((response.statusCode() == 400 || response.statusCode() == 404)
+                                && List.of("INVALID_REFERENCE_SELECTION", "REFERENCE_OWNER_NOT_FOUND", "INVALID_REFERENCE_REQUEST").contains(error))
+                            throw new OrderFailure(response.statusCode(), error);
+                        if (response.statusCode() == 503 && List.of("REFERENCE_METADATA_INVALID", "SERVICE_TRUST_UNAVAILABLE").contains(error))
+                            throw new OrderFailure(503, error);
+                        throw new OrderFailure(503, "RECIPE_REFERENCE_UNAVAILABLE");
+                    }
+                    if (response.statusCode()==409 && List.of("ROUTING_NOT_CONFIGURED","ROUTING_AMBIGUOUS",
+                            "LEGACY_REPLAY_RECONCILIATION_REQUIRED","EVENT_CONTENT_CONFLICT").contains(error))
+                        throw new OrderFailure(409,error);
+                    throw new OrderFailure(503,"ROUTING_UNAVAILABLE");
+                }
                 throw new OrderFailure(503, "DEPENDENCY_REJECTED_REQUEST");
+            }
             var envelope = json.readTree(response.body());
             if (!envelope.path("success").asBoolean()
                     || envelope.path("data").isMissingNode()
                     || envelope.path("data").isNull())
-                throw new OrderFailure(503, "DEPENDENCY_INVALID_RESPONSE");
+                throw new OrderFailure(503, "recipe".equals(owner) ? "REFERENCE_METADATA_INVALID" : "DEPENDENCY_INVALID_RESPONSE");
             return json.treeToValue(envelope.path("data"), type);
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
             throw new OrderFailure(503, "DEPENDENCY_INTERRUPTED");
-        } catch (IOException | JacksonException ex) {
-            throw new OrderFailure(503, "DEPENDENCY_UNAVAILABLE");
+        } catch (JacksonException ex) {
+            throw new OrderFailure(503, "recipe".equals(owner) ? "REFERENCE_METADATA_INVALID" : service ? "ROUTING_UNAVAILABLE" : "DEPENDENCY_UNAVAILABLE");
+        } catch (IOException ex) {
+            throw new OrderFailure(503, service ? ("recipe".equals(owner) ? "RECIPE_REFERENCE_UNAVAILABLE" : "ROUTING_UNAVAILABLE") : "DEPENDENCY_UNAVAILABLE");
         }
     }
 

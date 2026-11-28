@@ -30,12 +30,16 @@ import com.bf.table.service.TableService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
@@ -285,22 +289,38 @@ public class TableServiceImpl implements TableService {
         return response;
     }
 
+    private UUID verifiedLockActor() {
+        var authentication = SecurityContextHolder.getContext().getAuthentication();
+        Set<String> roles = Set.of("ROLE_OWNER", "ROLE_MANAGER", "ROLE_CASHIER", "ROLE_WAITER");
+        if (TenantContextHolder.getTenantId() == null || TenantContextHolder.getBranchId() == null
+                || TenantContextHolder.isSystemScope() || authentication == null || !authentication.isAuthenticated()
+                || authentication instanceof AnonymousAuthenticationToken
+                || authentication.getAuthorities().stream().noneMatch(a -> roles.contains(a.getAuthority()))) {
+            throw new AccessDeniedException("Verified user and tenant/branch required for table locks");
+        }
+        try { return UUID.fromString(authentication.getName()); }
+        catch (IllegalArgumentException invalidActor) { throw new AccessDeniedException("Verified user UUID required"); }
+    }
+
     @Override
     public TableLockResponse lockTable(UUID tableId, TableLockRequest request, UUID branchId) {
+        UUID actor = verifiedLockActor();
         UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
-        DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
+        DiningTable table = diningTableRepository.findByIdAndTenantIdAndBranchId(
+                        tableId, TenantContextHolder.requireTenantId(), effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Dining table not found: " + tableId));
-
-        return tableLockService.acquireLock(tableId, request.lockedBy(), table.getTenantId(), effectiveBranchId);
+        // lockedBy stays on the wire for compatibility; it never establishes ownership.
+        return tableLockService.acquireLock(tableId, actor.toString(), table.getTenantId(), effectiveBranchId);
     }
 
     @Override
     public void unlockTable(UUID tableId, String lockedBy, UUID branchId) {
+        UUID actor = verifiedLockActor();
         UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
-        DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
+        DiningTable table = diningTableRepository.findByIdAndTenantIdAndBranchId(
+                        tableId, TenantContextHolder.requireTenantId(), effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Dining table not found: " + tableId));
-
-        tableLockService.releaseLock(tableId, lockedBy, table.getTenantId(), effectiveBranchId);
+        tableLockService.releaseLock(tableId, actor.toString(), table.getTenantId(), effectiveBranchId);
     }
 
     @Override

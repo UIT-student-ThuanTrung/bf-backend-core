@@ -20,6 +20,8 @@ public interface DiningTableRepository extends JpaRepository<DiningTable, UUID> 
 
     Optional<DiningTable> findByIdAndBranchId(UUID id, UUID branchId);
 
+    Optional<DiningTable> findByIdAndTenantIdAndBranchId(UUID id, UUID tenantId, UUID branchId);
+
     boolean existsByBranchIdAndTableCode(UUID branchId, String tableCode);
 
     boolean existsByBranchIdAndAreaIdAndStatusNotAndIsActiveTrue(UUID branchId, UUID areaId, TableStatus status);

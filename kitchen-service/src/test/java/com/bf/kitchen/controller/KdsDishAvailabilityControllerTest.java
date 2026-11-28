@@ -1,6 +1,7 @@
 package com.bf.kitchen.controller;
 
 import com.bf.kitchen.dto.request.MarkDishOutOfStockRequest;
+import com.bf.common.multitenancy.TenantContextFilter;
 import com.bf.kitchen.dto.response.DishAvailabilityResponse;
 import com.bf.kitchen.dto.response.PrepAreaDishStatusResponse;
 import com.bf.kitchen.service.KdsDishAvailabilityService;
@@ -53,6 +54,7 @@ class KdsDishAvailabilityControllerTest {
     void setUp() {
         mockMvc = MockMvcBuilders
                 .webAppContextSetup(context)
+                .addFilters(context.getBean(TenantContextFilter.class))
                 .apply(springSecurity())
                 .build();
     }

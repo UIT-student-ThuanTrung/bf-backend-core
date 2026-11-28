@@ -29,6 +29,7 @@ import com.bf.kitchen.repository.KitchenTicketRepository;
 import com.bf.kitchen.repository.PrepAreaRepository;
 import com.bf.kitchen.repository.StaffPrepAreaAssignmentRepository;
 import com.bf.kitchen.service.KdsStationHealthService;
+import com.bf.kitchen.security.KitchenScopeGuard;
 import com.bf.kitchen.service.KitchenTicketService;
 import com.bf.kitchen.websocket.KitchenEventPublisher;
 import com.bf.kitchen.websocket.KitchenRealtimeEvent;
@@ -45,7 +46,13 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -55,6 +62,7 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
     private static final int UNDO_WINDOW_SECONDS = 30;
     private static final UUID SYSTEM_ACTOR_ID = UUID.fromString("00000000-0000-0000-0000-000000000000");
 
+    private final KitchenScopeGuard scopeGuard;
     private final KitchenTicketRepository kitchenTicketRepository;
     private final KitchenTicketItemRepository kitchenTicketItemRepository;
     private final KitchenStatusHistoryRepository kitchenStatusHistoryRepository;
@@ -262,33 +270,23 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
     @Override
     @Transactional(readOnly = true)
     public List<KitchenTicketResponse> getTickets(UUID branchId, UUID prepAreaId, List<KitchenTicketStatus> statuses) {
-        UUID kitchenOnlyUserId = resolveRestrictedKitchenStaffId();
-        if (kitchenOnlyUserId != null) {
-            if (prepAreaId != null) {
-                boolean assigned = staffPrepAreaAssignmentRepository
-                        .existsByBranchIdAndUserIdAndPrepAreaId(branchId, kitchenOnlyUserId, prepAreaId);
-                if (!assigned) {
-                    throw new ForbiddenException("Nhân viên bếp/bar không được phân công vào khu vực chế biến này (QĐ-11)");
-                }
-            } else {
-                List<UUID> assignedAreaIds = staffPrepAreaAssignmentRepository
-                        .findByBranchIdAndUserId(branchId, kitchenOnlyUserId)
-                        .stream()
-                        .map(StaffPrepAreaAssignment::getPrepArea)
-                        .filter(Objects::nonNull)
-                        .map(PrepArea::getId)
-                        .distinct()
-                        .toList();
-                if (assignedAreaIds.isEmpty()) {
-                    return List.of();
-                }
-                List<KitchenTicket> assignedTickets = kitchenTicketRepository
-                        .findTicketsByPrepAreaIdsWithFilter(branchId, assignedAreaIds, statuses);
-                return kitchenTicketMapper.toResponseList(assignedTickets);
+        List<KitchenTicket> scoped;
+        if (scopeGuard.restrictedToAssignedStations(branchId)) {
+            Set<UUID> stationIds = scopeGuard.stations(branchId, prepAreaId);
+            if (stationIds.isEmpty()) {
+                return List.of();
             }
+            scoped = kitchenTicketRepository.findByTenantIdAndBranchIdAndPrepAreaIdInOrderByReceivedAtAsc(
+                    TenantContextHolder.requireTenantId(), branchId, stationIds);
+        } else {
+            if (prepAreaId != null) {
+                scopeGuard.station(branchId, prepAreaRepository.findByIdAndBranchId(prepAreaId, branchId)
+                        .orElseThrow(() -> new ResourceNotFoundException("Preparation area not found")));
+            }
+            scoped = kitchenTicketRepository.findScopedTickets(TenantContextHolder.requireTenantId(), branchId, prepAreaId);
         }
-
-        List<KitchenTicket> tickets = kitchenTicketRepository.findTicketsWithFilter(branchId, prepAreaId, statuses);
+        List<KitchenTicket> tickets = scoped.stream()
+                .filter(t -> statuses == null || statuses.isEmpty() || statuses.contains(t.getStatus())).toList();
         return kitchenTicketMapper.toResponseList(tickets);
     }
 
@@ -449,8 +447,10 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
     @Override
     @Transactional(readOnly = true)
     public KitchenTicketResponse getTicketById(UUID branchId, UUID ticketId) {
-        KitchenTicket ticket = kitchenTicketRepository.findByIdAndBranchId(ticketId, branchId)
+        scopeGuard.actor(branchId, "OWNER", "MANAGER", "KITCHEN", "CASHIER", "WAITER");
+        KitchenTicket ticket = kitchenTicketRepository.findByIdAndTenantIdAndBranchId(ticketId, TenantContextHolder.requireTenantId(), branchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Kitchen ticket not found: " + ticketId));
+        scopeGuard.ticket(branchId, ticket);
         return kitchenTicketMapper.toResponse(ticket);
     }
 
@@ -458,9 +458,11 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
     @Transactional
     public KitchenTicketItemResponse transitionItemStatus(
             UUID branchId, UUID ticketItemId, KitchenItemStatus targetStatus, UUID actorId, String actorName) {
+        actorId = scopeGuard.actor(branchId, "OWNER", "MANAGER", "KITCHEN");
 
-        KitchenTicketItem item = kitchenTicketItemRepository.findByIdAndBranchId(ticketItemId, branchId)
+        KitchenTicketItem item = kitchenTicketItemRepository.findByIdAndTenantIdAndBranchId(ticketItemId, TenantContextHolder.requireTenantId(), branchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Kitchen ticket item not found: " + ticketItemId));
+        scopeGuard.item(branchId, item);
 
         KitchenItemStatus currentStatus = item.getStatus();
         if (currentStatus == KitchenItemStatus.SERVED || currentStatus == KitchenItemStatus.CANCELLED) {
@@ -518,7 +520,7 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
 
         // Evaluate overall ticket status
         KitchenTicket ticket = item.getTicket();
-        List<KitchenTicketItem> siblingItems = kitchenTicketItemRepository.findByBranchIdAndTicketId(branchId, ticket.getId());
+        List<KitchenTicketItem> siblingItems = kitchenTicketItemRepository.findByTenantIdAndBranchIdAndTicketId(TenantContextHolder.requireTenantId(), branchId, ticket.getId());
 
         boolean allItemsDone = siblingItems.stream().allMatch(sib ->
                 sib.getStatus() == KitchenItemStatus.DONE
@@ -598,8 +600,10 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
     @Override
     @Transactional
     public UndoItemStatusResponse undoItemStatus(UUID branchId, UUID ticketItemId, UUID actorId, String actorName) {
-        KitchenTicketItem item = kitchenTicketItemRepository.findByIdAndBranchId(ticketItemId, branchId)
+        actorId = scopeGuard.actor(branchId, "OWNER", "MANAGER", "KITCHEN");
+        KitchenTicketItem item = kitchenTicketItemRepository.findByIdAndTenantIdAndBranchId(ticketItemId, TenantContextHolder.requireTenantId(), branchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Kitchen ticket item not found: " + ticketItemId));
+        scopeGuard.item(branchId, item);
 
         KitchenItemStatus previousStatus = item.getPreviousStatus();
         if (previousStatus == null) {
@@ -641,7 +645,7 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
 
         // Roll back ticket status accurately based on sibling items
         KitchenTicket ticket = item.getTicket();
-        List<KitchenTicketItem> siblings = kitchenTicketItemRepository.findByBranchIdAndTicketId(branchId, ticket.getId());
+        List<KitchenTicketItem> siblings = kitchenTicketItemRepository.findByTenantIdAndBranchIdAndTicketId(TenantContextHolder.requireTenantId(), branchId, ticket.getId());
 
         boolean allQueued = siblings.stream().allMatch(s ->
                 s.getStatus() == KitchenItemStatus.QUEUED || s.getStatus() == KitchenItemStatus.CANCELLED);
@@ -712,8 +716,10 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
     @Override
     @Transactional
     public KitchenTicketItemResponse markItemServed(UUID branchId, UUID ticketItemId, UUID actorId, String actorName) {
-        KitchenTicketItem item = kitchenTicketItemRepository.findByIdAndBranchId(ticketItemId, branchId)
+        actorId = scopeGuard.actor(branchId, "OWNER", "MANAGER", "KITCHEN", "CASHIER", "WAITER");
+        KitchenTicketItem item = kitchenTicketItemRepository.findByIdAndTenantIdAndBranchId(ticketItemId, TenantContextHolder.requireTenantId(), branchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Kitchen ticket item not found: " + ticketItemId));
+        scopeGuard.item(branchId, item);
 
         if (item.getStatus() != KitchenItemStatus.DONE) {
             throw new BadRequestException("Only items in DONE status can be marked as SERVED. Current status: " + item.getStatus());
@@ -743,7 +749,7 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
 
         // Check if all items in ticket are served
         KitchenTicket ticket = item.getTicket();
-        List<KitchenTicketItem> siblings = kitchenTicketItemRepository.findByBranchIdAndTicketId(branchId, ticket.getId());
+        List<KitchenTicketItem> siblings = kitchenTicketItemRepository.findByTenantIdAndBranchIdAndTicketId(TenantContextHolder.requireTenantId(), branchId, ticket.getId());
         boolean allServed = siblings.stream().allMatch(s -> s.getStatus() == KitchenItemStatus.SERVED || s.getStatus() == KitchenItemStatus.CANCELLED);
         if (allServed && ticket.getStatus() != KitchenTicketStatus.SERVED) {
             ticket.setStatus(KitchenTicketStatus.SERVED);
@@ -776,11 +782,13 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
     @Override
     @Transactional
     public KitchenTicketResponse markTicketServed(UUID branchId, UUID ticketId, UUID actorId, String actorName) {
-        KitchenTicket ticket = kitchenTicketRepository.findByIdAndBranchId(ticketId, branchId)
+        actorId = scopeGuard.actor(branchId, "OWNER", "MANAGER", "KITCHEN", "CASHIER", "WAITER");
+        KitchenTicket ticket = kitchenTicketRepository.findByIdAndTenantIdAndBranchId(ticketId, TenantContextHolder.requireTenantId(), branchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Kitchen ticket not found: " + ticketId));
+        scopeGuard.ticket(branchId, ticket);
 
         Instant now = Instant.now();
-        List<KitchenTicketItem> items = kitchenTicketItemRepository.findByBranchIdAndTicketId(branchId, ticketId);
+        List<KitchenTicketItem> items = kitchenTicketItemRepository.findByTenantIdAndBranchIdAndTicketId(TenantContextHolder.requireTenantId(), branchId, ticketId);
         for (KitchenTicketItem item : items) {
             if (item.getStatus() != KitchenItemStatus.SERVED && item.getStatus() != KitchenItemStatus.CANCELLED) {
                 item.setPreviousStatus(item.getStatus());
@@ -830,8 +838,10 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
     @Override
     @Transactional
     public PrintTicketResponse printTicket(UUID branchId, UUID ticketId, boolean isReprint) {
-        KitchenTicket ticket = kitchenTicketRepository.findByIdAndBranchId(ticketId, branchId)
+        scopeGuard.actor(branchId, "OWNER", "MANAGER", "KITCHEN", "CASHIER");
+        KitchenTicket ticket = kitchenTicketRepository.findByIdAndTenantIdAndBranchId(ticketId, TenantContextHolder.requireTenantId(), branchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Kitchen ticket not found: " + ticketId));
+        scopeGuard.ticket(branchId, ticket);
 
         Instant now = Instant.now();
         ticket.setPrintedAt(now);
@@ -856,7 +866,7 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
         sb.append(String.format("%-4s %-20s\n", "SL", "TÊN MÓN"));
         sb.append("--------------------------------\n");
 
-        List<KitchenTicketItem> items = kitchenTicketItemRepository.findByBranchIdAndTicketId(branchId, ticket.getId());
+        List<KitchenTicketItem> items = kitchenTicketItemRepository.findByTenantIdAndBranchIdAndTicketId(TenantContextHolder.requireTenantId(), branchId, ticket.getId());
         for (KitchenTicketItem item : items) {
             String name = item.getProductName() != null ? item.getProductName() : "Món";
             sb.append(String.format("%-4d %-20s\n", item.getQuantity(), name));
@@ -890,7 +900,16 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
     @Override
     @Transactional(readOnly = true)
     public KitchenMetricsSummary getMetricsSummary(UUID branchId) {
-        List<KitchenTicket> tickets = kitchenTicketRepository.findTicketsWithFilter(branchId, null, null);
+        scopeGuard.actor(branchId, "OWNER", "MANAGER", "KITCHEN");
+        List<KitchenTicket> tickets;
+        if (scopeGuard.restrictedToAssignedStations(branchId)) {
+            Set<UUID> stationIds = scopeGuard.stations(branchId, null);
+            tickets = stationIds.isEmpty() ? List.of() : kitchenTicketRepository
+                    .findByTenantIdAndBranchIdAndPrepAreaIdInOrderByReceivedAtAsc(
+                            TenantContextHolder.requireTenantId(), branchId, stationIds);
+        } else {
+            tickets = kitchenTicketRepository.findScopedTickets(TenantContextHolder.requireTenantId(), branchId, null);
+        }
 
         long queued = 0;
         long inProgress = 0;

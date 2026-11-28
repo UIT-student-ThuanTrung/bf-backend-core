@@ -3,18 +3,75 @@ package com.bf.recipe.versioned;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.recipe.client.config.TenantHeaderInterceptor;
 import com.bf.recipe.exception.ServiceUnavailableException;
-import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
-import java.util.*;
-import static org.assertj.core.api.Assertions.*;
-import static org.springframework.test.web.client.match.MockRestRequestMatchers.*;
-import static org.springframework.test.web.client.response.MockRestResponseCreators.*;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetSocketAddress;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.springframework.test.util.ReflectionTestUtils;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.anything;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
+import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withResourceNotFound;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withServerError;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
 class RecipeOwnerClientTest {
+    @Test void verifiedOwnerUsesIndependentServiceTransportAndChecksCorrelation() throws Exception {
+        assertThat(System.getenv("BF_QA_RUN_ID")).as("owned test-worker loopback fixture identity")
+                .matches("[a-f0-9]{32}");
+        var json = new ObjectMapper().findAndRegisterModules();
+        var tamper = new AtomicBoolean();
+        var http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        UUID branch = UUID.randomUUID(), product = UUID.randomUUID();
+        http.createContext("/owner-context", exchange -> {
+            var request = json.readTree(exchange.getRequestBody().readAllBytes());
+            assertThat(exchange.getRequestHeaders().getFirst("Authorization")).isEqualTo("Bearer " + "R".repeat(43));
+            assertThat(exchange.getRequestHeaders().getFirst("X-User-Id")).isNull();
+            assertThat(exchange.getRequestHeaders().getFirst("X-Internal-Secret")).isNull();
+            var owner = Map.of("ownerType", "PRODUCT_VARIANT", "ownerId", id, "productId", product,
+                    "active", true, "allowedOptionItemIds", List.of(), "optionGroups", List.of());
+            var frame = Map.of("schemaVersion", 2, "requestId", tamper.get() ? UUID.randomUUID().toString() : request.path("requestId").asText(),
+                    "tenantId", tenant, "branchId", branch, "selectedOptionItemIds", List.of(), "owner", owner);
+            byte[] body = json.writeValueAsBytes(Map.of("success", true, "data", frame));
+            exchange.sendResponseHeaders(200, body.length); exchange.getResponseBody().write(body); exchange.close();
+        });
+        http.start();
+        try {
+            configureReference("http://127.0.0.1:" + http.getAddress().getPort() + "/owner-context", true);
+            assertThat(client.verified(tenant, branch, id, List.of()).ownerId()).isEqualTo(id);
+            tamper.set(true);
+            assertThatThrownBy(() -> client.verified(tenant, branch, id, List.of())).hasMessage("REFERENCE_METADATA_INVALID");
+        } finally { http.stop(0); }
+    }
+
+    @Test void verifiedOwnerNeverFallsBackToLegacyEmployeeProfile() {
+        assertThatThrownBy(() -> client.verified(tenant, UUID.randomUUID(), id, List.of())).hasMessage("DEPENDENCY_NOT_CONFIGURED");
+        configureReference("http://127.0.0.1:1/owner", false);
+        assertThatThrownBy(() -> client.verified(tenant, UUID.randomUUID(), id, List.of())).hasMessage("DEPENDENCY_CONFIGURATION_INVALID");
+        configureReference("http://127.0.0.1:1/owner", true);
+        ReflectionTestUtils.setField(client, "environment", "production");
+        assertThatThrownBy(() -> client.verified(tenant, UUID.randomUUID(), id, List.of())).hasMessage("DEPENDENCY_CONFIGURATION_INVALID");
+    }
+
+    private void configureReference(String url, boolean qa) {
+        ReflectionTestUtils.setField(client, "referenceUrl", url);
+        ReflectionTestUtils.setField(client, "referenceCredential", "R".repeat(43));
+        ReflectionTestUtils.setField(client, "environment", "isolated-qa");
+        ReflectionTestUtils.setField(client, "loopbackQa", qa);
+    }
     MockRestServiceServer server;
     RecipeOwnerClient client;
     UUID tenant=UUID.randomUUID(), id=UUID.randomUUID(), user=UUID.randomUUID();

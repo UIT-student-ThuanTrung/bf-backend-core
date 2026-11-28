@@ -22,7 +22,42 @@ dependencies {
 }
 
 tasks.named('test') {
+    exclude 'com/bf/auth/identity/*PostgresTest.class'
     if (project.hasProperty('authOpenApiOutput')) {
         systemProperty 'auth.openapi.output', project.property('authOpenApiOutput')
+    }
+}
+
+['mfaLifecyclePostgresTest': 'com.bf.auth.identity.MfaLifecyclePostgresTest',
+ 'registrationLifecyclePostgresTest': 'com.bf.auth.identity.RegistrationLifecyclePostgresTest',
+ 'identityProvidersTest': 'com.bf.auth.identity.IdentityLifecycleProvidersPostgresTest'].each { taskName, testClass ->
+    tasks.register(taskName, Test) {
+        group = 'verification'
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        useJUnitPlatform()
+        filter {
+            includeTestsMatching testClass
+            if (taskName == 'identityProvidersTest' && System.getenv('AUTH_IDENTITY_SLICE') == 'Registration') {
+                excludeTestsMatching 'com.bf.auth.identity.IdentityLifecycleProvidersPostgresTest.mfa*'
+            }
+            failOnNoMatchingTests = true
+        }
+        failOnNoDiscoveredTests = true
+        maxParallelForks = 1
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf('Identity security evidence must be fresh') { true }
+        if (taskName == 'identityProvidersTest') { dependsOn ':auth-service:bootJar', ':api-gateway:bootJar' }
+        doFirst {
+            if (!(System.getenv('BF_QA_RUN_ID') ==~ /[a-f0-9]{32}/)
+                || !(System.getenv('AUTH_TEST_JDBC_URL') ==~ /jdbc:postgresql:\/\/127[.]0[.]0[.]1:[0-9]+\/auth_identity_test/)) {
+                throw new GradleException('Use the owned Auth identity QA harness.')
+            }
+        }
+        afterSuite { descriptor, result ->
+            if (descriptor.parent == null && (result.testCount == 0 || result.failedTestCount != 0 || result.skippedTestCount != 0)) {
+                throw new GradleException('Required identity suite must discover tests with zero failures/skips.')
+            }
+        }
     }
 }

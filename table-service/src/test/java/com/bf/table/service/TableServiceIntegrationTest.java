@@ -333,8 +333,8 @@ class TableServiceIntegrationTest {
     }
 
     @Test
-    @DisplayName("Security: Allow cross-branch access when OWNER requests different branch")
-    void shouldAllowCrossBranchAccess_WhenOwnerRequestsDifferentBranch() {
+    @DisplayName("Security: OWNER requires server-established target branch authority")
+    void shouldRequireVerifiedBranchAuthority_WhenOwnerRequestsDifferentBranch() {
         // Authenticated as OWNER (tenant-level admin)
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken("owner-user", null,
@@ -343,7 +343,10 @@ class TableServiceIntegrationTest {
 
         UUID anotherBranchId = UUID.randomUUID();
 
-        // Calling with anotherBranchId should succeed for OWNER
+        assertThatThrownBy(() -> tableService.getOverview(anotherBranchId)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> areaService.getAreas(anotherBranchId)).isInstanceOf(AccessDeniedException.class);
+        TenantContextHolder.setBranchId(anotherBranchId);
+        // Positive after a server-established target branch scope, not the role alone.
         TableOverviewResponse overview = tableService.getOverview(anotherBranchId);
         assertThat(overview).isNotNull();
         assertThat(overview.branchId()).isEqualTo(anotherBranchId);

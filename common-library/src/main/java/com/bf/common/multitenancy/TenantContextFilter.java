@@ -29,34 +29,34 @@ public class TenantContextFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request,
                                     HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-        String tenantHeaderValue = request.getHeader(TENANT_HEADER);
-        String branchHeaderValue = request.getHeader(BRANCH_HEADER);
-
-        if (tenantHeaderValue != null && !tenantHeaderValue.isBlank()) {
-            try {
-                UUID tenantId = UUID.fromString(tenantHeaderValue.trim());
-                TenantContextHolder.setTenantId(tenantId);
-                log.debug("TenantContextHolder bound with tenantId: {} from header {}", tenantId, TENANT_HEADER);
-            } catch (IllegalArgumentException ex) {
-                log.warn("Invalid format for header '{}': {}", TENANT_HEADER, tenantHeaderValue);
-                response.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid " + TENANT_HEADER + " format. Must be a valid UUID.");
-                return;
-            }
-        }
-
-        if (branchHeaderValue != null && !branchHeaderValue.isBlank()) {
-            try {
-                UUID branchId = UUID.fromString(branchHeaderValue.trim());
-                TenantContextHolder.setBranchId(branchId);
-                log.debug("TenantContextHolder bound with branchId: {} from header {}", branchId, BRANCH_HEADER);
-            } catch (IllegalArgumentException ex) {
-                log.warn("Invalid format for header '{}': {}", BRANCH_HEADER, branchHeaderValue);
-                response.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid " + BRANCH_HEADER + " format. Must be a valid UUID.");
-                return;
-            }
-        }
-
         try {
+            String tenantHeaderValue = request.getHeader(TENANT_HEADER);
+            String branchHeaderValue = request.getHeader(BRANCH_HEADER);
+
+            if (tenantHeaderValue != null && !tenantHeaderValue.isBlank()) {
+                try {
+                    UUID tenantId = UUID.fromString(tenantHeaderValue.trim());
+                    TenantContextHolder.setTenantId(tenantId);
+                    log.debug("TenantContextHolder bound with tenantId: {} from header {}", tenantId, TENANT_HEADER);
+                } catch (IllegalArgumentException ex) {
+                    log.warn("Invalid format for header '{}': {}", TENANT_HEADER, tenantHeaderValue);
+                    response.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid " + TENANT_HEADER + " format. Must be a valid UUID.");
+                    return;
+                }
+            }
+
+            if (branchHeaderValue != null && !branchHeaderValue.isBlank()) {
+                try {
+                    UUID branchId = UUID.fromString(branchHeaderValue.trim());
+                    TenantContextHolder.setBranchId(branchId);
+                    log.debug("TenantContextHolder bound with branchId: {} from header {}", branchId, BRANCH_HEADER);
+                } catch (IllegalArgumentException ex) {
+                    log.warn("Invalid format for header '{}': {}", BRANCH_HEADER, branchHeaderValue);
+                    response.sendError(HttpServletResponse.SC_BAD_REQUEST, "Invalid " + BRANCH_HEADER + " format. Must be a valid UUID.");
+                    return;
+                }
+            }
+
             filterChain.doFilter(request, response);
         } finally {
             TenantContextHolder.clear();

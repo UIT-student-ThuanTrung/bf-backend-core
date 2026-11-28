@@ -6,6 +6,7 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-data-redis'
     implementation 'org.springframework.boot:spring-boot-starter-validation'
     implementation 'org.springframework.boot:spring-boot-starter-security'
+    implementation 'org.springframework.boot:spring-boot-starter-oauth2-resource-server'
     runtimeOnly 'org.postgresql:postgresql'
     implementation 'org.springframework.boot:spring-boot-starter-flyway'
     implementation 'org.flywaydb:flyway-core'
@@ -23,7 +24,35 @@ dependencies {
 }
 
 tasks.named('test') {
+    useJUnitPlatform { excludeTags 'redis-lock' }
     if (project.hasProperty('tableOpenApiOutput')) {
         systemProperty 'table.openapi.output', project.property('tableOpenApiOutput')
+    }
+}
+
+tasks.register('redisLockTest', Test) {
+    description = 'Mandatory owned Redis table-lock HTTP/concurrency suite; zero skips.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform { includeTags 'redis-lock' }
+    failOnNoDiscoveredTests = true
+    outputs.upToDateWhen { false }
+    outputs.doNotCacheIf('Redis ownership evidence must use this run fixture') { true }
+    doFirst {
+        def port = System.getenv('TABLE_LOCK_TEST_REDIS_PORT')
+        if (System.getenv('TABLE_LOCK_TEST_REDIS_HOST') != '127.0.0.1'
+                || !(port ==~ /[0-9]+/) || port.toInteger() < 1 || port.toInteger() > 65535
+                || !(System.getenv('TABLE_LOCK_TEST_RUN_ID') ==~ /[a-f0-9]{32}/)) {
+            throw new GradleException('Explicit owned loopback Redis fixture required; cannot skip.')
+        }
+        if (!System.getenv('TABLE_LOCK_TEST_REDIS_PASSWORD')?.trim()) {
+            throw new GradleException('Owned Redis fixture credential required.')
+        }
+    }
+    afterSuite { descriptor, result ->
+        if (descriptor.parent == null && (result.testCount == 0 || result.skippedTestCount != 0)) {
+            throw new GradleException('Required Redis suite needs positive discovery and zero skips.')
+        }
     }
 }

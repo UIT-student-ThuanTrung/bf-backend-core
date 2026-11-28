@@ -14,3 +14,11 @@ spring:
     redis:
       host: localhost
       port: 6379
+
+# Explicit fake test trust; transport tests replace this with their loopback JWKS fixture.
+table:
+  websocket:
+    jwt:
+      issuer: test-table-issuer
+      audience: bf-table-ws
+      jwk-set-uri: http://127.0.0.1:1/test-jwks

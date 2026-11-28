@@ -12,6 +12,8 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -34,6 +36,19 @@ class TableOpenApiTest {
                             .as(name + "." + field).isEqualTo("uuid");
                 }
             }
+            assertThat(doc.at("/paths/~1api~1v1~1tables~1{id}~1lock/post/requestBody/required").asBoolean()).isTrue();
+            assertThat(doc.at("/paths/~1api~1v1~1tables~1{id}~1lock/delete").isMissingNode()).isFalse();
+            for(var parameter:doc.at("/paths/~1api~1v1~1tables~1{id}~1lock/delete/parameters")) {
+                if("lockedBy".equals(parameter.path("name").asText()))assertThat(parameter.path("required").asBoolean()).isFalse();
+            }
+            Set<String> required=new HashSet<>();
+            for(var property:doc.at("/components/schemas/TableLockRequest/required"))required.add(property.asText());
+            assertThat(required).contains("lockedBy");
+            assertThat(doc.at("/components/schemas/TableLockRequest/properties/lockedBy/maxLength").asInt()).isEqualTo(100);
+            assertThat(doc.at("/components/schemas/TableLockResponse/properties/lockedBy/type").asText()).isEqualTo("string");
+            Set<String> responseFields=new HashSet<>();
+            doc.at("/components/schemas/TableLockResponse/properties").properties().forEach(field->responseFields.add(field.getKey()));
+            assertThat(responseFields).containsExactlyInAnyOrder("tableId","locked","lockedBy","expiresInSeconds","message");
             String output = System.getProperty("table.openapi.output");
             if (output != null) Files.writeString(Path.of(output), response.body());
         }

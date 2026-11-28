@@ -2,6 +2,10 @@ package com.bf.kitchen.service;
 
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.common.security.InternalAuthFilter;
+import com.bf.kitchen.security.KitchenScopeGuard;
+import com.bf.kitchen.repository.StaffPrepAreaAssignmentRepository;
+import org.springframework.security.core.context.SecurityContextHolder;
 import com.bf.kitchen.client.CatalogIntegrationClient;
 import com.bf.kitchen.client.OrderIntegrationClient;
 import com.bf.kitchen.client.dto.BranchAvailabilityClientDto;
@@ -38,7 +42,11 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class KdsDishAvailabilityServiceTest {
@@ -77,11 +85,23 @@ class KdsDishAvailabilityServiceTest {
 
         TenantContextHolder.setTenantId(tenantId);
         TenantContextHolder.setBranchId(branchId);
+        InternalAuthFilter.setAuthenticationContext(actorId.toString(), "OWNER");
+        PrepArea authorizedArea = PrepArea.builder().id(prepAreaId).tenantId(tenantId).branchId(branchId)
+                .areaCode("AUTHORIZED").areaName("Authorized test station").build();
+        lenient().when(prepAreaRepository.findByBranchIdAndIsActiveTrue(branchId)).thenReturn(List.of(authorizedArea));
+        lenient().when(mappingRepository.findScopedMappings(tenantId, branchId)).thenReturn(List.of(
+                PrepAreaProductMapping.builder().tenantId(tenantId).branchId(branchId).prepArea(authorizedArea)
+                        .targetType(PrepTargetType.PRODUCT).targetId(productId).build()));
+        KitchenScopeGuard guard = new KitchenScopeGuard(mock(StaffPrepAreaAssignmentRepository.class),
+                prepAreaRepository, mappingRepository);
+        dishAvailabilityService = new KdsDishAvailabilityServiceImpl(guard, catalogClient, orderClient, eventPublisher,
+                prepAreaRepository, mappingRepository);
     }
 
     @AfterEach
     void tearDown() {
         TenantContextHolder.clear();
+        SecurityContextHolder.clearContext();
     }
 
     @Test

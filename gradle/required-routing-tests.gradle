@@ -1,0 +1,77 @@
+// Only this ordinary test worker owns the loopback HTTP client fixture. Never
+// rely on a developer shell/CI environment to supply its QA run identity.
+project(':recipe-service') {
+    tasks.named('test', Test) {
+        doFirst {
+            environment 'BF_QA_RUN_ID', UUID.randomUUID().toString().replace('-', '')
+        }
+    }
+}
+
+// Required real provider fixture. Ordinary tests retain their existing semantics.
+project(':order-service') {
+    tasks.register('routingProvidersTest', Test) {
+        group = 'verification'
+        description = 'Three actual HTTP providers with isolated PostgreSQL; zero skips.'
+        dependsOn ':catalog-service:bootJar', ':kitchen-service:bootJar', ':order-service:bootJar'
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        useJUnitPlatform()
+        filter { includeTestsMatching 'com.bf.order.integration.RoutingProvidersPostgresTest' }
+        maxParallelForks = 1
+        maxHeapSize = '512m'
+        jvmArgs '-Djava.net.preferIPv4Stack=true'
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf('Required live evidence cannot be cached') { true }
+        doFirst {
+            if (!(System.getenv('BF_QA_RUN_ID') ==~ /[a-f0-9]{32}/)) {
+                throw new GradleException('Use the owned routing QA harness.')
+            }
+            [ORDER: 'order_us19_test', CATALOG: 'catalog_evidence_test', KITCHEN: 'kitchen_routing_test'].each { prefix, db ->
+                if (!(System.getenv(prefix + '_TEST_JDBC_URL') ==~ /jdbc:postgresql:\/\/(127[.]0[.]0[.]1|localhost):[0-9]+\/${db}/)
+                    || !System.getenv(prefix + '_TEST_DB_USER') || !System.getenv(prefix + '_TEST_DB_PASSWORD')) {
+                    throw new GradleException('Required isolated provider database missing.')
+                }
+            }
+        }
+        afterSuite { descriptor, result ->
+            if (descriptor.parent == null && (result.testCount == 0 || result.skippedTestCount != 0 || result.failedTestCount != 0)) {
+                throw new GradleException('Routing evidence requires fresh discovery and zero failures/skips.')
+            }
+        }
+    }
+}
+
+// Required real provider fixture. Ordinary tests retain their existing semantics.
+project(':order-service') {
+    tasks.register('referenceProvidersTest', Test) {
+        group = 'verification'
+        description = 'Four actual HTTP providers with isolated PostgreSQL; zero skips.'
+        dependsOn ':recipe-service:bootJar', ':catalog-service:bootJar', ':kitchen-service:bootJar', ':order-service:bootJar'
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        useJUnitPlatform()
+        filter { includeTestsMatching 'com.bf.order.integration.ReferenceProvidersPostgresTest' }
+        maxParallelForks = 1
+        maxHeapSize = '512m'
+        jvmArgs '-Djava.net.preferIPv4Stack=true'
+        outputs.upToDateWhen { false }
+        outputs.doNotCacheIf('Required live evidence cannot be cached') { true }
+        doFirst {
+            if (!(System.getenv('BF_QA_RUN_ID') ==~ /[a-f0-9]{32}/)) {
+                throw new GradleException('Use the owned routing QA harness.')
+            }
+            [ORDER: 'order_us19_test', CATALOG: 'catalog_evidence_test', KITCHEN: 'kitchen_routing_test', RECIPE: 'recipe_reference_test'].each { prefix, db ->
+                if (!(System.getenv(prefix + '_TEST_JDBC_URL') ==~ /jdbc:postgresql:\/\/(127[.]0[.]0[.]1|localhost):[0-9]+\/${db}/)
+                    || !System.getenv(prefix + '_TEST_DB_USER') || !System.getenv(prefix + '_TEST_DB_PASSWORD')) {
+                    throw new GradleException('Required isolated provider database missing.')
+                }
+            }
+        }
+        afterSuite { descriptor, result ->
+            if (descriptor.parent == null && (result.testCount == 0 || result.skippedTestCount != 0 || result.failedTestCount != 0)) {
+                throw new GradleException('Routing evidence requires fresh discovery and zero failures/skips.')
+            }
+        }
+    }
+}

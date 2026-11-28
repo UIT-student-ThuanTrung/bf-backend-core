@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -13,6 +14,47 @@ import java.util.Set;
 import java.util.UUID;
 
 class OrderTest {
+    @Test void incompleteCaptureDoesNotInventBaseAndLegacyShapeIsPreserved() {
+        var mapper = JsonMapper.builder().findAndAddModules().build();
+        var variant = UUID.randomUUID();
+        var capture = new RecipeReferenceSet.Capture(2, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), variant,
+                List.of(), List.of(), Instant.now(), "INCOMPLETE", List.of(new RecipeReferenceSet.Problem(
+                "MISSING_EFFECTIVE_FORMULA", RecipeReferenceSet.OwnerType.PRODUCT_VARIANT, variant)));
+        var incomplete = new RecipeReferenceSet(List.of(), capture);
+        incomplete.requireSelection(variant, List.of());
+        assertThat(incomplete.verificationStatus()).isEqualTo("INCOMPLETE");
+        assertThat(mapper.readValue(mapper.writeValueAsString(incomplete), RecipeReferenceSet.class)).isEqualTo(incomplete);
+        var legacy = new RecipeReferenceSet(List.of(new RecipeReferenceSet.Reference(UUID.randomUUID(),
+                RecipeReferenceSet.OwnerType.PRODUCT_VARIANT, variant, 1)));
+        String historical = mapper.writeValueAsString(legacy);
+        assertThat(mapper.readTree(historical).has("capture")).isFalse();
+        assertThat(mapper.readValue(historical, RecipeReferenceSet.class).verificationStatus()).isEqualTo("LEGACY_UNVERIFIED");
+        assertThat(mapper.writeValueAsString(mapper.readValue(historical, RecipeReferenceSet.class))).isEqualTo(historical);
+    }
+
+    @Test void incompleteCaptureRequiresExhaustiveTruthfulProblems() {
+        var variant = UUID.randomUUID();
+        var emptyComplete = new RecipeReferenceSet.Capture(2, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), variant,
+                List.of(), List.of(), Instant.now(), "COMPLETE", List.of());
+        assertThatThrownBy(() -> new RecipeReferenceSet(List.of(), emptyComplete)).hasMessage("INVALID_RECIPE_REFERENCE_CAPTURE");
+        var missing = new RecipeReferenceSet.Capture(2, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), variant,
+                List.of(), List.of(), Instant.now(), "INCOMPLETE", List.of(new RecipeReferenceSet.Problem(
+                "MISSING_EFFECTIVE_FORMULA", RecipeReferenceSet.OwnerType.PRODUCT_VARIANT, variant)));
+        assertThatThrownBy(() -> new RecipeReferenceSet(List.of(new RecipeReferenceSet.Reference(UUID.randomUUID(),
+                RecipeReferenceSet.OwnerType.PRODUCT_VARIANT, variant, 1)), missing)).hasMessage("INVALID_RECIPE_REFERENCE_CAPTURE");
+    }
+    @Test void legacyQuoteJsonRetainsRouteAndRouteOnlyChangeIsNotSameSale() {
+        var mapper = JsonMapper.builder().findAndAddModules().build();
+        var original = quote("legacy-revision");
+        String historical = mapper.writeValueAsString(original);
+        var decoded = mapper.readValue(historical, Order.Quote.class);
+        assertThat(decoded).isEqualTo(original);
+        assertThat(mapper.readTree(historical).properties()).hasSize(7);
+        var changed = new Order.Quote(original.variantId(), original.unitPriceSnapshot(), original.vatRate(),
+                UUID.randomUUID(), original.revision(), original.verifiedAt(), original.options());
+        assertThat(original.sameSale(changed)).isFalse();
+        assertThat(decoded.prepAreaId()).isEqualTo(area);
+    }
     static final UUID tenant = UUID.randomUUID(),
             branch = UUID.randomUUID(),
             actor = UUID.randomUUID(),

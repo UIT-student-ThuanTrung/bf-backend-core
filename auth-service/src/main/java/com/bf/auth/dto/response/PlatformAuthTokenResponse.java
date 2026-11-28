@@ -5,5 +5,7 @@ public record PlatformAuthTokenResponse(
         String tokenType,
         long expiresIn,
         AdminProfileResponse profile
-) {}
+) {
+    @Override public String toString() { return "PlatformAuthTokenResponse[REDACTED]"; }
+}
 

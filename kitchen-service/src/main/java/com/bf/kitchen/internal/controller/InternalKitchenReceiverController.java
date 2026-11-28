@@ -18,6 +18,18 @@ import com.bf.kitchen.repository.PrepAreaRepository;
 import com.bf.kitchen.service.KdsStationHealthService;
 import com.bf.kitchen.service.PrepAreaMappingService;
 import com.bf.kitchen.websocket.KitchenEventPublisher;
+import com.bf.kitchen.security.OrderRoutingSecurityConfig;
+import com.fasterxml.jackson.databind.SerializationFeature;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import java.util.HexFormat;
+import java.util.TreeMap;
+import java.util.Objects;
+import java.util.Collection;
+import java.util.ArrayList;
 import com.bf.kitchen.websocket.KitchenRealtimeEvent;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -31,13 +43,22 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestBody;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.util.*;
+import java.util.Map;
+import java.util.List;
+import java.util.UUID;
+import java.util.HashMap;
+import java.util.HashSet;
 
 @RestController
 @RequestMapping("/internal/kitchen")
@@ -46,10 +67,19 @@ import java.util.*;
 public class InternalKitchenReceiverController {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record PartDto(UUID partId, UUID orderItemId, UUID ticketId, int quantity, Object references, Instant committedAt) {}
+    public record PartDto(UUID partId, UUID orderItemId, UUID ticketId, int quantity, Object references, Instant committedAt, UUID prepAreaId) {
+        public PartDto(UUID partId, UUID orderItemId, UUID ticketId, int quantity, Object references, Instant committedAt) {
+            this(partId, orderItemId, ticketId, quantity, references, committedAt, null);
+        }
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record ItemDto(UUID orderItemId, Object quote, int quantity, String note, String progress, Instant addedAt) {}
+    public record ItemDto(UUID orderItemId, Object quote, int quantity, String note, String progress, Instant addedAt,
+                          String status, UUID createdBy, Instant createdAt) {
+        public ItemDto(UUID orderItemId, Object quote, int quantity, String note, String progress, Instant addedAt) {
+            this(orderItemId, quote, quantity, note, progress, addedAt, null, null, null);
+        }
+    }
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     public record KitchenEventDto(
@@ -59,8 +89,8 @@ public class InternalKitchenReceiverController {
             @NotNull UUID ticketId,
             @NotNull UUID prepAreaId,
             @NotNull Instant committedAt,
-            List<PartDto> parts,
-            List<ItemDto> items,
+            @NotNull List<PartDto> parts,
+            @NotNull List<ItemDto> items,
             UUID tableId,
             String tableName,
             String orderCode
@@ -75,8 +105,8 @@ public class InternalKitchenReceiverController {
             @NotNull UUID ticketId,
             @NotNull UUID prepAreaId,
             @NotNull Instant committedAt,
-            List<PartDto> parts,
-            List<ItemDto> items,
+            @NotNull List<PartDto> parts,
+            @NotNull List<ItemDto> items,
             String orderType,
             String queueNo,
             LocalDate businessDate,
@@ -120,7 +150,30 @@ public class InternalKitchenReceiverController {
     private final KitchenTicketMapper ticketMapper;
     private final KdsStationHealthService stationHealthService;
     private final PrepAreaMappingService prepAreaMappingService;
-    private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
+    private final JdbcTemplate receiptJdbc;
+    private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules()
+            .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true)
+            .configure(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS, false);
+
+    public static final class ReceiptFailure extends RuntimeException {
+        final int status;
+        final String code;
+        ReceiptFailure(int status, String code) { super(code); this.status = status; this.code = code; }
+    }
+
+    @ExceptionHandler(ReceiptFailure.class)
+    ResponseEntity<ApiResponse<Void>> receiptFailure(ReceiptFailure failure) {
+        return ResponseEntity.status(failure.status).body(ApiResponse.error(failure.status, "Receipt rejected", Map.of("errorCode", failure.code)));
+    }
+
+    private void validateCaller(String supplied, String action) {
+        var auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof OrderRoutingSecurityConfig.ServicePrincipal) {
+            OrderRoutingSecurityConfig.require(action);
+        } else {
+            validateSecret(supplied);
+        }
+    }
 
     @Value("${kitchen.order-secret:kitchen-internal-secret}")
     private String orderSecret;
@@ -130,7 +183,16 @@ public class InternalKitchenReceiverController {
             KitchenInboxRepository inboxRepository,
             PrepAreaRepository prepAreaRepository,
             KitchenEventPublisher eventPublisher) {
-        this(ticketRepository, inboxRepository, prepAreaRepository, eventPublisher, new KitchenTicketMapper(), null, null);
+        this(ticketRepository, inboxRepository, prepAreaRepository, eventPublisher, null, new KitchenTicketMapper(), null, null);
+    }
+
+    public InternalKitchenReceiverController(
+            KitchenTicketRepository ticketRepository,
+            KitchenInboxRepository inboxRepository,
+            PrepAreaRepository prepAreaRepository,
+            KitchenEventPublisher eventPublisher,
+            JdbcTemplate receiptJdbc) {
+        this(ticketRepository, inboxRepository, prepAreaRepository, eventPublisher, receiptJdbc, new KitchenTicketMapper(), null, null);
     }
 
     @Autowired
@@ -139,13 +201,15 @@ public class InternalKitchenReceiverController {
             KitchenInboxRepository inboxRepository,
             PrepAreaRepository prepAreaRepository,
             KitchenEventPublisher eventPublisher,
-            KitchenTicketMapper ticketMapper,
+            @Autowired(required = false) JdbcTemplate receiptJdbc,
+            @Autowired(required = false) KitchenTicketMapper ticketMapper,
             @Autowired(required = false) KdsStationHealthService stationHealthService,
             @Autowired(required = false) PrepAreaMappingService prepAreaMappingService) {
         this.ticketRepository = ticketRepository;
         this.inboxRepository = inboxRepository;
         this.prepAreaRepository = prepAreaRepository;
         this.eventPublisher = eventPublisher;
+        this.receiptJdbc = receiptJdbc;
         this.ticketMapper = ticketMapper != null ? ticketMapper : new KitchenTicketMapper();
         this.stationHealthService = stationHealthService;
         this.prepAreaMappingService = prepAreaMappingService;
@@ -160,7 +224,7 @@ public class InternalKitchenReceiverController {
             @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
             @Valid @RequestBody KitchenEventDto event) {
 
-        validateSecret(internalSecret);
+        validateCaller(internalSecret, "KITCHEN_TICKET_RECEIVE_DINE_IN");
         if (tenantId == null || branchId == null) {
             throw new UnauthorizedException("Missing tenant or branch header");
         }
@@ -169,7 +233,8 @@ public class InternalKitchenReceiverController {
                 event.eventId(), event.orderId(), event.batchId(), event.ticketId(),
                 event.prepAreaId(), "DINE_IN", event.tableId(), event.tableName(),
                 null, null, event.orderCode(),
-                tenantId, branchId, event.parts(), event.items()
+                tenantId, branchId, event.parts(), event.items(),
+                event.committedAt(), 0, "DINE_IN"
         )));
     }
 
@@ -182,7 +247,7 @@ public class InternalKitchenReceiverController {
             @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
             @Valid @RequestBody TakeawayKitchenEventDto event) {
 
-        validateSecret(internalSecret);
+        validateCaller(internalSecret, "KITCHEN_TICKET_RECEIVE_TAKEAWAY");
         if (tenantId == null || branchId == null) {
             throw new UnauthorizedException("Missing tenant or branch header");
         }
@@ -191,7 +256,8 @@ public class InternalKitchenReceiverController {
                 event.eventId(), event.orderId(), event.batchId(), event.ticketId(),
                 event.prepAreaId(), "TAKEAWAY", null, null,
                 event.queueNo(), event.businessDate(), event.orderCode(),
-                tenantId, branchId, event.parts(), event.items()
+                tenantId, branchId, event.parts(), event.items(),
+                event.committedAt(), event.schemaVersion(), event.orderType()
         )));
     }
 
@@ -435,27 +501,72 @@ public class InternalKitchenReceiverController {
             UUID eventId, UUID orderId, UUID batchId, UUID ticketId, UUID prepAreaId,
             String orderType, UUID tableId, String tableName,
             String queueNo, LocalDate businessDate, String orderCode,
-            UUID tenantId, UUID branchId, List<PartDto> parts, List<ItemDto> items) {
+            UUID tenantId, UUID branchId, List<PartDto> parts, List<ItemDto> items,
+            Instant committedAt, int schemaVersion, String advertisedOrderType) {
+
+        if (receiptJdbc != null) {
+            // Serialize the absent-row race in this PostgreSQL transaction without changing schema.
+            receiptJdbc.queryForObject("select pg_advisory_xact_lock(?)", Object.class,
+                    eventId.getMostSignificantBits() ^ eventId.getLeastSignificantBits());
+        }
+
+        var envelope = new TreeMap<String, Object>();
+        envelope.put("domain", "BF_KITCHEN_RECEIPT_V1");
+        envelope.put("action", "TAKEAWAY".equals(orderType) ? "KITCHEN_TICKET_RECEIVE_TAKEAWAY" : "KITCHEN_TICKET_RECEIVE_DINE_IN");
+        envelope.put("schemaVersion", schemaVersion);
+        envelope.put("advertisedOrderType", advertisedOrderType);
+        envelope.put("tenantId", tenantId);
+        envelope.put("branchId", branchId);
+        envelope.put("eventId", eventId);
+        envelope.put("orderId", orderId);
+        envelope.put("batchId", batchId);
+        envelope.put("ticketId", ticketId);
+        envelope.put("prepAreaId", prepAreaId);
+        envelope.put("orderType", orderType);
+        envelope.put("queueNo", queueNo);
+        envelope.put("businessDate", businessDate);
+        envelope.put("parts", parts);
+        envelope.put("items", items);
+        envelope.put("committedAt", committedAt);
+
+        String payloadHash;
+        try {
+            payloadHash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(objectMapper.writeValueAsBytes(envelope)));
+        } catch (Exception failure) {
+            throw new ReceiptFailure(400, "INVALID_RECEIPT");
+        }
 
         var existingInbox = inboxRepository.findByEventId(eventId);
         if (existingInbox.isPresent()) {
-            log.info("[KITCHEN INBOX DEDUP] Returning durable ACK for existing eventId={}", eventId);
+            String storedHash = existingInbox.get().getPayloadHash();
+            if (storedHash == null || !storedHash.matches("[a-f0-9]{64}")) {
+                throw new ReceiptFailure(409, "LEGACY_REPLAY_RECONCILIATION_REQUIRED");
+            }
+            if (!MessageDigest.isEqual(storedHash.getBytes(StandardCharsets.US_ASCII), payloadHash.getBytes(StandardCharsets.US_ASCII))) {
+                throw new ReceiptFailure(409, "EVENT_CONTENT_CONFLICT");
+            }
             return new DurableAck(eventId, true);
         }
 
         Map<UUID, ItemDto> itemMap = new HashMap<>();
         if (items != null) {
             for (var item : items) {
-                if (item.orderItemId() != null) {
-                    itemMap.put(item.orderItemId(), item);
+                if (item == null || item.orderItemId() == null || itemMap.putIfAbsent(item.orderItemId(), item) != null) {
+                    throw new ReceiptFailure(409, "EVENT_CONTENT_CONFLICT");
                 }
             }
         }
 
+        boolean serviceReceipt = SecurityContextHolder.getContext().getAuthentication() != null
+                && SecurityContextHolder.getContext().getAuthentication().getPrincipal() instanceof OrderRoutingSecurityConfig.ServicePrincipal;
+
         PrepArea prepArea = prepAreaRepository.findByIdAndBranchId(prepAreaId, branchId)
+                .filter(area -> tenantId.equals(area.getTenantId()) && branchId.equals(area.getBranchId()) && area.isActive())
                 .orElseGet(() -> {
-                    // When prepAreaId is not found for this branch (e.g. catalog/legacy unmapped fallback),
-                    // resolve via branch-specific US-39 mapping based on items
+                    if (serviceReceipt) {
+                        throw new ReceiptFailure(409, "ROUTING_NOT_CONFIGURED");
+                    }
                     if (prepAreaMappingService != null && items != null) {
                         for (var item : items) {
                             if (item.quote() instanceof Map<?, ?> qMap) {
@@ -472,8 +583,32 @@ public class InternalKitchenReceiverController {
                     return prepAreaRepository.findByBranchIdAndIsDefaultTrueAndIsActiveTrue(branchId)
                             .orElseGet(() -> prepAreaRepository.findByBranchIdAndIsActiveTrue(branchId).stream()
                                     .findFirst()
-                                    .orElseThrow(() -> new ResourceNotFoundException("No valid prep area found for branch: " + branchId)));
+                                    .orElseThrow(() -> new ReceiptFailure(409, "ROUTING_NOT_CONFIGURED")));
                 });
+
+        var partIds = new HashSet<UUID>();
+        if (parts == null || parts.isEmpty() || items == null || items.isEmpty()) {
+            throw new ReceiptFailure(409, "EVENT_CONTENT_CONFLICT");
+        }
+        if ("TAKEAWAY".equals(orderType) && (schemaVersion == 2 && !"TAKEAWAY".equals(advertisedOrderType))) {
+            throw new ReceiptFailure(409, "EVENT_CONTENT_CONFLICT");
+        }
+        if (parts != null) {
+            for (var part : parts) {
+                if (part == null || part.partId() == null || !partIds.add(part.partId()) || !ticketId.equals(part.ticketId())
+                        || part.quantity() < 1 || !itemMap.containsKey(part.orderItemId())) {
+                    throw new ReceiptFailure(409, "EVENT_CONTENT_CONFLICT");
+                }
+                if ((serviceReceipt || part.prepAreaId() != null) && !prepAreaId.equals(part.prepAreaId())) {
+                    throw new ReceiptFailure(409, "EVENT_CONTENT_CONFLICT");
+                }
+                Object quote = itemMap.get(part.orderItemId()).quote();
+                if (quote instanceof Map<?, ?> values && values.containsKey("prepAreaId")
+                        && !prepAreaId.toString().equals(String.valueOf(values.get("prepAreaId")))) {
+                    throw new ReceiptFailure(409, "EVENT_CONTENT_CONFLICT");
+                }
+            }
+        }
 
         KitchenOrderType resolvedOrderType = "TAKEAWAY".equalsIgnoreCase(orderType)
                 ? KitchenOrderType.TAKEAWAY
@@ -486,10 +621,9 @@ public class InternalKitchenReceiverController {
         String resolvedOrderCode = (orderCode != null && !orderCode.isBlank())
                 ? orderCode
                 : "ORD-" + orderId.toString().substring(0, 8).toUpperCase();
-        String resolvedTableName = tableName;
-        if (resolvedTableName == null && tableId != null) {
-            resolvedTableName = "Bàn " + tableId.toString().substring(0, 6).toUpperCase();
-        }
+        String resolvedTableName = (tableName != null && !tableName.isBlank())
+                ? tableName
+                : (tableId != null ? "Bàn " + tableId.toString().substring(0, 6).toUpperCase() : null);
 
         Instant now = Instant.now();
         boolean kdsOnline = stationHealthService == null
@@ -609,36 +743,16 @@ public class InternalKitchenReceiverController {
                 .orderId(orderId)
                 .batchId(batchId)
                 .ticketId(ticketId)
-                .payloadHash(Integer.toHexString(Objects.hash(eventId, orderId, ticketId)))
+                .payloadHash(payloadHash)
                 .build();
 
         inboxRepository.save(inbox);
 
         if (eventPublisher != null) {
-            KitchenTicketResponse ticketSnapshot = ticketMapper.toResponse(effectiveTicket);
-            eventPublisher.publishEvent(KitchenRealtimeEvent.builder()
-                    .eventType("NEW_TICKET")
-                    .tenantId(tenantId)
-                    .branchId(branchId)
-                    .orderId(orderId)
-                    .orderCode(resolvedOrderCode)
-                    .ticketId(ticketId)
-                    .prepAreaId(prepArea.getId())
-                    .orderType(resolvedOrderType.name())
-                    .tableName(resolvedTableName)
-                    .queueNo(queueNo)
-                    .status(KitchenTicketStatus.QUEUED.name())
-                    .sequenceNo(effectiveTicket.getSequenceNo())
-                    .fallbackPrintRequired(triggerFallbackPrint)
-                    .ticket(ticketSnapshot)
-                    .hasSoundAlert(true)
-                    .callCustomer(false)
-                    .message("Phiếu chế biến mới " + ticketNumber + " vừa được gửi đến " + prepArea.getAreaName() + "!")
-                    .build());
-
-            if (triggerFallbackPrint) {
+            KitchenTicketResponse ticketSnapshot = ticketMapper != null ? ticketMapper.toResponse(effectiveTicket) : null;
+            Runnable publishAction = () -> {
                 eventPublisher.publishEvent(KitchenRealtimeEvent.builder()
-                        .eventType("KDS_FALLBACK_PRINT_REQUIRED")
+                        .eventType("NEW_TICKET")
                         .tenantId(tenantId)
                         .branchId(branchId)
                         .orderId(orderId)
@@ -648,11 +762,42 @@ public class InternalKitchenReceiverController {
                         .orderType(resolvedOrderType.name())
                         .tableName(resolvedTableName)
                         .queueNo(queueNo)
-                        .fallbackPrintRequired(true)
+                        .status(KitchenTicketStatus.QUEUED.name())
+                        .sequenceNo(effectiveTicket.getSequenceNo())
+                        .fallbackPrintRequired(triggerFallbackPrint)
                         .ticket(ticketSnapshot)
                         .hasSoundAlert(true)
-                        .message("KDS khu vực " + prepArea.getAreaName() + " đang mất kết nối — kích hoạt in phiếu bếp dự phòng!")
+                        .callCustomer(false)
+                        .message("Phiếu chế biến mới " + ticketNumber + " vừa được gửi đến " + prepArea.getAreaName() + "!")
                         .build());
+
+                if (triggerFallbackPrint) {
+                    eventPublisher.publishEvent(KitchenRealtimeEvent.builder()
+                            .eventType("KDS_FALLBACK_PRINT_REQUIRED")
+                            .tenantId(tenantId)
+                            .branchId(branchId)
+                            .orderId(orderId)
+                            .orderCode(resolvedOrderCode)
+                            .ticketId(ticketId)
+                            .prepAreaId(prepArea.getId())
+                            .orderType(resolvedOrderType.name())
+                            .tableName(resolvedTableName)
+                            .queueNo(queueNo)
+                            .fallbackPrintRequired(true)
+                            .ticket(ticketSnapshot)
+                            .hasSoundAlert(true)
+                            .message("KDS khu vực " + prepArea.getAreaName() + " đang mất kết nối — kích hoạt in phiếu bếp dự phòng!")
+                            .build());
+                }
+            };
+
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                        publishAction.run();
+                    }
+                });
             }
         }
 

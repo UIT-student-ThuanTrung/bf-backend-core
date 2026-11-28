@@ -52,3 +52,6 @@ subprojects {
     }
 }
 
+apply from: 'gradle/required-postgres-tests.gradle'
+apply from: 'gradle/required-routing-tests.gradle'
+
