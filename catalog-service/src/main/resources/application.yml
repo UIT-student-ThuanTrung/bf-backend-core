@@ -36,7 +36,8 @@ springdoc:
 
 security:
   internal:
-    secret-key: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}
+    # Legacy internal receivers require an explicitly provisioned credential at startup.
+    secret-key: ${INTERNAL_GATEWAY_SECRET}
 
 catalog:
   order-secret: ${CATALOG_ORDER_SECRET:catalog-internal-secret}

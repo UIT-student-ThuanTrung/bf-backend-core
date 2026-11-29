@@ -40,10 +40,11 @@ springdoc:
 
 security:
   internal:
-    secret-key: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}
+    # Legacy internal receivers require an explicitly provisioned credential at startup.
+    secret-key: ${INTERNAL_GATEWAY_SECRET}
 
 kitchen:
-  order-secret: ${KITCHEN_ORDER_SECRET:kitchen-internal-secret}
+  order-secret: ${KITCHEN_ORDER_SECRET:}
   redis:
     enabled: ${KITCHEN_REDIS_ENABLED:false}
     pubsub-enabled: ${KITCHEN_REDIS_PUBSUB_ENABLED:false}

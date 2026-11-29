@@ -175,8 +175,11 @@ public class InternalKitchenReceiverController {
         }
     }
 
-    @Value("${kitchen.order-secret:kitchen-internal-secret}")
+    @Value("${kitchen.order-secret:${KITCHEN_ORDER_SECRET:}}")
     private String orderSecret;
+
+    @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:}}")
+    private String gatewaySecret;
 
     public InternalKitchenReceiverController(
             KitchenTicketRepository ticketRepository,
@@ -836,10 +839,10 @@ public class InternalKitchenReceiverController {
     }
 
     private void validateSecret(String supplied) {
-        if (orderSecret != null && !orderSecret.isBlank()) {
-            if (supplied == null || !MessageDigest.isEqual(orderSecret.getBytes(StandardCharsets.UTF_8), supplied.getBytes(StandardCharsets.UTF_8))) {
-                throw new UnauthorizedException("Invalid internal secret");
-            }
+        if (orderSecret == null || orderSecret.isBlank() || supplied == null || supplied.isBlank()
+                || orderSecret.equals(gatewaySecret)
+                || !MessageDigest.isEqual(orderSecret.getBytes(StandardCharsets.UTF_8), supplied.getBytes(StandardCharsets.UTF_8))) {
+            throw new UnauthorizedException("Invalid internal secret");
         }
     }
 }

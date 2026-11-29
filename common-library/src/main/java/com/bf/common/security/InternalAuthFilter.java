@@ -19,6 +19,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.Collections;
 import java.util.List;
 
@@ -47,17 +49,17 @@ public class InternalAuthFilter extends OncePerRequestFilter {
     private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
 
     public InternalAuthFilter() {
-        this(null, "bf-internal-secret-token-2026");
+        this(null, null);
     }
 
     public InternalAuthFilter(JwtDirectAuthenticator jwtDirectAuthenticator) {
-        this(jwtDirectAuthenticator, "bf-internal-secret-token-2026");
+        this(jwtDirectAuthenticator, null);
     }
 
     @Autowired(required = false)
     public InternalAuthFilter(
             @Autowired(required = false) JwtDirectAuthenticator jwtDirectAuthenticator,
-            @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}") String expectedSecretKey) {
+            @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:}}") String expectedSecretKey) {
         this.jwtDirectAuthenticator = jwtDirectAuthenticator;
         this.expectedSecretKey = expectedSecretKey;
     }
@@ -71,31 +73,35 @@ public class InternalAuthFilter extends OncePerRequestFilter {
         String internalSecret = request.getHeader(INTERNAL_SECRET_HEADER);
         boolean tenantSetByToken = false;
 
-        if ((userId != null && !userId.isBlank()) || (role != null && !role.isBlank())) {
-            String effectiveUserId = (userId != null && !userId.isBlank()) ? userId.trim() : "system-internal-user";
-            // Xác thực chữ ký bí mật của Gateway (Shared Secret Handshake)
-            if (expectedSecretKey != null && !expectedSecretKey.isBlank() && !expectedSecretKey.equals(internalSecret)) {
-                log.warn("[SECURITY ALERT] Rejecting request with spoofed internal headers (missing or invalid {}) from IP: {}",
-                        INTERNAL_SECRET_HEADER, request.getRemoteAddr());
-                response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
-                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-                ApiResponse<Void> apiResponse = ApiResponse.error(
-                        HttpStatus.UNAUTHORIZED.value(),
-                        "Unauthorized: Invalid or missing internal gateway secret"
-                );
-                objectMapper.writeValue(response.getOutputStream(), apiResponse);
-                return;
-            }
-            setAuthenticationContext(effectiveUserId, role);
-        } else {
-            String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
-            if (authHeader != null && authHeader.startsWith("Bearer ") && jwtDirectAuthenticator != null) {
-                String token = authHeader.substring(7).trim();
-                tenantSetByToken = jwtDirectAuthenticator.authenticate(token);
-            }
-        }
-
         try {
+            if ((userId != null && !userId.isBlank()) || (role != null && !role.isBlank())) {
+                String effectiveUserId = (userId != null && !userId.isBlank()) ? userId.trim() : "system-internal-user";
+                // Xác thực chữ ký bí mật của Gateway (Shared Secret Handshake)
+                if (expectedSecretKey == null || expectedSecretKey.isBlank()
+                        || internalSecret == null || internalSecret.isBlank()
+                        || Collections.list(request.getHeaders(INTERNAL_SECRET_HEADER)).size() != 1
+                        || !MessageDigest.isEqual(expectedSecretKey.getBytes(StandardCharsets.UTF_8),
+                                internalSecret.getBytes(StandardCharsets.UTF_8))) {
+                    log.warn("[SECURITY ALERT] Rejecting request with spoofed internal headers (missing or invalid {}) from IP: {}",
+                            INTERNAL_SECRET_HEADER, request.getRemoteAddr());
+                    response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                    response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                    ApiResponse<Void> apiResponse = ApiResponse.error(
+                            HttpStatus.UNAUTHORIZED.value(),
+                            "Unauthorized: Invalid or missing internal gateway secret"
+                    );
+                    objectMapper.writeValue(response.getOutputStream(), apiResponse);
+                    return;
+                }
+                setAuthenticationContext(effectiveUserId, role);
+            } else {
+                String authHeader = request.getHeader(HttpHeaders.AUTHORIZATION);
+                if (authHeader != null && authHeader.startsWith("Bearer ") && jwtDirectAuthenticator != null) {
+                    String token = authHeader.substring(7).trim();
+                    tenantSetByToken = jwtDirectAuthenticator.authenticate(token);
+                }
+            }
+
             filterChain.doFilter(request, response);
         } finally {
             SecurityContextHolder.clearContext();
