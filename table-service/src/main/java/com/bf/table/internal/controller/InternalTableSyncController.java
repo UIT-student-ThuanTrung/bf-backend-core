@@ -14,8 +14,16 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.UUID;
 
 @Hidden
@@ -28,8 +36,11 @@ public class InternalTableSyncController {
 
     private final TableService tableService;
 
-    @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}")
+    @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:}}")
     private String expectedInternalSecret;
+
+    @Value("${table.order-secret:${ORDER_TABLE_SECRET:}}")
+    private String orderSecret;
 
     @Operation(summary = "Synchronize table status from order (Internal)",
             description = "Called by order-service via Spring RestClient when order opened, bill printed, payment completed or cancelled.")
@@ -40,8 +51,7 @@ public class InternalTableSyncController {
             @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
             @Valid @RequestBody InternalTableSyncRequest request) {
 
-        if (expectedInternalSecret != null && !expectedInternalSecret.isBlank()
-                && !expectedInternalSecret.equals(internalSecret)) {
+        if (!matchesSecret(expectedInternalSecret, internalSecret)) {
             log.warn("[SECURITY ALERT] Rejecting unauthorized internal table sync request for tableId: {}", tableId);
             throw new UnauthorizedException("Unauthorized: Missing or invalid internal gateway/service secret");
         }
@@ -85,10 +95,15 @@ public class InternalTableSyncController {
     }
 
     private void validateInternalSecret(String internalSecret) {
-        if (expectedInternalSecret != null && !expectedInternalSecret.isBlank()
-                && !expectedInternalSecret.equals(internalSecret)) {
+        if (!matchesSecret(orderSecret, internalSecret)
+                || matchesSecret(expectedInternalSecret, orderSecret)) {
             log.warn("[SECURITY ALERT] Rejecting unauthorized internal table request");
             throw new UnauthorizedException("Unauthorized: Missing or invalid internal secret");
         }
+    }
+
+    private static boolean matchesSecret(String expected, String supplied) {
+        return expected != null && !expected.isBlank() && supplied != null && !supplied.isBlank()
+                && MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8), supplied.getBytes(StandardCharsets.UTF_8));
     }
 }

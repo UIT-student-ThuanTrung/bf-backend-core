@@ -53,7 +53,7 @@ services:
 
 security:
   internal:
-    secret-key: ${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}
+    secret-key: ${INTERNAL_GATEWAY_SECRET:}
 
 recipe:
   order-secret: ${RECIPE_ORDER_SECRET:recipe-internal-secret}

@@ -12,6 +12,7 @@ import com.bf.order.api.OrderApi.ItemInput;
 import com.bf.order.security.OrderDownstreamHeaders;
 import com.bf.order.security.OrderScope;
 import com.sun.net.httpserver.HttpServer;
+import java.util.Locale;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -138,6 +139,7 @@ class OrderHttpDependenciesTest {
     final AtomicReference<String> response = new AtomicReference<>();
     final AtomicInteger calls = new AtomicInteger();
     final AtomicReference<Map<String, List<String>>> receivedHeaders = new AtomicReference<>();
+    final AtomicReference<String> receivedBody = new AtomicReference<>();
     OrderHttpDependencies client;
     String url;
 
@@ -149,7 +151,7 @@ class OrderHttpDependenciesTest {
                 exchange -> {
                     calls.incrementAndGet();
                     receivedHeaders.set(Map.copyOf(exchange.getRequestHeaders()));
-                    exchange.getRequestBody().readAllBytes();
+                    receivedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                     byte[] bytes = response.get().getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
                     exchange.sendResponseHeaders(202, bytes.length);
@@ -169,6 +171,75 @@ class OrderHttpDependenciesTest {
         client.close();
         server.stop(0);
         OrderScopeContext.clear();
+    }
+
+    @Test
+    void tableAndKitchenLegacyOperationsUseServiceHeadersWithoutChangingAuditPayload() {
+        UUID table = UUID.randomUUID();
+        env.withProperty("order.dependencies.table.verify-table-url", url)
+                .withProperty("order.dependencies.table.receive-url", url)
+                .withProperty("order.dependencies.table.secret", "qa-table-only");
+        response.set(json.writeValueAsString(Map.of("success", true, "data", Map.of("tableId", table,
+                "tenantId", scope.tenantId(), "branchId", scope.branchId(), "active", true, "status", "AVAILABLE"))));
+        OrderScopeContext.call(scope, () -> { client.verifyTable(table); return null; });
+        assertServiceHeaders("qa-table-only");
+
+        UUID event = UUID.randomUUID();
+        response.set(json.writeValueAsString(Map.of("success", true, "data", Map.of("eventId", event, "durable", true))));
+        String tablePayload = json.writeValueAsString(Map.of("eventId", event, "orderId", UUID.randomUUID(), "createdBy", scope.userId()));
+        OrderScopeContext.call(scope, () -> { client.deliver("TABLE", tablePayload); return null; });
+        assertServiceHeaders("qa-table-only");
+        assertThat(json.readTree(receivedBody.get())).isEqualTo(json.readTree(tablePayload));
+
+        env.withProperty("order.dependencies.kitchen.secret", "qa-kitchen-only");
+        for (var operation : Map.of("ITEM_CANCELLED", "cancel-item", "ITEM_MODIFIED", "modify-item", "TABLE_MOVED", "move-table").entrySet()) {
+            env.withProperty("order.dependencies.kitchen." + operation.getValue() + "-url", url);
+            String payload = json.writeValueAsString(Map.of("eventId", event, "action", operation.getKey(),
+                    "orderId", UUID.randomUUID(), "createdBy", scope.userId()));
+            OrderScopeContext.call(scope, () -> { client.deliver("KITCHEN", payload); return null; });
+            assertServiceHeaders("qa-kitchen-only");
+            assertThat(json.readTree(receivedBody.get())).isEqualTo(json.readTree(payload));
+        }
+    }
+
+    private void assertServiceHeaders(String expected) {
+        var outgoing = receivedHeaders.get();
+        assertThat(outgoing.get("X-internal-secret")).containsExactly(expected);
+        assertThat(outgoing.get("X-tenant-id")).containsExactly(scope.tenantId().toString());
+        assertThat(outgoing.get("X-branch-id")).containsExactly(scope.branchId().toString());
+        assertThat(outgoing.keySet()).noneMatch(name -> List.of("x-user-id", "x-user-role", "authorization", "cookie")
+                .contains(name.toLowerCase(Locale.ROOT)));
+    }
+
+    @Test
+    void legacyUpdatesRequireMatchingDurableAckAndDistinctCredential() {
+        UUID event = UUID.randomUUID();
+        for (String action : List.of("TABLE", "ITEM_CANCELLED", "ITEM_MODIFIED", "TABLE_MOVED")) {
+            boolean table = "TABLE".equals(action);
+            String owner = table ? "table" : "kitchen";
+            String target = table ? "TABLE" : "KITCHEN";
+            String operation = switch (action) {
+                case "ITEM_CANCELLED" -> "cancel-item";
+                case "ITEM_MODIFIED" -> "modify-item";
+                case "TABLE_MOVED" -> "move-table";
+                default -> "receive";
+            };
+            env.withProperty("order.dependencies." + owner + "." + operation + "-url", url)
+                    .withProperty("order.dependencies." + owner + ".secret", "qa-legacy-owner-only");
+            String payload = json.writeValueAsString(table ? Map.of("eventId", event) : Map.of("eventId", event, "action", action));
+            for (var ack : List.of(Map.of("eventId", event, "durable", false),
+                    Map.of("eventId", UUID.randomUUID(), "durable", true))) {
+                response.set(json.writeValueAsString(Map.of("success", true, "data", ack)));
+                assertThatThrownBy(() -> OrderScopeContext.call(scope, () -> { client.deliver(target, payload); return null; }))
+                        .hasMessage("DURABLE_ACK_REQUIRED");
+            }
+        }
+        int before = calls.get();
+        env.withProperty("order.dependencies.table.secret", "qa-gateway");
+        assertThatThrownBy(() -> OrderScopeContext.call(scope, () -> {
+            client.deliver("TABLE", json.writeValueAsString(Map.of("eventId", event))); return null;
+        })).hasMessage("DEPENDENCY_CONFIGURATION_INVALID");
+        assertThat(calls).hasValue(before);
     }
 
     @Test

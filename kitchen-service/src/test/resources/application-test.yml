@@ -16,6 +16,8 @@ security:
     secret-key: test-internal-secret
 
 kitchen:
+  # Explicit fake Order credential for existing US-10 receiver fixtures; test profile only.
+  order-secret: kitchen-internal-secret
   redis:
     enabled: false
     pubsub-enabled: false
