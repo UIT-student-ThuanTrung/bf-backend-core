@@ -81,13 +81,15 @@ class RoutingProvidersPostgresTest {
         final JdbcTemplate root;
         final Map<String, String> extra = new HashMap<>();
         final Path registry;
+        ServerSocket portReservation;
         final int port;
         Process process;
         boolean ownsDatabase = true;
         Provider(Provider shared) throws Exception {
             module = shared.module; schema = shared.schema; role = shared.role; password = shared.password;
             url = shared.url; root = shared.root; registry = shared.registry; ownsDatabase = false;
-            try (var socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) { port = socket.getLocalPort(); }
+            portReservation = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+            port = portReservation.getLocalPort();
             OWNED.add(this);
         }
         Provider(String module, String prefix) throws Exception {
@@ -98,7 +100,8 @@ class RoutingProvidersPostgresTest {
             root = new JdbcTemplate(new DriverManagerDataSource(url, System.getenv(prefix + "_TEST_DB_USER"), System.getenv(prefix + "_TEST_DB_PASSWORD")));
             schema = "route_" + UUID.randomUUID().toString().replace("-", ""); role = schema; password = token();
             registry = runDirectory.resolve(module + "-grants.json");
-            try (var socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) { port = socket.getLocalPort(); }
+            portReservation = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+            port = portReservation.getLocalPort();
             OWNED.add(this);
             root.execute("create schema " + schema);
             root.execute("create role " + role + " login nosuperuser nobypassrls nocreatedb nocreaterole noinherit password '" + password + "'");
@@ -119,7 +122,17 @@ class RoutingProvidersPostgresTest {
 
         String base() { return "http://127.0.0.1:" + port; }
 
+        String expectedOpenApiTitle() {
+            return switch (module) {
+                case "catalog-service" -> "Catalog Service API";
+                case "kitchen-service" -> "Kitchen Service API";
+                case "order-service" -> "BF Order US-08 / US-27 / per-payment Cashflow";
+                default -> throw new IllegalStateException("Unknown provider module: " + module);
+            };
+        }
+
         void start() throws Exception {
+            if (process == null) assertThat(portReservation.isClosed()).isFalse();
             Path jar;
             try (var files = Files.list(REPO.resolve(module + "/build/libs"))) {
                 jar = files.filter(p -> p.toString().endsWith(".jar") && !p.toString().contains("-plain") && !p.toString().contains("-stubs")).findFirst().orElseThrow();
@@ -141,16 +154,39 @@ class RoutingProvidersPostgresTest {
             env.putAll(extra);
             builder.directory(runDirectory.toFile());
             builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(runDirectory.resolve(module + "-" + port + ".log").toFile()));
+            if (!portReservation.isClosed()) portReservation.close();
             process = builder.start();
             await(() -> {
                 if (!process.isAlive()) throw new AssertionError(module + " exited; inspect owned fixture log");
-                try { return HTTP.send(HttpRequest.newBuilder(URI.create(base() + "/v3/api-docs")).timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.discarding()).statusCode() == 200; }
+                try {
+                    var response = HTTP.send(HttpRequest.newBuilder(URI.create(base() + "/v3/api-docs")).timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.ofString());
+                    if (response.statusCode() != 200) return false;
+                    String title = JSON.readTree(response.body()).path("info").path("title").asText();
+                    if (!expectedOpenApiTitle().equals(title)) {
+                        throw new AssertionError(module + " identity mismatch during provider startup");
+                    }
+                    return true;
+                }
+                catch (AssertionError failure) { throw failure; }
                 catch (Exception ex) { return false; }
-            }, 100, module + " startup");
+            }, 100, module + " identity startup");
         }
 
         void stop() throws Exception {
+            stop(false);
+        }
+
+        void stopForRestart() throws Exception {
+            stop(true);
+        }
+
+        private void stop(boolean reservePortForRestart) throws Exception {
             if (process != null && process.isAlive()) { process.destroy(); if (!process.waitFor(12, TimeUnit.SECONDS)) { process.destroyForcibly(); process.waitFor(12, TimeUnit.SECONDS); } }
+            if (reservePortForRestart && portReservation.isClosed()) {
+                portReservation = new ServerSocket(port, 1, InetAddress.getByName("127.0.0.1"));
+            } else if (!reservePortForRestart && !portReservation.isClosed()) {
+                portReservation.close();
+            }
         }
 
         int count(String table, UUID event) { return root.queryForObject("select count(*) from " + schema + "." + table + " where event_id=?", Integer.class, event); }
@@ -188,11 +224,17 @@ class RoutingProvidersPostgresTest {
         registry(kitchen, List.of(grant(KREDENTIAL, kitchen.module, KITCHEN_ACTIONS, true, now.minusSeconds(60), now.plusSeconds(7200))), now.plusSeconds(290));
     }
 
+    static void assertDistinctProviderPorts() {
+        var ports = OWNED.stream().map(provider -> provider.port).toList();
+        assertThat(ports).doesNotHaveDuplicates();
+    }
+
     @BeforeAll static void start() throws Exception {
         assertThat(System.getenv("BF_QA_RUN_ID")).matches("[a-f0-9]{32}");
         runDirectory = Files.createDirectories(REPO.resolve("build/qip-ar13/providers/" + System.getenv("BF_QA_RUN_ID")));
         catalog = new Provider("catalog-service", "CATALOG"); kitchen = new Provider("kitchen-service", "KITCHEN"); order = new Provider("order-service", "ORDER");
-        refreshRegistry(); catalog.start(); kitchen.start(); kitchenReplica = new Provider(kitchen); kitchenReplica.start();
+        assertDistinctProviderPorts();
+        refreshRegistry(); catalog.start(); kitchen.start(); kitchenReplica = new Provider(kitchen); assertDistinctProviderPorts(); kitchenReplica.start();
         prerequisites = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         // QA doubles for unrelated prerequisites only; never used for routing proof.
         prerequisites.createContext("/qa-prerequisite", exchange -> {
@@ -602,7 +644,7 @@ class RoutingProvidersPostgresTest {
     }
 
     @Test void providerOutageDoesNotCreateOrderItem() throws Exception {
-        UUID id = create(); kitchen.stop();
+        UUID id = create(); kitchen.stopForRestart();
         try {
             code(orderCall("POST", "/" + id + "/items", item(), 0, UUID.randomUUID().toString()), 503, "ROUTING_UNAVAILABLE");
             assertThat(order.root.queryForObject("select count(*) from " + order.schema + ".order_items where order_id=?", Integer.class, id)).isZero();
