@@ -31,11 +31,17 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.AccessDeniedException;
+import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.Signature;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -62,12 +68,16 @@ class ReferenceProvidersPostgresTest {
     static final String PATH = "/internal/recipes/v2/reference-set";
     static final String OWNER_PATH = "/internal/catalog/v2/recipe-owner-context";
     static final String OWNER_CREDENTIAL = token();
+    static final String PRODUCT_REFERENCE_CREDENTIAL = token();
+    static final String ACCESS_VERIFY_CREDENTIAL = token();
     static final AtomicReference<String> ownerMode = new AtomicReference<>("PASS");
     static final AtomicReference<String> referenceMode = new AtomicReference<>("PASS");
     static final AtomicInteger ownerCalls = new AtomicInteger(), referenceCalls = new AtomicInteger();
     static CountDownLatch timeoutRelease = new CountDownLatch(1);
     static Provider recipe;
-    static HttpServer ownerProxy;
+    static HttpServer ownerProxy, accessAuthority, jwksServer, inventoryStub;
+    static Path productReferenceRegistry;
+    static KeyPair staffSigningKey;
     RoutingProvidersPostgresTest flow;
     UUID ingredient = UUID.randomUUID();
     UUID group, normal, topping;
@@ -75,7 +85,61 @@ class ReferenceProvidersPostgresTest {
     @BeforeAll static void start() throws Exception {
         // Reuse the already-owned process, migration, role, transport and cleanup fixtures.
         RoutingProvidersPostgresTest.start();
+        productReferenceRegistry = RoutingProvidersPostgresTest.runDirectory.resolve("catalog-recipe-product-reference-grants.json");
+        writeProductReferenceRegistry(PRODUCT_REFERENCE_CREDENTIAL, "recipe-service", "CATALOG_RECIPE_PRODUCT_REFERENCE_READ",
+                TENANT, true, Instant.now().minusSeconds(30), Instant.now().plusSeconds(7200), Instant.now().plusSeconds(240));
+        var originalCatalog = catalog;
+        var recipeCatalog = new Provider(originalCatalog);
+        RoutingProvidersPostgresTest.assertDistinctProviderPorts();
+        originalCatalog.stop();
+        catalog = recipeCatalog;
+        catalog.extra.put("BF_SERVICETRUST_RECIPEPRODUCTREFERENCE_GRANTSFILE", productReferenceRegistry.toString());
+        order.extra.put("ORDER_DEPENDENCIES_CATALOG_SALES_QUOTE_V2_URL", catalog.base() + "/internal/catalog/v2/sales-quote");
+        catalog.start();
         recipe = new Provider("recipe-service", "RECIPE");
+        var keyGenerator = KeyPairGenerator.getInstance("RSA");
+        keyGenerator.initialize(2048);
+        staffSigningKey = keyGenerator.generateKeyPair();
+        jwksServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        jwksServer.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        jwksServer.createContext("/jwks", exchange -> {
+            try {
+                var publicKey = (java.security.interfaces.RSAPublicKey) staffSigningKey.getPublic();
+                respond(exchange, 200, JSON.writeValueAsString(Map.of("keys", List.of(Map.of(
+                        "kty", "RSA", "use", "sig", "alg", "RS256", "kid", "recipe-catalog-isolated-qa",
+                        "n", base64Url(publicKey.getModulus().toByteArray()),
+                        "e", base64Url(publicKey.getPublicExponent().toByteArray()))))));
+            }
+            catch (Exception failure) { exchange.close(); }
+        });
+        jwksServer.start();
+        accessAuthority = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        accessAuthority.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        accessAuthority.createContext("/verify", exchange -> {
+            try {
+                var request = JSON.readTree(exchange.getRequestBody().readAllBytes());
+                String bearer = request.path("credential").asText();
+                String method = request.path("method").asText();
+                String path = request.path("path").asText();
+                respond(exchange, 200, JSON.writeValueAsString(Map.of(
+                        "credentialDigest", RoutingProvidersPostgresTest.digest(bearer),
+                        "contextDigest", RoutingProvidersPostgresTest.digest(method + "\n" + path + "\nRECIPE"),
+                        "validForMillis", 900)));
+            } catch (Exception failure) { exchange.close(); }
+        });
+        accessAuthority.start();
+        inventoryStub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        inventoryStub.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        inventoryStub.createContext("/api/v1/ingredients/", exchange -> {
+            try {
+                String ingredientId = exchange.getRequestURI().getPath().substring(exchange.getRequestURI().getPath().lastIndexOf('/') + 1);
+                respond(exchange, 200, JSON.writeValueAsString(Map.of("success", true, "code", 200,
+                        "message", "Success", "data", Map.of("ingredientId", ingredientId,
+                                "ingredientCode", "QA-ING", "name", "QA ingredient", "baseUnit", "g",
+                                "minStock", 0, "isActive", true, "kind", "RAW"), "timestamp", Instant.now())));
+            } catch (Exception failure) { exchange.close(); }
+        });
+        inventoryStub.start();
         ownerProxy = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         ownerProxy.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         ownerProxy.createContext("/owner", exchange -> {
@@ -101,10 +165,17 @@ class ReferenceProvidersPostgresTest {
         recipe.extra.put("RECIPE_ORDER_SECRET", LEGACY);
         recipe.extra.put("INVENTORY_RECIPE_SECRET", token());
         recipe.extra.put("RECIPE_INVENTORY_SECRET", token());
+        recipe.extra.put("CATALOG_SERVICE_URL", catalog.base());
+        recipe.extra.put("RECIPE_CATALOG_PRODUCTREFERENCE_CREDENTIAL", PRODUCT_REFERENCE_CREDENTIAL);
+        recipe.extra.put("BF_SERVICETRUST_ENVIRONMENT", "isolated-qa");
+        recipe.extra.put("BF_SERVICETRUST_ALLOWLOOPBACKHTTP", "true");
+        recipe.extra.put("ACCESS_VERIFY_URI", "http://127.0.0.1:" + accessAuthority.getAddress().getPort() + "/verify");
+        recipe.extra.put("ACCESS_VERIFY_CREDENTIAL", ACCESS_VERIFY_CREDENTIAL);
+        recipe.extra.put("AUTH_JWKS_URI", "http://127.0.0.1:" + jwksServer.getAddress().getPort() + "/jwks");
         // This provider must boot from committed config, never a developer's
         // ignored application-local.yml resource or real Inventory endpoint.
         recipe.extra.put("SPRING_CONFIG_IMPORT", "");
-        recipe.extra.put("INVENTORY_SERVICE_URL", "http://127.0.0.1:1");
+        recipe.extra.put("INVENTORY_SERVICE_URL", "http://127.0.0.1:" + inventoryStub.getAddress().getPort());
         refresh();
         recipe.start();
         var prerequisites = RoutingProvidersPostgresTest.prerequisites;
@@ -152,6 +223,9 @@ class ReferenceProvidersPostgresTest {
     @AfterAll static void stop() throws Exception {
         timeoutRelease.countDown();
         if (ownerProxy != null) ownerProxy.stop(0);
+        if (accessAuthority != null) accessAuthority.stop(0);
+        if (jwksServer != null) jwksServer.stop(0);
+        if (inventoryStub != null) inventoryStub.stop(0);
         RoutingProvidersPostgresTest.stop();
     }
 
@@ -166,12 +240,51 @@ class ReferenceProvidersPostgresTest {
     }
 
     static void refresh() throws Exception {
-        RoutingProvidersPostgresTest.refreshRegistry();
+        refreshProviderRegistries();
         Instant now = Instant.now();
         var ownerGrant = grant(OWNER_CREDENTIAL, catalog.module, List.of("CATALOG_RECIPE_OWNER_READ"), true, now.minusSeconds(30), now.plusSeconds(7200));
         ownerGrant.put("serviceId", "recipe-service");
         registry(catalog, List.of(grant(CREDENTIAL, catalog.module, List.of("CATALOG_SALES_QUOTE"), true, now.minusSeconds(30), now.plusSeconds(7200)), ownerGrant), now.plusSeconds(290));
         registry(recipe, List.of(grant(RREDENTIAL, recipe.module, List.of("RECIPE_ORDER_REFERENCE_READ"), true, now.minusSeconds(30), now.plusSeconds(7200))), now.plusSeconds(290));
+        writeProductReferenceRegistry(PRODUCT_REFERENCE_CREDENTIAL, "recipe-service", "CATALOG_RECIPE_PRODUCT_REFERENCE_READ",
+                TENANT, true, now.minusSeconds(30), now.plusSeconds(7200), now.plusSeconds(240));
+    }
+
+    private static void refreshProviderRegistries() throws Exception {
+        boolean windows = System.getProperty("os.name", "").startsWith("Windows");
+        for (int attempt = 0; ; attempt++) {
+            try {
+                RoutingProvidersPostgresTest.refreshRegistry();
+                return;
+            } catch (AccessDeniedException transientWindowsFileLock) {
+                if (!windows || attempt >= 4) throw transientWindowsFileLock;
+                Thread.sleep(50L << attempt);
+            }
+        }
+    }
+
+    static void writeProductReferenceRegistry(String credential, String serviceId, String action, UUID tenant,
+                                              boolean enabled, Instant notBefore, Instant expiresAt, Instant validUntil) throws Exception {
+        var grant = productReferenceGrant(credential, serviceId, action, tenant, enabled, notBefore, expiresAt);
+        writeProductReferenceRegistry(List.of(grant), validUntil);
+    }
+
+    static Map<String, Object> productReferenceGrant(String credential, String serviceId, String action, UUID tenant,
+                                                      boolean enabled, Instant notBefore, Instant expiresAt) throws Exception {
+        return Map.ofEntries(Map.entry("credentialId", RoutingProvidersPostgresTest.digest(credential).substring(0, 16)),
+                Map.entry("verifier", RoutingProvidersPostgresTest.digest(credential)), Map.entry("serviceId", serviceId),
+                Map.entry("audience", "catalog-service"), Map.entry("environment", "isolated-qa"), Map.entry("actions", List.of(action)),
+                Map.entry("allowedScopes", List.of(Map.of("scopeType", "TENANT_ONLY", "tenantId", tenant.toString()))),
+                Map.entry("notBefore", notBefore.toString()), Map.entry("expiresAt", expiresAt.toString()), Map.entry("enabled", enabled),
+                Map.entry("grantRevision", "qa-recipe-product-reference-1"));
+    }
+
+    static void writeProductReferenceRegistry(List<Map<String, Object>> grants, Instant validUntil) throws Exception {
+        Path next = productReferenceRegistry.resolveSibling(productReferenceRegistry.getFileName() + ".next");
+        Files.writeString(next, JSON.writeValueAsString(Map.of("schemaVersion", 1,
+                "validUntil", validUntil.toString(), "grants", grants)));
+        Files.move(next, productReferenceRegistry, java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE);
     }
 
     static HttpResponse<String> forward(HttpExchange exchange, String url) throws Exception {
@@ -186,6 +299,36 @@ class ReferenceProvidersPostgresTest {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", "application/json");
         exchange.sendResponseHeaders(status, bytes.length); exchange.getResponseBody().write(bytes); exchange.close();
+    }
+    HttpResponse<String> productReference(UUID tenant, String bearer, String... headers) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(catalog.base() + "/internal/catalog/v1/recipe-product-reference/" + flow.product))
+                .timeout(Duration.ofSeconds(10)).header("X-Request-Id", UUID.randomUUID().toString());
+        if (tenant != null) request.header("X-Tenant-Id", tenant.toString());
+        if (bearer != null) request.header("Authorization", "Bearer " + bearer);
+        if (headers.length > 0) request.headers(headers);
+        return HTTP.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    static String recipeStaffBearer(UUID tenant, UUID branch, String role) throws Exception {
+        Instant now = Instant.now();
+        var header = Base64.getUrlEncoder().withoutPadding().encodeToString(JSON.writeValueAsBytes(Map.of(
+                "alg", "RS256", "typ", "JWT", "kid", "recipe-catalog-isolated-qa")));
+        var claims = Base64.getUrlEncoder().withoutPadding().encodeToString(JSON.writeValueAsBytes(Map.ofEntries(
+                Map.entry("iss", "bf-auth-service"), Map.entry("sub", UUID.randomUUID().toString()),
+                Map.entry("jti", UUID.randomUUID().toString()), Map.entry("iat", now.getEpochSecond()),
+                Map.entry("exp", now.plusSeconds(300).getEpochSecond()), Map.entry("access_version", 1L),
+                Map.entry("security_revision", 0L), Map.entry("tenant_revision", 0L), Map.entry("access_profile", "STAFF"),
+                Map.entry("tenant_id", tenant.toString()), Map.entry("branch_id", branch.toString()), Map.entry("role", role))));
+        String signingInput = header + "." + claims;
+        var signer = Signature.getInstance("SHA256withRSA");
+        signer.initSign(staffSigningKey.getPrivate());
+        signer.update(signingInput.getBytes(StandardCharsets.US_ASCII));
+        return signingInput + "." + Base64.getUrlEncoder().withoutPadding().encodeToString(signer.sign());
+    }
+
+    static String base64Url(byte[] value) {
+        int offset = value.length > 1 && value[0] == 0 ? 1 : 0;
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(java.util.Arrays.copyOfRange(value, offset, value.length));
     }
     ObjectNode request(List<UUID> selected) {
         var body = JSON.createObjectNode().put("schemaVersion", 2).put("requestId", UUID.randomUUID().toString())
@@ -264,6 +407,118 @@ class ReferenceProvidersPostgresTest {
             assertThat(row.get("owner_id").toString()).isEqualTo(reference.path("ownerId").asText());
             assertThat(row.get("version")).isEqualTo(reference.path("version").asInt());
         }
+    }
+
+    @Test void recipeLegacyAuthenticationAndCatalogWireBaselineAreDistinct() throws Exception {
+        var recipeProfile = HttpRequest.newBuilder(URI.create(catalog.base() + "/api/v1/products/" + flow.product))
+                .header("X-Tenant-Id", TENANT.toString()).header("X-Internal-Secret", RoutingProvidersPostgresTest.GATEWAY)
+                .GET().build();
+        var denied = HTTP.send(recipeProfile, HttpResponse.BodyHandlers.ofString());
+        assertThat(denied.statusCode()).isEqualTo(401);
+
+        // This fixture exercises the existing public profile only to capture Catalog's real wire response.
+        var publicRead = HttpRequest.newBuilder(URI.create(catalog.base() + "/api/v1/products/" + flow.product))
+                .header("X-Tenant-Id", TENANT.toString())
+                .header("X-User-Id", UUID.randomUUID().toString()).header("X-User-Role", "KITCHEN")
+                .header("X-Internal-Secret", RoutingProvidersPostgresTest.GATEWAY).GET().build();
+        var response = HTTP.send(publicRead, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(200);
+        var body = JSON.readTree(response.body());
+        assertThat(body.path("success").asBoolean()).isTrue();
+        assertThat(body.path("data").path("productName").isTextual()).isTrue();
+        assertThat(body.path("data").has("name")).isFalse();
+        assertThat(body.path("data").has("price")).isTrue();
+    }
+
+    @Test void recipeTenantOnlyCredentialReadsMinimalActualCatalogProjection() throws Exception {
+        var response = productReference(TENANT, PRODUCT_REFERENCE_CREDENTIAL);
+        assertThat(response.statusCode()).isEqualTo(200);
+        var data = JSON.readTree(response.body()).path("data");
+        assertThat(data.path("id").asText()).isEqualTo(flow.product.toString());
+        assertThat(data.path("productName").asText()).isNotBlank();
+        assertThat(data.path("productCode").asText()).isNotBlank();
+        assertThat(data.path("unit").asText()).isNotBlank();
+        assertThat(data.has("price")).isFalse();
+        assertThat(data.has("status")).isFalse();
+        assertThat(data.has("tenantId")).isFalse();
+        assertThat(data.has("variants")).isFalse();
+    }
+
+    @Test void recipeProductReferenceRejectsWrongCallerActionAndOtherProviderCredentials() throws Exception {
+        assertThat(productReference(TENANT, CREDENTIAL).statusCode()).isNotEqualTo(200);
+        assertThat(productReference(TENANT, RREDENTIAL).statusCode()).isNotEqualTo(200);
+
+        String wrongCaller = token();
+        writeProductReferenceRegistry(wrongCaller, "order-service", "CATALOG_RECIPE_PRODUCT_REFERENCE_READ",
+                TENANT, true, Instant.now().minusSeconds(30), Instant.now().plusSeconds(3600), Instant.now().plusSeconds(240));
+        assertThat(productReference(TENANT, wrongCaller).statusCode()).isEqualTo(403);
+
+        String wrongAction = token();
+        writeProductReferenceRegistry(wrongAction, "recipe-service", "CATALOG_SALES_QUOTE",
+                TENANT, true, Instant.now().minusSeconds(30), Instant.now().plusSeconds(3600), Instant.now().plusSeconds(240));
+        assertThat(productReference(TENANT, wrongAction).statusCode()).isEqualTo(403);
+    }
+
+    @Test void recipeProductReferenceEnforcesTenantScopeAndRejectsIdentityHeaderSpoofing() throws Exception {
+        assertThat(productReference(UUID.randomUUID(), PRODUCT_REFERENCE_CREDENTIAL).statusCode()).isEqualTo(403);
+        assertThat(productReference(TENANT, PRODUCT_REFERENCE_CREDENTIAL, "X-Branch-Id", BRANCH.toString()).statusCode()).isEqualTo(401);
+        assertThat(productReference(TENANT, PRODUCT_REFERENCE_CREDENTIAL, "X-User-Id", ACTOR.toString()).statusCode()).isEqualTo(401);
+        assertThat(productReference(TENANT, PRODUCT_REFERENCE_CREDENTIAL, "X-User-Role", "OWNER").statusCode()).isEqualTo(401);
+        assertThat(productReference(TENANT, PRODUCT_REFERENCE_CREDENTIAL, "X-Tenant-Id", UUID.randomUUID().toString()).statusCode()).isEqualTo(401);
+    }
+
+    @Test void missingExpiredRevokedAndStaleRecipeProductGrantsFailClosed() throws Exception {
+        assertThat(productReference(TENANT, null).statusCode()).isEqualTo(401);
+        assertThat(productReference(TENANT, "invalid").statusCode()).isEqualTo(401);
+
+        Instant now = Instant.now();
+        writeProductReferenceRegistry(PRODUCT_REFERENCE_CREDENTIAL, "recipe-service", "CATALOG_RECIPE_PRODUCT_REFERENCE_READ",
+                TENANT, true, now.minusSeconds(3600), now.minusSeconds(1), now.plusSeconds(240));
+        assertThat(productReference(TENANT, PRODUCT_REFERENCE_CREDENTIAL).statusCode()).isEqualTo(401);
+
+        String rotatedCredential = token();
+        var current = productReferenceGrant(PRODUCT_REFERENCE_CREDENTIAL, "recipe-service",
+                "CATALOG_RECIPE_PRODUCT_REFERENCE_READ", TENANT, true, now.minusSeconds(30), now.plusSeconds(7200));
+        var rotated = productReferenceGrant(rotatedCredential, "recipe-service",
+                "CATALOG_RECIPE_PRODUCT_REFERENCE_READ", TENANT, true, now.minusSeconds(30), now.plusSeconds(7200));
+        writeProductReferenceRegistry(List.of(current, rotated), now.plusSeconds(240));
+        assertThat(productReference(TENANT, PRODUCT_REFERENCE_CREDENTIAL).statusCode()).isEqualTo(200);
+        assertThat(productReference(TENANT, rotatedCredential).statusCode()).isEqualTo(200);
+
+        var longCurrent = productReferenceGrant(PRODUCT_REFERENCE_CREDENTIAL, "recipe-service",
+                "CATALOG_RECIPE_PRODUCT_REFERENCE_READ", TENANT, true, now.minusSeconds(30), now.plusSeconds(172800));
+        rotated = productReferenceGrant(rotatedCredential, "recipe-service",
+                "CATALOG_RECIPE_PRODUCT_REFERENCE_READ", TENANT, true, now.minusSeconds(30), now.plusSeconds(172800));
+        writeProductReferenceRegistry(List.of(longCurrent, rotated), now.plusSeconds(240));
+        assertThat(productReference(TENANT, PRODUCT_REFERENCE_CREDENTIAL).statusCode()).isEqualTo(503);
+
+        writeProductReferenceRegistry(PRODUCT_REFERENCE_CREDENTIAL, "recipe-service", "CATALOG_RECIPE_PRODUCT_REFERENCE_READ",
+                TENANT, false, now.minusSeconds(30), now.plusSeconds(3600), now.plusSeconds(240));
+        assertThat(productReference(TENANT, PRODUCT_REFERENCE_CREDENTIAL).statusCode()).isEqualTo(401);
+
+        writeProductReferenceRegistry(PRODUCT_REFERENCE_CREDENTIAL, "recipe-service", "CATALOG_RECIPE_PRODUCT_REFERENCE_READ",
+                TENANT, true, now.minusSeconds(30), now.plusSeconds(3600), now.minusSeconds(1));
+        assertThat(productReference(TENANT, PRODUCT_REFERENCE_CREDENTIAL).statusCode()).isEqualTo(503);
+        refresh();
+    }
+
+    @Test void actualRecipeApplicationMapsRealCatalogEnvelopeThroughServiceTrust() throws Exception {
+        UUID rawMaterial = UUID.randomUUID();
+        recipe.root.update("insert into " + r("product_recipes") +
+                "(id,tenant_id,selling_product_id,raw_material_id,quantity,unit,conversion_factor) values(?,?,?,?,?,?,?)",
+                UUID.randomUUID(), TENANT, flow.product, rawMaterial, new java.math.BigDecimal("1.000"), "g", new java.math.BigDecimal("1.0000"));
+        var request = HttpRequest.newBuilder(URI.create(recipe.base() + "/api/v1/recipes/products/" + flow.product))
+                .timeout(Duration.ofSeconds(10)).header("Authorization", "Bearer " + recipeStaffBearer(TENANT, BRANCH, "KITCHEN"))
+                .GET().build();
+        var response = HTTP.send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(200);
+        var data = JSON.readTree(response.body()).path("data");
+        var product = catalog.root.queryForMap("select product_code,product_name,unit from " + catalog.schema + ".products where id=?", flow.product);
+        assertThat(data.path("productCode").asText()).isEqualTo(product.get("product_code").toString());
+        assertThat(data.path("productName").asText()).isEqualTo(product.get("product_name").toString());
+        assertThat(data.path("productUnit").asText()).isEqualTo(product.get("unit").toString());
+        assertThat(data.has("price")).isFalse();
+        assertThat(data.path("items").isArray()).isTrue();
     }
 
     @Test void actualPublishedRecipeIdentityAndVersion() throws Exception {
