@@ -1,7 +1,6 @@
 package com.bf.recipe.client;
 
 import com.bf.common.multitenancy.TenantContextHolder;
-import com.bf.recipe.client.config.TenantHeaderInterceptor;
 import com.bf.recipe.client.dto.ProductDto;
 import com.bf.recipe.client.impl.CatalogRestClient;
 import com.bf.common.exception.ResourceNotFoundException;
@@ -16,9 +15,9 @@ import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
-import java.math.BigDecimal;
 import java.util.Optional;
 import java.util.UUID;
+import java.io.IOException;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -27,6 +26,7 @@ import static org.springframework.test.web.client.match.MockRestRequestMatchers.
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
 
 @DisplayName("Unit Test: CatalogRestClient - Tích hợp liên dịch vụ với catalog-service")
 class CatalogRestClientTest {
@@ -34,13 +34,21 @@ class CatalogRestClientTest {
     private MockRestServiceServer mockServer;
     private CatalogRestClient catalogClient;
     private static final String BASE_URL = "http://catalog-service";
+    private static final String FIXTURE_CREDENTIAL = "a".repeat(43);
+    private static final UUID FIXTURE_TENANT = UUID.fromString("11111111-1111-4111-8111-111111111111");
 
     @BeforeEach
     void setUp() {
+        TenantContextHolder.setTenantId(FIXTURE_TENANT);
         RestClient.Builder builder = RestClient.builder();
-        builder.requestInterceptor(new TenantHeaderInterceptor());
+        builder.requestInterceptor((request, body, execution) -> {
+            request.getHeaders().setBearerAuth(FIXTURE_CREDENTIAL);
+            request.getHeaders().set("X-Tenant-Id", TenantContextHolder.requireTenantId().toString());
+            request.getHeaders().set("X-Request-Id", UUID.randomUUID().toString());
+            return execution.execute(request, body);
+        });
         mockServer = MockRestServiceServer.bindTo(builder).build();
-        catalogClient = new CatalogRestClient(builder, BASE_URL);
+        catalogClient = new CatalogRestClient(builder.baseUrl(BASE_URL).build());
     }
 
     @AfterEach
@@ -56,18 +64,14 @@ class CatalogRestClientTest {
         TenantContextHolder.setTenantId(tenantId);
 
         String jsonResponse = String.format("""
-                {
-                    "id": "%s",
-                    "productCode": "TS-OLONG",
-                    "name": "Trà Sữa Ô Long",
-                    "price": 35000.0,
-                    "unit": "Ly",
-                    "status": "AVAILABLE"
-                }
+                {"success":true,"code":200,"message":"Success","data":{
+                    "id":"%s","productCode":"TS-OLONG","productName":"Tea","unit":"Ly"
+                },"timestamp":"2026-01-01T00:00:00Z"}
                 """, productId);
 
-        mockServer.expect(requestTo(BASE_URL + "/api/v1/products/" + productId))
+        mockServer.expect(requestTo(BASE_URL + "/internal/catalog/v1/recipe-product-reference/" + productId))
                 .andExpect(method(HttpMethod.GET))
+                .andExpect(header("Authorization", "Bearer " + FIXTURE_CREDENTIAL))
                 .andExpect(header("X-Tenant-Id", tenantId.toString()))
                 .andRespond(withSuccess(jsonResponse, MediaType.APPLICATION_JSON));
 
@@ -77,10 +81,8 @@ class CatalogRestClientTest {
         ProductDto product = resultOpt.get();
         assertThat(product.id()).isEqualTo(productId);
         assertThat(product.productCode()).isEqualTo("TS-OLONG");
-        assertThat(product.name()).isEqualTo("Trà Sữa Ô Long");
-        assertThat(product.price()).isEqualByComparingTo(new BigDecimal("35000.0"));
+        assertThat(product.name()).isEqualTo("Tea");
         assertThat(product.unit()).isEqualTo("Ly");
-        assertThat(product.status()).isEqualTo("AVAILABLE");
 
         mockServer.verify();
     }
@@ -90,7 +92,7 @@ class CatalogRestClientTest {
     void findProductById_ReturnsEmpty_WhenNotFound() {
         UUID productId = UUID.randomUUID();
 
-        mockServer.expect(requestTo(BASE_URL + "/api/v1/products/" + productId))
+        mockServer.expect(requestTo(BASE_URL + "/internal/catalog/v1/recipe-product-reference/" + productId))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withStatus(HttpStatus.NOT_FOUND));
 
@@ -105,7 +107,7 @@ class CatalogRestClientTest {
     void getProductByIdOrThrow_ThrowsResourceNotFoundException_WhenNotFound() {
         UUID productId = UUID.randomUUID();
 
-        mockServer.expect(requestTo(BASE_URL + "/api/v1/products/" + productId))
+        mockServer.expect(requestTo(BASE_URL + "/internal/catalog/v1/recipe-product-reference/" + productId))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withStatus(HttpStatus.NOT_FOUND));
 
@@ -121,7 +123,7 @@ class CatalogRestClientTest {
     void findProductById_ThrowsServiceUnavailableException_WhenServerError() {
         UUID productId = UUID.randomUUID();
 
-        mockServer.expect(requestTo(BASE_URL + "/api/v1/products/" + productId))
+        mockServer.expect(requestTo(BASE_URL + "/internal/catalog/v1/recipe-product-reference/" + productId))
                 .andExpect(method(HttpMethod.GET))
                 .andRespond(withStatus(HttpStatus.INTERNAL_SERVER_ERROR));
 
@@ -129,6 +131,24 @@ class CatalogRestClientTest {
                 .isInstanceOf(ServiceUnavailableException.class)
                 .hasMessageContaining("Catalog Service");
 
+        mockServer.verify();
+    }
+
+    @Test
+    void findProductById_FailsClosed_ForMalformedUnauthorizedUnavailableAndTransportFailure() {
+        UUID productId = UUID.randomUUID();
+        String path = BASE_URL + "/internal/catalog/v1/recipe-product-reference/" + productId;
+        mockServer.expect(requestTo(path)).andRespond(withSuccess(
+                "{\"success\":true,\"data\":{\"id\":\"" + UUID.randomUUID() + "\",\"productName\":\"Tea\"}}",
+                MediaType.APPLICATION_JSON));
+        mockServer.expect(requestTo(path)).andRespond(withStatus(HttpStatus.UNAUTHORIZED));
+        mockServer.expect(requestTo(path)).andRespond(withStatus(HttpStatus.SERVICE_UNAVAILABLE));
+        mockServer.expect(requestTo(path)).andRespond(withException(new IOException("connection refused")));
+
+        for (int attempt = 0; attempt < 4; attempt++) {
+            assertThatThrownBy(() -> catalogClient.findProductById(productId))
+                    .isInstanceOf(ServiceUnavailableException.class);
+        }
         mockServer.verify();
     }
 
