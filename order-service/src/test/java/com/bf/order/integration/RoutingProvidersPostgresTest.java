@@ -127,6 +127,7 @@ class RoutingProvidersPostgresTest {
                 case "catalog-service" -> "Catalog Service API";
                 case "kitchen-service" -> "Kitchen Service API";
                 case "order-service" -> "BF Order US-08 / US-27 / per-payment Cashflow";
+                case "recipe-service" -> "Recipe Service API";
                 default -> throw new IllegalStateException("Unknown provider module: " + module);
             };
         }
