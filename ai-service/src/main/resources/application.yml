@@ -1,5 +1,5 @@
 server:
-  port: ${PORT:8090}
+  port: ${PORT:8093}
 
 spring:
   application:
@@ -11,9 +11,15 @@ spring:
     multipart:
       max-file-size: 10MB
       max-request-size: 12MB
+  security:
+    oauth2:
+      resourceserver:
+        jwt:
+          jwk-set-uri: ${AUTH_SERVICE_JWKS_URL:http://localhost:8083/.well-known/jwks.json}
 
 ai:
   ocr:
+    gateway-secret: ${INTERNAL_GATEWAY_SECRET:}
     max-image-dimension: ${OCR_MAX_IMAGE_DIMENSION:1024}
     jpeg-quality: ${OCR_JPEG_QUALITY:0.85}
   gemini:

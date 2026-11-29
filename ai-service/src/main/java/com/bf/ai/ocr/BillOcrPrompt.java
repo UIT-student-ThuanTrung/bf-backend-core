@@ -1,7 +1,9 @@
 package com.bf.ai.ocr;
 
 public final class BillOcrPrompt {
-    private BillOcrPrompt() {}
+
+    private BillOcrPrompt() {
+    }
 
     public static final String SYSTEM_PROMPT = """
             You are a high-precision OCR and invoice extraction engine for Vietnamese F&B and retail bills.
@@ -19,6 +21,7 @@ public final class BillOcrPrompt {
                Always copy exact printed subtotal, discount, vatAmount, and totalAmount verbatim from the bill;
                never override or "correct" a printed VAT or total even if the percentage looks unusual.
             7. Provide confidence per line between 0.0 and 1.0 reflecting legibility.
+            8. For printer self-tests or other images without a bill, return an empty "lines" array and null bill fields.
 
             Return ONLY a single JSON object with these exact keys:
             {

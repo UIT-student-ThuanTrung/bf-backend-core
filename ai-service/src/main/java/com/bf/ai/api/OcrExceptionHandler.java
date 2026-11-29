@@ -3,13 +3,15 @@ package com.bf.ai.api;
 import com.bf.ai.ocr.OcrException;
 import java.time.Instant;
 import java.util.Map;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
-@RestControllerAdvice
+@RestControllerAdvice(assignableTypes = OcrPocController.class)
+@Order(0)
 public class OcrExceptionHandler {
 
     @ExceptionHandler(OcrException.class)

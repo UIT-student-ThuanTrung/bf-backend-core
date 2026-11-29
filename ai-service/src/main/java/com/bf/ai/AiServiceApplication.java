@@ -2,11 +2,12 @@ package com.bf.ai;
 
 import com.bf.ai.config.GeminiProperties;
 import com.bf.ai.config.OcrImageProperties;
+import com.bf.common.config.CommonAutoConfiguration;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 
-@SpringBootApplication
+@SpringBootApplication(exclude = CommonAutoConfiguration.class)
 @EnableConfigurationProperties({GeminiProperties.class, OcrImageProperties.class})
 public class AiServiceApplication {
 

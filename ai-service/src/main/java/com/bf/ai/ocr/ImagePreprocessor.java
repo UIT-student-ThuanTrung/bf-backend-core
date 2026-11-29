@@ -15,14 +15,17 @@ import java.util.HexFormat;
 import java.util.Iterator;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
 import javax.imageio.stream.ImageOutputStream;
+import javax.imageio.stream.MemoryCacheImageInputStream;
 import org.springframework.stereotype.Component;
 
 @Component
 public class ImagePreprocessor {
     public static final int MAX_POC_BYTES = 10 * 1024 * 1024; // 10 MiB
+    private static final long MAX_IMAGE_PIXELS = 25_000_000;
 
     private final OcrImageProperties properties;
 
@@ -35,20 +38,12 @@ public class ImagePreprocessor {
             throw new OcrException(400, "Bill image must not be empty");
         }
         if (rawBytes.length > MAX_POC_BYTES) {
-            throw new OcrException(400, "Bill image exceeds maximum size of 10 MiB");
+            throw new OcrException(413, "Bill image exceeds maximum size of 10 MiB");
         }
         String contentType = detectContentType(rawBytes);
         String sha256 = sha256(rawBytes);
 
-        BufferedImage decoded;
-        try {
-            decoded = ImageIO.read(new ByteArrayInputStream(rawBytes));
-        } catch (IOException e) {
-            throw new OcrException(400, "Could not decode bill image", e);
-        }
-        if (decoded == null) {
-            throw new OcrException(400, "Unsupported or corrupted bill image");
-        }
+        BufferedImage decoded = decode(rawBytes);
 
         int origW = decoded.getWidth();
         int origH = decoded.getHeight();
@@ -100,6 +95,27 @@ public class ImagePreprocessor {
                 true,
                 encoded
         );
+    }
+
+    private static BufferedImage decode(byte[] rawBytes) {
+        try (var input = new MemoryCacheImageInputStream(new ByteArrayInputStream(rawBytes))) {
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) {
+                throw new OcrException(400, "Unsupported or corrupted bill image");
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                if ((long) reader.getWidth(0) * reader.getHeight(0) > MAX_IMAGE_PIXELS) {
+                    throw new OcrException(413, "Bill image exceeds maximum size of 25 megapixels");
+                }
+                return reader.read(0);
+            } finally {
+                reader.dispose();
+            }
+        } catch (IOException ex) {
+            throw new OcrException(400, "Could not decode bill image", ex);
+        }
     }
 
     public static String detectContentType(byte[] bytes) {

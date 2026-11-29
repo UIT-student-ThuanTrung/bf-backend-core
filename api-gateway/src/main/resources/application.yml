@@ -15,6 +15,12 @@ spring:
       server:
         webflux:
           routes:
+            - id: ai-service-bill-ocr
+              uri: ${AI_SERVICE_URL:http://localhost:8093}
+              predicates:
+                - Path=/api/v1/ai/bill-ocr
+                - Method=POST
+
             # Route 1: Chuyển tiếp OpenAPI Docs của Catalog Service
             - id: catalog-service-docs
               uri: ${CATALOG_SERVICE_URL:http://localhost:8081}

@@ -6,6 +6,7 @@ import com.bf.ai.ocr.OcrModels.ProcessedImage;
 import com.bf.ai.ocr.OcrModels.ProviderRawResult;
 import com.bf.ai.ocr.OcrModels.RawBillExtraction;
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -13,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.stereotype.Component;
@@ -65,6 +67,9 @@ public class GeminiVisionBillOcrProvider {
                     .body(payload)
                     .exchange((req, res) -> read(res));
         } catch (RestClientException e) {
+            if (NestedExceptionUtils.getMostSpecificCause(e) instanceof SocketTimeoutException) {
+                throw new OcrException(504, "Gemini API timed out", e);
+            }
             throw new OcrException(503,
                     "Failed to call Gemini API for model '" + model + "': " + e.getMessage(),
                     e);
@@ -84,7 +89,17 @@ public class GeminiVisionBillOcrProvider {
 
         RawBillExtraction extraction;
         try {
-            extraction = jsonMapper.readValue(cleanedJson, RawBillExtraction.class);
+            JsonNode document = jsonMapper.readTree(cleanedJson);
+            JsonNode lines = document.path("lines");
+            if (!document.isObject() || !lines.isArray()) {
+                throw new OcrException(422, "Gemini output must contain a line items array");
+            }
+            for (JsonNode line : lines) {
+                if (!line.isObject()) {
+                    throw new OcrException(422, "Gemini line items must be JSON objects");
+                }
+            }
+            extraction = jsonMapper.treeToValue(document, RawBillExtraction.class);
         } catch (JacksonException e) {
             throw new OcrException(422,
                     "Gemini output could not be parsed into RawBillExtraction JSON: " + e.getOriginalMessage(),

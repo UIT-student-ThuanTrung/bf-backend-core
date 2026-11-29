@@ -1,20 +1,46 @@
 # AI Service · OCR hóa đơn nhập kho
 
-PoC dùng Gemini để trích xuất thông tin nhà cung cấp, số hóa đơn và các dòng hàng từ ảnh. Service tiền xử lý ảnh và kiểm tra lại số lượng, đơn giá và tổng tiền trước khi trả kết quả.
+Dịch vụ dùng Gemini để trích xuất thông tin nhà cung cấp, số hóa đơn và các dòng hàng từ ảnh. Service tiền xử lý ảnh và kiểm tra lại số lượng, đơn giá và tổng tiền trước khi trả kết quả.
 
-## Chạy local
+## API Phase 1 qua gateway
+
+Gửi `POST /api/v1/ai/bill-ocr` với Bearer JWT và ảnh JPEG hoặc PNG tối đa 10 MiB và 25 megapixel trong phần multipart `file`. API chỉ dành cho `OWNER` và `STOREKEEPER`. Gateway kiểm tra trạng thái phiên và chuyển tiếp JWT. AI service xác minh lại chữ ký JWT bằng JWKS của auth-service, kiểm tra danh tính gateway và lấy tenant từ claim `tenant_id`.
+
+Chạy AI service trên cổng mặc định `8093` và inventory service trên `8089`. Đặt cùng giá trị bí mật `INTERNAL_GATEWAY_SECRET` cho gateway và AI service. Đặt `AI_SERVICE_URL` cho gateway nếu dùng địa chỉ khác `http://localhost:8093`, và `INVENTORY_SERVICE_URL=http://localhost:8089` khi chạy kho local. Nếu auth-service dùng địa chỉ khác, cấu hình `AUTH_SERVICE_JWKS_URL` cho cả hai service. AI service cần thêm `GEMINI_API_KEY`. Chỉ đưa cổng gateway ra mạng công khai.
+
+```powershell
+curl.exe -H "Authorization: Bearer $env:ACCESS_TOKEN" -F "file=@bill.jpg" http://localhost:8080/api/v1/ai/bill-ocr
+```
+
+Khi thành công, `data` chứa các trường đọc được, danh sách `lines` và `issues`. Dữ liệu thiếu giữ giá trị `null`. Đơn giá và thành tiền do server tính nằm riêng trong `inferredUnitPrice` và `inferredLineTotal`. `mathValid` phản ánh phép đối chiếu số học. Dùng `issues` để xác định trường người dùng cần bổ sung hoặc kiểm tra.
+
+| HTTP | `errors.code` từ AI service | Trường hợp |
+| --- | --- | --- |
+| 400 | `INVALID_IMAGE` | Thiếu ảnh hoặc ảnh lỗi |
+| 401 / 403 | | JWT không hợp lệ hoặc quyền truy cập bị từ chối |
+| 403 | `TENANT_REQUIRED` | JWT thiếu tenant hợp lệ |
+| 413 | `IMAGE_TOO_LARGE` | Ảnh vượt giới hạn |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | Request sai kiểu multipart |
+| 429 | `OCR_RATE_LIMITED` | Gemini từ chối do hạn mức |
+| 502 | `OCR_UPSTREAM_ERROR` | Gemini trả lỗi hoặc phản hồi sai cấu trúc |
+| 503 | `OCR_UNAVAILABLE` | Gemini chưa được cấu hình hoặc không kết nối được |
+| 504 | `OCR_TIMEOUT` | Hết thời gian chờ Gemini |
+
+## Chạy PoC local
 
 Đặt API key từ [Google AI Studio](https://aistudio.google.com/apikey) qua biến môi trường.
 
 ```powershell
 $env:GEMINI_API_KEY = "<api-key>"
+$env:SPRING_PROFILES_ACTIVE = "local"
+$env:SERVER_ADDRESS = "127.0.0.1"
 .\gradlew.bat :ai-service:bootRun
 ```
 
 Bạn cũng có thể đặt `GEMINI_API_KEY` trong `ai-service/src/main/resources/application-local.yml`. File này được Git bỏ qua. Model mặc định là `gemini-2.5-flash` và có thể đổi bằng `GEMINI_OCR_MODEL`.
 
 - `GET /api/v1/ai/poc/gemini/health` kiểm tra cấu hình và cho biết API key đã được đặt hay chưa.
-- `POST /api/v1/ai/poc/bill-ocr` nhận ảnh qua form multipart với trường `file`. Mở Swagger UI tại `http://localhost:8090/swagger-ui.html` để thử.
+- `POST /api/v1/ai/poc/bill-ocr` nhận ảnh qua form multipart với trường `file`. Mở Swagger UI tại `http://localhost:8093/swagger-ui.html` để thử.
 
 ## Benchmark
 

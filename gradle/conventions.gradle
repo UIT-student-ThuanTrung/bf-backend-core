@@ -24,6 +24,9 @@ def runGit = { List<String> args ->
             .start()
     def output = process.inputStream.getText('UTF-8')
     def exitCode = process.waitFor()
+    if (exitCode != 0) {
+        logger.warn("[checkConventions] git ${args.join(' ')} exited with ${exitCode}: ${output.trim()}")
+    }
     return [exitCode: exitCode, output: output]
 }
 
@@ -31,7 +34,7 @@ def resolveChangedJavaFiles = { ->
     Set<File> changed = new LinkedHashSet<>()
 
     if (baseRef) {
-        def diffBase = runGit(['diff', '--name-only', '--diff-filter=ACMR', "${baseRef}...HEAD"])
+        def diffBase = runGit(['diff', '--name-only', '--diff-filter=ACMR', "${baseRef}...HEAD".toString()])
         if (diffBase.exitCode == 0) {
             diffBase.output.readLines().each { String line ->
                 def trimmed = line.trim()
