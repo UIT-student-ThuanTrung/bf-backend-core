@@ -10,6 +10,46 @@ verifier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verifier)
 
 class IdentityXmlVerificationTest(unittest.TestCase):
+    def test_each_staff_scenario_is_required_in_both_provider_slices(self):
+        import json
+        import xml.etree.ElementTree as ET
+        staff = {
+            "staffPublicLoginIssuesPersistedIdentityThroughActualProviders",
+            "staffSameUsernameCredentialsRemainIsolatedAcrossTenants",
+            "staffSpoofedIdentityHeadersNeverEstablishAuthority",
+            "staffAssignedAndUnassignedBranchSelectionStaysTenantBound",
+            "staffInvalidCredentialsAndContextsNeverIssueTokens",
+            "staffAuthenticatedFollowupCannotReadForeignTenantViaSpoofing",
+        }
+        self.assertTrue(staff <= verifier.PROVIDERS)
+        task = "auth-service:identityProvidersTest"
+        cls, base = verifier.TASKS[task]
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "auth-service/build/test-results/identityProvidersTest"
+            output.mkdir(parents=True)
+            run_id = "b" * 32
+            cleanup = Path(directory) / "build/qip-d02/providers" / run_id / "process-cleanup.json"
+            cleanup.parent.mkdir(parents=True)
+            cleanup.write_text(json.dumps({"runId": run_id, "allStopped": True, "processIds": [1, 2, 3, 4]}))
+            report = output / "TEST-staff.xml"
+            for slice_name in ("Registration", "All"):
+                required = base | (verifier.MFA_PROVIDERS if slice_name == "All" else set())
+                for missing in staff:
+                    with self.subTest(slice=slice_name, missing=missing):
+                        node = ET.Element("testsuite", name=cls, tests=str(len(required)-1), errors="0", failures="0", skipped="0")
+                        for name in required - {missing}:
+                            ET.SubElement(node, "testcase", name=name+"()", classname=cls)
+                        ET.ElementTree(node).write(report)
+                        with self.assertRaisesRegex(ValueError, "methods missing"):
+                            verifier.verify(directory, task, 0, slice_name, run_id)
+                # Duplicate staff observations cannot pad mandatory discovery.
+                node = ET.Element("testsuite", name=cls, tests=str(len(required)+1), errors="0", failures="0", skipped="0")
+                for name in sorted(required) + [sorted(staff)[0]]:
+                    ET.SubElement(node, "testcase", name=name+"()", classname=cls)
+                ET.ElementTree(node).write(report)
+                with self.assertRaisesRegex(ValueError, "Duplicate"):
+                    verifier.verify(directory, task, 0, slice_name, run_id)
+
     def test_missing_and_unknown_reports_fail(self):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaises(ValueError):
