@@ -23,6 +23,12 @@ PROVIDERS = {
     "directAuthAndSpoofedHeadersCannotReplaceTheProof",
     "proofStorageFailureRollsBackTheFirstStep",
     "ownerLoginSwitchAndRealJwksRemainCompatible",
+    "staffPublicLoginIssuesPersistedIdentityThroughActualProviders",
+    "staffSameUsernameCredentialsRemainIsolatedAcrossTenants",
+    "staffSpoofedIdentityHeadersNeverEstablishAuthority",
+    "staffAssignedAndUnassignedBranchSelectionStaysTenantBound",
+    "staffInvalidCredentialsAndContextsNeverIssueTokens",
+    "staffAuthenticatedFollowupCannotReadForeignTenantViaSpoofing",
 }
 MFA_PROVIDERS = {
     'mfaPendingSetupRetryExpiresAfterBootstrapGrantLockWait',
