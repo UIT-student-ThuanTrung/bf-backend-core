@@ -1,0 +1,106 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {ApiError, createApi, purchaseUnits, ReceiptWorkflow} from "../../main/resources/static/bill-receipt/workflow.mjs";
+
+const image = new File(["fixture"], "bill.png", {type: "image/png"});
+const draft = {
+    supplierId: null, paymentMode: "PAID", fund: "CASH",
+    lines: [{ingredientId: "coffee", rawName: "Cà phê", purchaseUnit: "kg", quantity: 2, unitPrice: 40000}]
+};
+const receipt = {data: {receiptId: "receipt-1", version: 1, status: "DRAFT"}, etag: '"receipt-1:1"'};
+
+test("uploads a multipart attachment, then repeats the exact draft after a lost response", async () => {
+    const calls = [];
+    const workflow = new ReceiptWorkflow(async (path, request) => {
+        calls.push({path, request});
+        if (calls.length === 1) {
+            assert.equal(request.form.get("file").name, "bill.png");
+            return {data: {invoiceImageUrl: "/api/v1/inventory/attachments/1"}};
+        }
+        if (calls.length === 2) {
+            throw new TypeError("connection lost");
+        }
+        return receipt;
+    }, () => "create-key");
+
+    await assert.rejects(workflow.save(image, draft), /connection lost/);
+    const edited = structuredClone(draft);
+    edited.lines[0].quantity = 3;
+    assert.equal(await workflow.save(image, edited), receipt);
+    assert.deepEqual(calls.map(call => call.path), [
+        "/api/v1/inventory/attachments", "/api/v1/stock-receipts", "/api/v1/stock-receipts"
+    ]);
+    assert.deepEqual(calls[1].request, calls[2].request);
+    assert.equal(calls[2].request.headers["Idempotency-Key"], "create-key");
+    assert.equal(calls[2].request.json.lines[0].quantity, 2);
+    assert.equal(calls[2].request.json.invoiceImageUrl, "/api/v1/inventory/attachments/1");
+});
+
+test("allows correcting rejected draft data without uploading the same attachment again", async () => {
+    const keys = ["first", "second"];
+    const workflow = new ReceiptWorkflow(async (path, request) => {
+        if (path.endsWith("/attachments")) {
+            assert.equal(keys.length, 2);
+            return {data: {invoiceImageUrl: "/api/v1/inventory/attachments/1"}};
+        }
+        if (request.headers["Idempotency-Key"] === "first") {
+            throw new ApiError(400, "Invalid supplier");
+        }
+        assert.equal(request.json.supplierId, "corrected");
+        return receipt;
+    }, () => keys.shift());
+
+    await assert.rejects(workflow.save(image, draft), /Invalid supplier/);
+    assert.equal(workflow.pendingDraft, null);
+    assert.equal(await workflow.save(image, {...draft, supplierId: "corrected"}), receipt);
+    assert.equal(keys.length, 0);
+});
+
+test("keeps confirmation key on retry and blocks stale quotes until the receipt is reloaded", async () => {
+    const calls = [];
+    let loseResponse = true;
+    const workflow = new ReceiptWorkflow(async (path, request) => {
+        if (path.endsWith("/quote")) {
+            return {data: {version: 2, warnings: []}};
+        }
+        if (path.endsWith("/confirm")) {
+            calls.push(request);
+            if (loseResponse) {
+                loseResponse = false;
+                throw new TypeError("connection lost");
+            }
+            return {data: {...receipt.data, status: "CONFIRMED", version: 3}, etag: '"receipt-1:3"'};
+        }
+        return {data: {...receipt.data, version: 2}, etag: '"receipt-1:2"'};
+    }, () => "confirmation-key");
+
+    workflow.receipt = receipt;
+    await assert.rejects(workflow.quote(), {status: 412});
+    await workflow.reload();
+    assert.deepEqual(await workflow.quote(), {version: 2, warnings: []});
+    await assert.rejects(workflow.confirm(true, null), /connection lost/);
+    await workflow.confirm(false, "ignored-on-retry");
+    assert.deepEqual(calls[0], calls[1]);
+    assert.equal(calls[1].headers["If-Match"], '"receipt-1:2"');
+    assert.equal(workflow.receipt.data.status, "CONFIRMED");
+});
+
+test("relies on fetch for multipart boundaries and passes a tenant-scoped API rejection through", async () => {
+    const form = new FormData();
+    form.append("file", image);
+    const api = createApi(async (path, request) => {
+        assert.equal(path, "/api/v1/inventory/attachments");
+        assert.equal(request.headers.Authorization, "Bearer scoped-token");
+        assert.equal(request.headers["Content-Type"], undefined);
+        assert.equal(request.body, form);
+        return Response.json({success: false, message: "Attachment not found"}, {status: 404});
+    }, () => "scoped-token");
+
+    await assert.rejects(api("/api/v1/inventory/attachments", {method: "POST", form}), {
+        status: 404, message: "Attachment not found"
+    });
+    assert.deepEqual(purchaseUnits({
+        baseUnit: "kg",
+        units: [{unitName: "KG", factorToBase: 1}, {unitName: "bao", factorToBase: 25}]
+    }), [{unitName: "kg", factorToBase: 1}, {unitName: "bao", factorToBase: 25}]);
+});

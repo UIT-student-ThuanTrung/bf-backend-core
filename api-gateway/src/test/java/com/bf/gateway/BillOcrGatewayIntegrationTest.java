@@ -67,6 +67,20 @@ class BillOcrGatewayIntegrationTest {
     }
 
     @Test
+    void servesReceiptReviewPageAndBrowserModules() {
+        var client = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port).build();
+        client.get().uri("/bill-receipt/index.html").exchange()
+                .expectStatus().isOk()
+                .expectHeader().contentTypeCompatibleWith(MediaType.TEXT_HTML)
+                .expectBody(String.class).value(body -> assertThat(body).contains("review.mjs"));
+        for (String module : new String[]{"review.mjs", "workflow.mjs"}) {
+            client.get().uri("/bill-receipt/" + module).exchange()
+                    .expectStatus().isOk()
+                    .expectHeader().value("Content-Type", value -> assertThat(value).contains("javascript"));
+        }
+    }
+
+    @Test
     void forwardsOnlyAuthorizedOcrPostWithSanitizedHeadersAndUnmodifiedMultipartBody() {
         var jwt = Jwt.withTokenValue("ocr-token")
                 .header("alg", "RS256")
