@@ -15,6 +15,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.ReactiveJwtDecoder;
@@ -67,17 +68,17 @@ class BillOcrGatewayIntegrationTest {
     }
 
     @Test
-    void servesReceiptReviewPageAndBrowserModules() {
+    void removesTheReviewPageAndAllowsOcrPreflightFromTheFrontendOrigin() {
         var client = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port).build();
         client.get().uri("/bill-receipt/index.html").exchange()
+                .expectStatus().isNotFound();
+        client.options().uri(OCR_PATH)
+                .header(HttpHeaders.ORIGIN, "http://localhost:3000")
+                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "authorization,content-type")
+                .exchange()
                 .expectStatus().isOk()
-                .expectHeader().contentTypeCompatibleWith(MediaType.TEXT_HTML)
-                .expectBody(String.class).value(body -> assertThat(body).contains("review.mjs"));
-        for (String module : new String[]{"review.mjs", "workflow.mjs"}) {
-            client.get().uri("/bill-receipt/" + module).exchange()
-                    .expectStatus().isOk()
-                    .expectHeader().value("Content-Type", value -> assertThat(value).contains("javascript"));
-        }
+                .expectHeader().valueEquals(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:3000");
     }
 
     @Test

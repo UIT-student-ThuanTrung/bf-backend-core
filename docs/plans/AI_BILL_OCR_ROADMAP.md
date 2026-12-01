@@ -18,7 +18,7 @@ Commit `e79b20f` đã có PoC trích xuất từ ảnh, kiểm tra số học v�
 
 ## Phase 2 — Rà soát và lưu phiếu nhập nháp
 
-Mở `/bill-receipt/index.html` trên gateway đã chạy để đăng nhập bằng OWNER hoặc STOREKEEPER, chụp hoặc chọn ảnh, rồi rà soát kết quả trước khi lưu. Đặt `INVENTORY_SERVICE_URL` trên gateway trỏ tới inventory service và `INVENTORY_ATTACHMENTS_DIR` trên inventory service trỏ tới thư mục lưu ảnh. Màn hình dùng giới hạn ảnh 5 MiB của kho.
+Project UI riêng gọi API qua gateway bằng JWT của OWNER hoặc STOREKEEPER để tải ảnh, rà soát và lưu nháp. Đặt `INVENTORY_SERVICE_URL` trên gateway trỏ tới inventory service và `INVENTORY_ATTACHMENTS_DIR` trên inventory service trỏ tới thư mục lưu ảnh. Áp dụng giới hạn ảnh 5 MiB nếu cần lưu ảnh kèm phiếu. [Hợp đồng tích hợp OCR và phiếu nhập](../../ai-service/README.md#tích-hợp-project-ui)
 
 - Tích hợp luồng chụp hoặc tải ảnh, gọi OCR và hiển thị dữ liệu có thể sửa. Tra cứu nhà cung cấp và nguyên liệu trong cùng tenant qua API hiện có của inventory. Yêu cầu người dùng chọn khi có nhiều kết quả hoặc thiếu đơn vị tính và quy cách quy đổi.
 - Gọi API đính kèm và tạo phiếu nháp của inventory sau khi người dùng rà soát. Tái sử dụng `Idempotency-Key` khi gửi lại cùng thao tác tạo nháp. Tiếp tục xác nhận qua luồng inventory hiện có để áp dụng các kiểm tra và quyền nghiệp vụ. [API phiếu nhập](../../inventory-service/src/main/java/com/bf/inventory/api/StockReceiptController.java) · [API đính kèm](../../inventory-service/src/main/java/com/bf/inventory/api/ReceiptAttachmentController.java)
@@ -26,7 +26,7 @@ Mở `/bill-receipt/index.html` trên gateway đã chạy để đăng nhập b�
 
 **Điều kiện chuyển phase** — Nhân viên kho sửa được từng dòng, lưu đúng một phiếu nháp khi gửi lại request và xác nhận phiếu theo quy trình kho hiện tại.
 
-Để thử lại khi kết nối bị gián đoạn, giữ trang mở và bấm nút gửi lại. Màn hình dùng lại nội dung và khóa của thao tác đang chờ. Nếu có người sửa phiếu trước khi xác nhận, tải phiên bản mới và rà soát lại các dòng. Khi chênh lệch giá cần phê duyệt, nhập ID, PIN của người có quyền phê duyệt và lý do để dùng quy trình phê duyệt hiện có của kho.
+Khi mất phản hồi, client lưu và gửi lại cùng nội dung và khóa của thao tác đang chờ. Nếu phiên bản phiếu đã thay đổi, tải lại phiếu và rà soát trước khi xác nhận. Khi chênh lệch giá cần phê duyệt, dùng quy trình phê duyệt PIN của kho.
 
 ## Phase 3 — Pilot và mở rộng production
 

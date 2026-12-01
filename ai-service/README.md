@@ -26,12 +26,27 @@ Khi thành công, `data` chứa các trường đọc được, danh sách `line
 | 503 | `OCR_UNAVAILABLE` | Gemini chưa được cấu hình hoặc không kết nối được |
 | 504 | `OCR_TIMEOUT` | Hết thời gian chờ Gemini |
 
+## Tích hợp project UI
+
+Project UI gọi các API dưới đây qua gateway với JWT có tenant và chi nhánh hợp lệ. Nếu UI là web khác origin, đặt `GATEWAY_CORS_ALLOWED_ORIGINS` thành danh sách origin cách nhau bằng dấu phẩy. Gateway cho trình duyệt đọc `ETag` và `Location`.
+
+| Bước | Hợp đồng API |
+| --- | --- |
+| Đọc ảnh | `POST /api/v1/ai/bill-ocr` với multipart `file`. Rà soát các trường thiếu và cảnh báo trước khi tạo phiếu. |
+| Rà soát, ghép nguyên liệu | `GET /api/v1/suppliers` và `GET /api/v1/ingredients/lookup?q=...`. UI có thể tự điền khi khớp duy nhất theo tên hoặc mã và để người dùng chỉnh lại. Dùng `baseUnit`, `units[].unitName` và `units[].factorToBase` từ danh mục kho cho quy cách nhập. |
+| Lưu ảnh | `POST /api/v1/inventory/attachments` với multipart `file`, tối đa 5 MiB. Dùng `data.invoiceImageUrl` trong phiếu nháp. Có thể bỏ ảnh khi nhập tay. |
+| Tạo và sửa nháp | `POST /api/v1/stock-receipts` với `Idempotency-Key` là UUID. Khi mất phản hồi, gửi lại cùng khóa và payload. Khi sửa qua `PUT /api/v1/stock-receipts/{id}`, gửi `If-Match` chứa `ETag` mới nhất. Nếu trả `412`, tải và rà soát phiên bản mới. |
+| Xác nhận | `GET /api/v1/stock-receipts/{id}/quote`, sau đó `POST /api/v1/stock-receipts/{id}/confirm` với `If-Match` và `confirmKey`. Gửi lại cùng `confirmKey` nếu mất phản hồi. Nếu quote yêu cầu phê duyệt, lấy `approvalId` từ quy trình `/api/v1/auth/receipt-approvals`. |
+| Thống kê pilot tùy chọn | Sau khi lưu nháp từ OCR, gửi `POST /api/v1/ai/bill-ocr/review` với `reviewedFields` và `correctedFields`. Lỗi gửi thống kê không làm mất phiếu đã lưu. |
+
+Tổng OCR là số đọc từ ảnh để rà soát. Tổng phiếu kho được tính từ số lượng và đơn giá trên các dòng đã xác nhận. Hợp đồng phiếu kho hiện không có trường giảm giá hoặc VAT tổng của hóa đơn.
+
 ## Pilot Phase 3
 
 OCR qua gateway mặc định tắt. Để chạy pilot, bật profile `prod`, đặt `AI_OCR_ENABLED=true` và điền `AI_OCR_ALLOWED_TENANTS` bằng các UUID tenant pilot, phân cách bằng dấu phẩy.
 
 - Đặt `AI_OCR_DAILY_TENANT_LIMIT` theo ngân sách pilot. Mặc định 100 lượt mỗi tenant mỗi ngày UTC. Tất cả replica dùng cùng `AI_OCR_REDIS_URL` để áp hạn mức nguyên tử. Mỗi yêu cầu vượt qua kiểm tra hạn mức tính một lượt, kể cả khi AI service hoặc Gemini trả lỗi.
-- Tenant ngoài danh sách nhận `403 OCR_DISABLED`. Tenant hết hạn mức nhận `429 OCR_TENANT_LIMIT`. Redis không sẵn sàng thì OCR trả `503 OCR_QUOTA_UNAVAILABLE`. Màn hình nhập kho vẫn cho nhập tay.
+- Tenant ngoài danh sách nhận `403 OCR_DISABLED`. Tenant hết hạn mức nhận `429 OCR_TENANT_LIMIT`. Redis không sẵn sàng thì OCR trả `503 OCR_QUOTA_UNAVAILABLE`. Project UI có thể chuyển sang nhập tay bằng các API phiếu kho.
 - Để dừng toàn bộ, đặt `AI_OCR_ENABLED=false`. Để dừng một tenant, bỏ UUID khỏi danh sách. Triển khai lại cấu hình trên mọi replica rồi kiểm tra request OCR của tenant bị tắt trả `403`.
 
 Ở môi trường QA riêng có thể đặt `AI_OCR_ENABLED=true`, `AI_OCR_ALLOW_ALL_TENANTS=true` và `AI_OCR_DAILY_TENANT_LIMIT=0`. Profile `prod` đặt chế độ danh sách tenant trong cấu hình ứng dụng.
