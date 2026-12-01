@@ -1,7 +1,7 @@
 package com.bf.auth.service;
 
-import com.bf.auth.entity.PasswordResetToken;
 import com.bf.auth.entity.User;
+import java.util.UUID;
 
 /**
  * Dịch vụ sinh, quản lý và xác thực token đặt lại mật khẩu một lần (Single-use reset token).
@@ -18,22 +18,14 @@ public interface PasswordResetTokenService {
     String generateAndSaveToken(User user);
 
     /**
-     * Xác thực chuỗi raw token:
-     * - Băm SHA-256 chuỗi raw token và tìm trong database.
-     * - Kiểm tra token chưa được sử dụng (used = false) và còn trong thời hạn hiệu lực.
-     * Ném BadRequestException nếu không hợp lệ hoặc đã hết hạn.
+     * Consume a usable token in the caller's password-change transaction.
+     * Returns its owner only after exclusive consumption; rollback restores the token.
+     * Expiry is checked using the database clock after acquiring the token row lock.
      *
      * @param rawToken Chuỗi token thô từ liên kết email
-     * @return Thực thể PasswordResetToken hợp lệ
+     * @return user identity bound to the consumed token
      */
-    PasswordResetToken validateToken(String rawToken);
-
-    /**
-     * Đánh dấu token đã được sử dụng (used = true, used_at = now).
-     *
-     * @param token Thực thể token cần đánh dấu
-     */
-    void markTokenUsed(PasswordResetToken token);
+    UUID consumeToken(String rawToken);
 
     /**
      * Kiểm tra nhanh xem raw token có hợp lệ không (dùng cho API validate token trước khi hiển thị form).

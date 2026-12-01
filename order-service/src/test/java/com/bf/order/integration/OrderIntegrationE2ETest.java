@@ -515,8 +515,14 @@ class OrderIntegrationE2ETest {
             var p2 = order.recordPayment(UUID.randomUUID(), "VIETQR", new BigDecimal("39250"), "TX-QR-88", userId, Instant.now());
             assertThat(order.status()).isEqualTo(Order.Status.PAID);
             assertThat(order.balanceDue()).isEqualByComparingTo("0");
-            assertThat(order.holdsTable()).isFalse(); // Table released upon payment!
+            assertThat(order.holdsTable()).isTrue(); // v3.6: PAID does not mean guests left.
             assertThat(order.paidSnapshot()).isNotNull();
+            var paidSnapshot = order.paidSnapshot();
+            var paidTotal = order.paidTotal();
+            order.releaseTable();
+            assertThat(order.holdsTable()).isFalse();
+            assertThat(order.paidSnapshot()).isSameAs(paidSnapshot);
+            assertThat(order.paidTotal()).isEqualByComparingTo(paidTotal);
 
             return null;
         });

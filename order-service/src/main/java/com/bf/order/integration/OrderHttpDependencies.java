@@ -305,11 +305,13 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                                                 3000)))
                         .header("Content-Type", "application/json");
         try {
+            // These receiver operations authenticate Order itself. Audit actors remain in the
+            // existing event payload; forwarding X-User-Id would claim Gateway delegation.
+            boolean legacyService = "cashflow".equals(owner)
+                    || ("table".equals(owner) && List.of("verify-table", "receive").contains(action))
+                    || ("kitchen".equals(owner) && List.of("cancel-item", "modify-item", "move-table").contains(action));
             var outgoing = service ? headers.forServiceTarget(secret) : headers.forTarget(secret);
-            // Cashflow authenticates a service credential and explicit scope at its ingress.
-            // Its shared servlet filter interprets X-User-Id as a Gateway impersonation
-            // attempt. No Cashflow owner operation consumes an Order user's identity.
-            if ("cashflow".equals(owner)) outgoing.remove("X-User-Id");
+            if (legacyService) outgoing.remove("X-User-Id");
             outgoing.forEach(
                     (name, values) -> values.forEach(value -> request.header(name, value)));
         } catch (IllegalArgumentException ex) {

@@ -7,7 +7,6 @@ import com.bf.auth.dto.request.SwitchTenantRequest;
 import com.bf.auth.dto.response.OwnerLoginResponse;
 import com.bf.auth.dto.response.SwitchTenantResponse;
 import com.bf.auth.dto.response.ValidateResetTokenResponse;
-import com.bf.auth.entity.PasswordResetToken;
 import com.bf.auth.entity.Tenant;
 import com.bf.auth.entity.User;
 import com.bf.auth.entity.enums.TenantStatus;
@@ -36,6 +35,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -248,15 +249,7 @@ class OwnerAuthServiceTest {
     void testResetPassword_Success() {
         ResetPasswordRequest request = new ResetPasswordRequest("valid-raw-token", "NewSecurePassword123@");
 
-        PasswordResetToken resetToken = PasswordResetToken.builder()
-                .id(UUID.randomUUID())
-                .userId(ownerUser.getId())
-                .tokenHash("hash")
-                .expiresAt(Instant.now().plusSeconds(1800))
-                .used(false)
-                .build();
-
-        when(passwordResetTokenService.validateToken("valid-raw-token")).thenReturn(resetToken);
+        when(passwordResetTokenService.consumeToken("valid-raw-token")).thenReturn(ownerUser.getId());
         when(userRepository.findById(ownerUser.getId())).thenReturn(Optional.of(ownerUser));
         when(passwordEncoder.encode("NewSecurePassword123@")).thenReturn("new-bcrypt-hash");
 
@@ -264,9 +257,24 @@ class OwnerAuthServiceTest {
 
         assertThat(ownerUser.getPasswordHash()).isEqualTo("new-bcrypt-hash");
         verify(userRepository).save(ownerUser);
-        verify(passwordResetTokenService).markTokenUsed(resetToken);
+        var order = inOrder(passwordResetTokenService, userRepository, passwordEncoder, tokenRevocationService);
+        order.verify(passwordResetTokenService).consumeToken("valid-raw-token");
+        order.verify(userRepository).findById(ownerUser.getId());
+        order.verify(passwordEncoder).encode("NewSecurePassword123@");
+        order.verify(userRepository).save(ownerUser);
+        order.verify(tokenRevocationService).revokeAllUserTokens(ownerUser.getId());
         verify(tokenRevocationService).revokeAllUserTokens(ownerUser.getId());
         verify(loginAttemptService).recordLoginSuccess(ownerUser.getEmail());
+    }
+
+    @Test
+    void rejectedConsumptionCannotChangePasswordOrRevoke() {
+        when(passwordResetTokenService.consumeToken("used-token"))
+                .thenThrow(new BadRequestException("Invalid or expired password reset link"));
+        assertThatThrownBy(() -> ownerAuthService.resetPassword(
+                new ResetPasswordRequest("used-token", "NewSecurePassword123@")))
+                .isInstanceOf(BadRequestException.class);
+        verifyNoInteractions(userRepository, passwordEncoder, tokenRevocationService, loginAttemptService);
     }
 
     @Test

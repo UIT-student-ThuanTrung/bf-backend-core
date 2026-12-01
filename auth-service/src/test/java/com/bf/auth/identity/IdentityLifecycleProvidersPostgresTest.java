@@ -231,6 +231,210 @@ class IdentityLifecycleProvidersPostgresTest {
     }
     static int count(String table) {return fixture.root.queryForObject("select count(*) from "+fixture.schema+"."+table,Integer.class);}
 
+    record StaffActor(UUID tenant, UUID branch, UUID user, String username, String pin, String role) {}
+
+    static UUID staffTenant() {
+        UUID id = UUID.randomUUID();
+        fixture.root.update("insert into " + fixture.schema + ".tenants(id,tenant_code,tenant_name,status) values (?,?,?,'ACTIVE')",
+                id, "qa-" + id, "Owned staff verification");
+        return id;
+    }
+
+    static UUID staffBranch(UUID tenant, boolean primary) {
+        UUID id = UUID.randomUUID();
+        fixture.root.update("insert into " + fixture.schema + ".branches(id,tenant_id,branch_code,name,is_default) values (?,?,?,?,?)",
+                id, tenant, id.toString().substring(0, 12), "Owned branch", primary);
+        return id;
+    }
+
+    static StaffActor staffActor(UUID tenant, UUID branch, String username, String pin, String role) {
+        UUID id = UUID.randomUUID();
+        fixture.root.update("insert into " + fixture.schema
+                        + ".users(id,tenant_id,branch_id,username,password_hash,full_name,role_code,status) values (?,?,?,?,?,?,?,'ACTIVE')",
+                id, tenant, branch, username, new BCryptPasswordEncoder().encode(pin), "Owned staff", role);
+        fixture.root.update("insert into " + fixture.schema + ".user_roles(user_id,role_id,tenant_id) select ?,id,? from "
+                + fixture.schema + ".roles where role_code=?", id, tenant, role);
+        return new StaffActor(tenant, branch, id, username, pin, role);
+    }
+
+    static StaffActor staffActor() {
+        UUID tenant = staffTenant();
+        return staffActor(tenant, staffBranch(tenant, true), "staff_" + token().substring(0, 12).replace('-', '_'), "1234", "MANAGER");
+    }
+
+    static Map<String, String> staffContext(UUID tenant, UUID branch) {
+        var headers = new HashMap<String, String>();
+        if (tenant != null) headers.put("X-Tenant-Id", tenant.toString());
+        if (branch != null) headers.put("X-Branch-Id", branch.toString());
+        return headers;
+    }
+
+    static Response staffLogin(int gateway, String username, String pin, Map<String, String> headers) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gateway + "/api/v1/auth/staffs/login"))
+                .timeout(Duration.ofSeconds(65)).header("Content-Type", "application/json");
+        headers.forEach(request::header);
+        // No bearer, internal credential, token factory or authentication double.
+        var response = HTTP.send(request.POST(HttpRequest.BodyPublishers.ofString(
+                JSON.writeValueAsString(Map.of("username", username, "pin", pin)))).build(), HttpResponse.BodyHandlers.ofString());
+        response.headers().firstValue("X-RateLimit-Replenish-Rate").ifPresent(rate -> {
+            long refill = Long.parseLong(rate);
+            long burst = Long.parseLong(response.headers().firstValue("X-RateLimit-Burst-Capacity").orElseThrow());
+            NEXT_CASE.accumulateAndGet(System.nanoTime() + TimeUnit.SECONDS.toNanos((burst + refill - 1) / refill + 1), Math::max);
+        });
+        JsonNode body = JSON.readTree(response.body());
+        if (body.path("data").path("accessToken").isTextual()) CANARIES.add(body.path("data").path("accessToken").asText());
+        Files.writeString(output.resolve("staff-login-observations.jsonl"), JSON.writeValueAsString(Map.of(
+                "status", response.statusCode(), "applicationCode", body.path("code").asInt(),
+                "tokenIssued", body.path("data").path("accessToken").isTextual(),
+                "tenantSelectorPresent", headers.containsKey("X-Tenant-Id"),
+                "branchSelectorPresent", headers.containsKey("X-Branch-Id"))) + "\n",
+                StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        return new Response(response.statusCode(), body, response);
+    }
+
+    static String verifiedStaffToken(Response response, StaffActor actor, UUID branch) throws Exception {
+        assertThat(response.status()).as("actual public Gateway to Auth staff login").isEqualTo(200);
+        JsonNode data = response.body().path("data");
+        assertThat(data.path("userId").asText()).isEqualTo(actor.user().toString());
+        assertThat(data.path("tenantId").asText()).isEqualTo(actor.tenant().toString());
+        String bearer = data.path("accessToken").asText();
+        assertThat(bearer).isNotBlank();
+        var signed = SignedJWT.parse(bearer);
+        var jwks = HTTP.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + AUTH.getFirst() + "/.well-known/jwks.json"))
+                .timeout(Duration.ofSeconds(5)).GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(jwks.statusCode()).isEqualTo(200);
+        var key = JWKSet.parse(jwks.body()).getKeyByKeyId(signed.getHeader().getKeyID());
+        assertThat(key).as("key from trusted actual Auth JWKS").isNotNull();
+        assertThat(signed.getHeader().getAlgorithm().getName()).isEqualTo("RS256");
+        assertThat(signed.verify(new RSASSAVerifier(key.toRSAKey()))).isTrue();
+        var claims = signed.getJWTClaimsSet();
+        assertThat(claims.getIssuer()).isEqualTo("bf-auth-service");
+        assertThat(claims.getAudience()).contains("bf-table-ws");
+        assertThat(claims.getExpirationTime().toInstant()).isAfter(Instant.now());
+        assertThat(claims.getSubject()).isEqualTo(actor.user().toString());
+        assertThat(claims.getStringClaim("tenant_id")).isEqualTo(actor.tenant().toString());
+        assertThat(claims.getStringClaim("branch_id")).isEqualTo(branch.toString());
+        assertThat(claims.getStringClaim("username")).isEqualTo(actor.username());
+        assertThat(claims.getStringClaim("role")).isEqualTo(actor.role());
+        assertThat(claims.getStringListClaim("roles")).containsExactly(actor.role());
+        return bearer;
+    }
+
+    static void deniedStaffLogin(Response response) {
+        assertThat(response.status()).as("application rejection, never infrastructure failure or rate limiting")
+                .isBetween(400, 499).isNotEqualTo(429);
+        assertThat(response.body().findValues("accessToken")).as("no JWT issued on rejection").isEmpty();
+    }
+
+    // L06-V1: existing persisted password hashing and real RSA issuance, with no prior bearer.
+    @Test void staffPublicLoginIssuesPersistedIdentityThroughActualProviders() throws Exception {
+        var actor = staffActor();
+        String hash = fixture.root.queryForObject("select password_hash from " + fixture.schema + ".users where id=?", String.class, actor.user());
+        assertThat(hash).isNotEqualTo(actor.pin());
+        verifiedStaffToken(staffLogin(GATEWAY.getFirst(), actor.username(), actor.pin(), staffContext(actor.tenant(), actor.branch())), actor, actor.branch());
+    }
+
+    // L06-V2: identical usernames are separate credential namespaces, not authentication by selector.
+    @Test void staffSameUsernameCredentialsRemainIsolatedAcrossTenants() throws Exception {
+        var first = staffActor();
+        UUID tenant = staffTenant();
+        var second = staffActor(tenant, staffBranch(tenant, true), first.username(), "5678", "CASHIER");
+        deniedStaffLogin(staffLogin(GATEWAY.getFirst(), first.username(), first.pin(), staffContext(second.tenant(), second.branch())));
+        deniedStaffLogin(staffLogin(GATEWAY.getLast(), second.username(), second.pin(), staffContext(first.tenant(), first.branch())));
+        verifiedStaffToken(staffLogin(GATEWAY.getFirst(), first.username(), first.pin(), staffContext(first.tenant(), first.branch())), first, first.branch());
+        verifiedStaffToken(staffLogin(GATEWAY.getLast(), second.username(), second.pin(), staffContext(second.tenant(), second.branch())), second, second.branch());
+    }
+
+    // L06-V3: client identity/internal headers cannot replace persisted credentials or roles.
+    @Test void staffSpoofedIdentityHeadersNeverEstablishAuthority() throws Exception {
+        var actor = staffActor();
+        var headers = staffContext(actor.tenant(), actor.branch());
+        headers.put("X-Internal-Secret", token());
+        headers.put("X-User-Id", UUID.randomUUID().toString());
+        headers.put("X-User-Role", "SUPER_ADMIN");
+        headers.put("X-User-Name", "forged_platform_actor");
+        deniedStaffLogin(staffLogin(GATEWAY.getFirst(), actor.username(), "0000", headers));
+        verifiedStaffToken(staffLogin(GATEWAY.getLast(), actor.username(), actor.pin(), headers), actor, actor.branch());
+    }
+
+    // L06-V4: assert existing assigned/context/default/single rules without inventing branch policy.
+    @Test void staffAssignedAndUnassignedBranchSelectionStaysTenantBound() throws Exception {
+        var actor = staffActor();
+        UUID alternate = staffBranch(actor.tenant(), false);
+        UUID foreignTenant = staffTenant();
+        UUID foreignBranch = staffBranch(foreignTenant, true);
+        deniedStaffLogin(staffLogin(GATEWAY.getFirst(), actor.username(), actor.pin(), staffContext(actor.tenant(), alternate)));
+        deniedStaffLogin(staffLogin(GATEWAY.getLast(), actor.username(), actor.pin(), staffContext(actor.tenant(), foreignBranch)));
+        verifiedStaffToken(staffLogin(GATEWAY.getFirst(), actor.username(), actor.pin(), staffContext(actor.tenant(), null)), actor, actor.branch());
+        var unassigned = staffActor(actor.tenant(), null, "unassigned_staff", "5678", "CASHIER");
+        verifiedStaffToken(staffLogin(GATEWAY.getLast(), unassigned.username(), unassigned.pin(), staffContext(actor.tenant(), alternate)), unassigned, alternate);
+        verifiedStaffToken(staffLogin(GATEWAY.getFirst(), unassigned.username(), unassigned.pin(), staffContext(actor.tenant(), null)), unassigned, actor.branch());
+        // A foreign selector is ignored by current issuance and falls back to the tenant default.
+        verifiedStaffToken(staffLogin(GATEWAY.getLast(), unassigned.username(), unassigned.pin(), staffContext(actor.tenant(), foreignBranch)), unassigned, actor.branch());
+        UUID singleTenant = staffTenant();
+        UUID singleBranch = staffBranch(singleTenant, false);
+        var single = staffActor(singleTenant, null, "single_staff", "5678", "CASHIER");
+        verifiedStaffToken(staffLogin(GATEWAY.getFirst(), single.username(), single.pin(), staffContext(singleTenant, null)), single, singleBranch);
+    }
+
+    // L06-V5: status families only; no new error-code contract is asserted.
+    @Test void staffInvalidCredentialsAndContextsNeverIssueTokens() throws Exception {
+        var actor = staffActor();
+        var context = staffContext(actor.tenant(), actor.branch());
+        deniedStaffLogin(staffLogin(GATEWAY.getFirst(), actor.username(), "0000", context));
+        deniedStaffLogin(staffLogin(GATEWAY.getLast(), "unknown_staff", actor.pin(), context));
+        fixture.root.update("update " + fixture.schema + ".users set status='INACTIVE' where id=?", actor.user());
+        deniedStaffLogin(staffLogin(GATEWAY.getFirst(), actor.username(), actor.pin(), context));
+        fixture.root.update("update " + fixture.schema + ".users set status='ACTIVE' where id=?", actor.user());
+        fixture.root.update("update " + fixture.schema + ".tenants set status='INACTIVE' where id=?", actor.tenant());
+        deniedStaffLogin(staffLogin(GATEWAY.getLast(), actor.username(), actor.pin(), context));
+        fixture.root.update("update " + fixture.schema + ".tenants set status='ACTIVE' where id=?", actor.tenant());
+        deniedStaffLogin(staffLogin(GATEWAY.getFirst(), actor.username(), actor.pin(), staffContext(UUID.randomUUID(), null)));
+        deniedStaffLogin(staffLogin(GATEWAY.getLast(), actor.username(), actor.pin(), Map.of()));
+        deniedStaffLogin(staffLogin(GATEWAY.getFirst(), actor.username(), actor.pin(), Map.of("X-Tenant-Id", "malformed")));
+        deniedStaffLogin(staffLogin(GATEWAY.getLast(), actor.username(), actor.pin(), Map.of("X-Tenant-Id", actor.tenant().toString(), "X-Branch-Id", "malformed")));
+        deniedStaffLogin(staffLogin(GATEWAY.getFirst(), actor.username(), "invalid", context));
+        verifiedStaffToken(staffLogin(GATEWAY.getLast(), actor.username(), actor.pin(), context), actor, actor.branch());
+    }
+
+    static UUID staffApproval(StaffActor actor) {
+        UUID id = UUID.randomUUID();
+        fixture.root.update("insert into " + fixture.schema + ".receipt_approvals(request_id,tenant_id,branch_id,action_type,target_id,fingerprint,requested_by,approved_by,reason) values (?,?,?,'RECEIPT_ADJUST',?,?,?,?,?)",
+                id, actor.tenant(), actor.branch(), UUID.randomUUID(), "a".repeat(64), actor.user(), actor.user(), "Owned read-scope fixture");
+        return id;
+    }
+
+    static Response staffApprovalRead(String bearer, UUID approval, Map<String, String> headers) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + GATEWAY.getFirst() + "/api/v1/auth/receipt-approvals/" + approval))
+                .timeout(Duration.ofSeconds(10)).header("Authorization", "Bearer " + bearer);
+        headers.forEach(request::header);
+        var response = HTTP.send(request.GET().build(), HttpResponse.BodyHandlers.ofString());
+        return new Response(response.statusCode(), JSON.readTree(response.body()), response);
+    }
+
+    // L06-V6: positive controls establish both resources exist on the actual protected route.
+    @Test void staffAuthenticatedFollowupCannotReadForeignTenantViaSpoofing() throws Exception {
+        var first = staffActor();
+        var second = staffActor();
+        String firstToken = verifiedStaffToken(staffLogin(GATEWAY.getFirst(), first.username(), first.pin(), staffContext(first.tenant(), first.branch())), first, first.branch());
+        String secondToken = verifiedStaffToken(staffLogin(GATEWAY.getLast(), second.username(), second.pin(), staffContext(second.tenant(), second.branch())), second, second.branch());
+        UUID own = staffApproval(first), foreign = staffApproval(second);
+        assertThat(staffApprovalRead(firstToken, own, Map.of()).status()).isEqualTo(200);
+        assertThat(staffApprovalRead(secondToken, foreign, Map.of()).status()).isEqualTo(200);
+        var forged = staffContext(second.tenant(), second.branch());
+        forged.put("X-User-Id", second.user().toString());
+        forged.put("X-User-Role", "SUPER_ADMIN");
+        forged.put("X-User-Name", second.username());
+        forged.put("X-Internal-Secret", token());
+        var ownRead = staffApprovalRead(firstToken, own, forged);
+        assertThat(ownRead.status()).isEqualTo(200);
+        assertThat(ownRead.body().path("data").path("tenantId").asText()).isEqualTo(first.tenant().toString());
+        assertThat(ownRead.body().path("data").path("branchId").asText()).isEqualTo(first.branch().toString());
+        var denied = staffApprovalRead(firstToken, foreign, forged);
+        assertThat(denied.status()).isBetween(400, 499).isNotEqualTo(429);
+        assertThat(denied.body().path("data").isNull() || denied.body().path("data").isMissingNode()).isTrue();
+    }
+
     @Test void registrationRequiresProofAndRejectsForeignPendingAccounts() throws Exception {
         var a=account();var b=account();int before=count("tenants");var body=store(b,"qa-"+UUID.randomUUID().toString().substring(0,12));
         assertThat(post(GATEWAY.getFirst(),"/api/v1/auth/registration/store",body,null).status()).isEqualTo(401);

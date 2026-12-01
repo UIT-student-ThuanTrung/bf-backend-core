@@ -58,7 +58,7 @@ public class CommonAutoConfiguration {
         @ConditionalOnMissingBean(name = "internalAuthFilter")
         public InternalAuthFilter internalAuthFilter(
                 @Autowired(required = false) JwtDirectAuthenticator jwtDirectAuthenticator,
-                @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}") String expectedSecretKey) {
+                @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:}}") String expectedSecretKey) {
             return new InternalAuthFilter(jwtDirectAuthenticator, expectedSecretKey);
         }
     }

@@ -1,0 +1,57 @@
+name: Required password reset atomicity
+on:
+  pull_request:
+    paths:
+      - 'auth-service/**'
+      - 'api-gateway/**'
+      - 'common-library/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - 'gradle/**'
+      - 'infra/test-required-auth-reset.ps1'
+      - 'infra/tests/test-required-auth-reset.ps1'
+      - 'infra/test-required-auth-revocation.ps1'
+      - 'infra/tests/test-required-auth-revocation.ps1'
+      - 'infra/test-required-postgres.ps1'
+      - 'infra/tests/test-required-postgres.ps1'
+      - '.github/scripts/verify_auth_reset_results.py'
+      - '.github/scripts/tests/test_auth_reset_verification.py'
+      - '.github/scripts/tests/test_affected_modules.py'
+      - '.github/workflows/auth-reset.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reset:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Fixture and result-validator guards
+        shell: pwsh
+        run: |
+          ./infra/tests/test-required-auth-reset.ps1
+          python3 -B -m unittest discover -s .github/scripts/tests -p test_auth_reset_verification.py
+      - name: Prepare official isolated QA images
+        run: |
+          docker pull postgres:15-alpine
+          docker pull redis:7-alpine
+      - name: Actual replica reset atomicity
+        shell: pwsh
+        run: ./infra/test-required-auth-reset.ps1 -DockerPath docker -JavaHome $env:JAVA_HOME -GradleUserHome "$HOME/.gradle" -PythonPath python3 -Online
+      - name: Redacted acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: auth-reset-evidence
+          path: |
+            build/qip-ar49/all/
+            build/qip-d02/providers/
+          if-no-files-found: error

@@ -930,7 +930,7 @@ public final class Order {
         if (newPaid.compareTo(totalPayable) >= 0) {
             paidSnapshot = totals();
             status = Status.PAID;
-            holdsTable = false;
+            // Settlement preserves the claim; an explicit lifecycle operation releases it.
         }
         return payment;
     }

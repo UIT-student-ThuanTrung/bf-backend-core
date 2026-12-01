@@ -90,3 +90,36 @@ tasks.named('test') {
         }
     }
 }
+
+// RESET-AR49-1.0: isolated, fresh actual-replica verification.
+tasks.register('passwordResetProvidersPostgresTest', Test) {
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    filter {
+        includeTestsMatching 'com.bf.auth.identity.PasswordResetProvidersPostgresTest'
+        if (System.getenv('AUTH_RESET_BASELINE') == 'true') {
+            includeTestsMatching 'com.bf.auth.identity.PasswordResetProvidersPostgresTest.sameTokenAcrossReplicasCommitsOneReset'
+            // A method filter alone is needed for the red baseline, not a class-wide union.
+            setIncludePatterns('com.bf.auth.identity.PasswordResetProvidersPostgresTest.sameTokenAcrossReplicasCommitsOneReset')
+        }
+        failOnNoMatchingTests = true
+    }
+    failOnNoDiscoveredTests = true
+    maxParallelForks = 1
+    outputs.upToDateWhen { false }
+    outputs.doNotCacheIf('Password-reset evidence must be fresh') { true }
+    dependsOn ':auth-service:bootJar', ':api-gateway:bootJar'
+    doFirst {
+        if (!(System.getenv('BF_QA_RUN_ID') ==~ /[a-f0-9]{32}/)
+            || !(System.getenv('AUTH_TEST_JDBC_URL') ==~ /jdbc:postgresql:\/\/127[.]0[.]0[.]1:[0-9]+\/auth_identity_test/)) {
+            throw new GradleException('Use the owned password-reset QA harness.')
+        }
+    }
+    afterSuite { descriptor, result ->
+        if (descriptor.parent == null && (result.testCount == 0 || result.failedTestCount != 0 || result.skippedTestCount != 0)) {
+            throw new GradleException('Required reset suite must execute with zero failures/errors/skips.')
+        }
+    }
+}
