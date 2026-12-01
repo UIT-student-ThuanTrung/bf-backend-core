@@ -19,7 +19,6 @@ EXPECTED = [
     "cashflow-service", "catalog-service", "inventory-service",
     "kitchen-service", "order-service", "recipe-service", "table-service",
 ]
-IMPLEMENTED = [name for name in EXPECTED if name != "ai-service"]
 
 
 def project_task_edges(build):
@@ -49,17 +48,17 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             selector.select_postgres_suites(["root", "unknown"])
 
-    def test_root_covers_all_modules_including_scaffold(self):
+    def test_root_covers_all_modules(self):
         self.assertEqual(selector.select_modules(["root"]), EXPECTED)
 
     def test_common_covers_every_implemented_module(self):
-        self.assertEqual(selector.select_modules(["common-library"]), IMPLEMENTED)
+        self.assertEqual(selector.select_modules(["common-library"]), EXPECTED)
 
     def test_each_module_only(self):
         for module in EXPECTED:
             with self.subTest(module=module):
                 expected = {
-                    "common-library": IMPLEMENTED,
+                    "common-library": EXPECTED,
                     "catalog-service": ["api-gateway", "catalog-service"],
                 }.get(module, [module])
                 self.assertEqual(selector.select_modules([module]), expected)
@@ -77,7 +76,7 @@ class SelectionTests(unittest.TestCase):
             (["infra", "table-service"], ["table-service"]),
             (["catalog-service", "cashflow-service", "catalog-service"],
              ["api-gateway", "cashflow-service", "catalog-service"]),
-            (["infra", "common-library"], IMPLEMENTED),
+            (["infra", "common-library"], EXPECTED),
         ]
         for changes, expected in cases:
             with self.subTest(changes=changes):
@@ -170,7 +169,7 @@ class RepositoryConsistencyTests(unittest.TestCase):
             task_edges.update((module, target, task)
                               for target, task in project_task_edges(build))
         common_consumers = {
-            "auth-service", "cashflow-service", "catalog-service", "inventory-service",
+            "ai-service", "auth-service", "cashflow-service", "catalog-service", "inventory-service",
             "kitchen-service", "order-service", "recipe-service", "table-service",
         }
         expected = {(module, "implementation", "common-library") for module in common_consumers}
@@ -223,7 +222,7 @@ class RepositoryConsistencyTests(unittest.TestCase):
         root_patterns = filters.split("            root:\n", 1)[1].split("            common-library:", 1)[0]
         self.assertEqual(re.findall(r"- '([^']+)'", root_patterns), [
             "build.gradle", "settings.gradle", "gradle.properties", "gradlew", "gradlew.bat",
-            "gradle/**", ".github/workflows/**", ".github/scripts/**",
+            "gradle/**", "config/**", ".github/workflows/**", ".github/scripts/**",
         ])
         for module in EXPECTED:
             self.assertIn(f"            {module}:\n              - '{module}/**'", filters)

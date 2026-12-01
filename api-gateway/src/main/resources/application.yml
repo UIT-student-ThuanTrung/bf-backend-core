@@ -15,6 +15,12 @@ spring:
       server:
         webflux:
           routes:
+            - id: ai-service-bill-ocr
+              uri: ${AI_SERVICE_URL:http://localhost:8093}
+              predicates:
+                - Path=/api/v1/ai/bill-ocr,/api/v1/ai/bill-ocr/review
+                - Method=POST
+
             # Route 1: Chuyển tiếp OpenAPI Docs của Catalog Service
             - id: catalog-service-docs
               uri: ${CATALOG_SERVICE_URL:http://localhost:8081}
@@ -112,11 +118,10 @@ spring:
                 - Path=/ws/kitchen/**
 
           globalcors:
+            add-to-simple-url-handler-mapping: true
             cors-configurations:
               '[/**]':
-                allowedOrigins:
-                  - "http://localhost:3000"
-                  - "http://127.0.0.1:3000"
+                allowedOrigins: "${GATEWAY_CORS_ALLOWED_ORIGINS:http://localhost:3000,http://127.0.0.1:3000}"
                 allowedMethods:
                   - GET
                   - POST
@@ -125,6 +130,9 @@ spring:
                   - PATCH
                   - OPTIONS
                 allowedHeaders: "*"
+                exposedHeaders:
+                  - ETag
+                  - Location
                 allowCredentials: true
                 maxAge: 3600
 

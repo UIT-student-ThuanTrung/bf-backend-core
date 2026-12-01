@@ -10,7 +10,7 @@ MODULES = (
     "cashflow-service", "catalog-service", "inventory-service",
     "kitchen-service", "order-service", "recipe-service", "table-service",
 )
-SCAFFOLDS = frozenset({"ai-service"})
+SCAFFOLDS = frozenset()
 # Provider changes must also verify the consumer's ordinary contract tests.
 CONSUMERS = {"catalog-service": frozenset({"api-gateway"})}
 POSTGRES_SUITES = ("cashflow-income", "order-cashflow", "inventory-receipts-recipe", "catalog")
