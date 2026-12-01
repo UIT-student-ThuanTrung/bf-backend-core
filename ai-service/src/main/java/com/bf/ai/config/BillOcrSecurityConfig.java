@@ -43,7 +43,7 @@ public class BillOcrSecurityConfig {
                     if (environment.acceptsProfiles(Profiles.of("local"))) {
                         auth.requestMatchers("/api/v1/ai/poc/**").permitAll();
                     }
-                    auth.requestMatchers(HttpMethod.POST, "/api/v1/ai/bill-ocr")
+                    auth.requestMatchers(HttpMethod.POST, "/api/v1/ai/bill-ocr", "/api/v1/ai/bill-ocr/review")
                             .access((authentication, context) -> {
                                 String secret = context.getRequest().getHeader(GATEWAY_SECRET_HEADER);
                                 boolean allowed = authentication.get() instanceof JwtAuthenticationToken jwt

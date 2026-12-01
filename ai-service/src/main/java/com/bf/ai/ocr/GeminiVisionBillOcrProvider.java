@@ -5,6 +5,7 @@ import com.bf.ai.ocr.OcrModels.GeminiHealth;
 import com.bf.ai.ocr.OcrModels.ProcessedImage;
 import com.bf.ai.ocr.OcrModels.ProviderRawResult;
 import com.bf.ai.ocr.OcrModels.RawBillExtraction;
+import com.bf.common.multitenancy.TenantContextHolder;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpConnectTimeoutException;
@@ -71,7 +72,7 @@ public class GeminiVisionBillOcrProvider {
                             + " for model '" + model + "': " + apiError);
         }
 
-        String rawContent = extractCandidateText(http.body());
+        String rawContent = extractCandidateText(http.body(), model);
         String cleanedJson = stripMarkdownFences(rawContent);
 
         RawBillExtraction extraction;
@@ -183,9 +184,10 @@ public class GeminiVisionBillOcrProvider {
         return payload;
     }
 
-    private String extractCandidateText(String responseBody) {
+    private String extractCandidateText(String responseBody, String model) {
         try {
             JsonNode root = jsonMapper.readTree(responseBody);
+            logTokenUsage(root.path("usageMetadata"), model);
             JsonNode candidates = root.path("candidates");
             if (!candidates.isArray() || candidates.isEmpty()) {
                 throw new OcrException(502, "Gemini response returned no candidates");
@@ -208,6 +210,15 @@ public class GeminiVisionBillOcrProvider {
             return text;
         } catch (JacksonException e) {
             throw new OcrException(502, "Invalid JSON envelope from Gemini API", e);
+        }
+    }
+
+    private void logTokenUsage(JsonNode usage, String model) {
+        var tenantId = TenantContextHolder.getTenantId();
+        if (tenantId != null && usage.isObject()) {
+            log.info("event=bill_ocr_usage tenant={} model={} input_tokens={} output_tokens={} thinking_tokens={}",
+                    tenantId, model, usage.path("promptTokenCount").asInt(0),
+                    usage.path("candidatesTokenCount").asInt(0), usage.path("thoughtsTokenCount").asInt(0));
         }
     }
 

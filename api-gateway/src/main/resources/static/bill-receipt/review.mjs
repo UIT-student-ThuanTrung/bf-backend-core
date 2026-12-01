@@ -1,5 +1,5 @@
 import {
-    ApiError, createApi, imageForm, ingredientCandidates, matchOcrIngredients, matchOcrPurchaseUnit,
+    ApiError, countReviewedFields, createApi, imageForm, ingredientCandidates, matchOcrIngredients, matchOcrPurchaseUnit,
     purchaseUnits, ReceiptWorkflow
 } from "./workflow.mjs";
 
@@ -19,6 +19,7 @@ let accessToken;
 let previewUrl;
 let supplierPage = 0;
 let quote;
+let ocrBaseline = null;
 const api = createApi(fetch, () => accessToken);
 const workflow = new ReceiptWorkflow(api);
 
@@ -141,6 +142,7 @@ imageInput.addEventListener("change", () => {
         preview.removeAttribute("src");
     }
     lines.replaceChildren();
+    ocrBaseline = null;
     appendLine();
     supplier.value = "";
     element("summary").textContent = "";
@@ -162,7 +164,17 @@ element("scan").addEventListener("click", action(async () => {
         show("Giữ nội dung đang rà soát.");
         return;
     }
-    const {data} = await api("/api/v1/ai/bill-ocr", {method: "POST", form: imageForm(image)});
+    let data;
+    try {
+        ({data} = await api("/api/v1/ai/bill-ocr", {method: "POST", form: imageForm(image)}));
+    } catch (error) {
+        const reason = {
+            OCR_DISABLED: "OCR chưa được bật cho cửa hàng này.",
+            OCR_TENANT_LIMIT: "Cửa hàng đã dùng hết lượt OCR hôm nay.",
+            OCR_QUOTA_UNAVAILABLE: "Tạm thời không kiểm tra được hạn mức OCR."
+        }[error.code] ?? error.message;
+        throw new Error(`${reason} Bạn có thể nhập các dòng hóa đơn thủ công.`);
+    }
     if (data.lines.length > 200) {
         throw new Error("Hóa đơn vượt giới hạn 200 dòng của một phiếu nhập.");
     }
@@ -175,7 +187,16 @@ element("scan").addEventListener("click", action(async () => {
         `${issue.lineIndex == null ? "" : `Dòng ${issue.lineIndex + 1} · `}${issue.message}`));
     const suggestions = await matchOcrIngredients(data.lines, lookupIngredients);
     lines.replaceChildren();
-    data.lines.forEach((result, index) => appendLine(result, suggestions[index]));
+    ocrBaseline = new Map();
+    data.lines.forEach((result, index) => {
+        const row = appendLine(result, suggestions[index]);
+        ocrBaseline.set(row, [
+            (result.rawName ?? "").trim(),
+            row.querySelector(".unit").value || result.normalizedUnit || result.purchaseUnit || "",
+            result.quantity ?? null,
+            result.unitPrice ?? result.inferredUnitPrice ?? null
+        ]);
+    });
     if (!data.lines.length) {
         appendLine();
     }
@@ -277,6 +298,7 @@ function appendLine(result = {}, suggestion = null) {
     });
     lines.append(row);
     numberLines();
+    return row;
 }
 
 element("add").addEventListener("click", () => appendLine());
@@ -314,9 +336,19 @@ function readDraft() {
 
 element("draft").addEventListener("submit", action(async () => {
     const retry = Boolean(workflow.pendingDraft);
-    await workflow.save(retry ? null : selectedImage(), retry ? null : readDraft());
+    const draft = retry ? workflow.pendingDraft.json : readDraft();
+    const image = !retry && imageInput.files.length ? selectedImage() : null;
+    await workflow.save(image, draft);
     renderReceipt();
     show("Đã lưu phiếu nhập nháp.");
+    if (ocrBaseline) {
+        const reviewed = new Map(Array.from(lines.children, (row, index) => {
+            const line = draft.lines[index];
+            return [row, [line.rawName, line.purchaseUnit, line.quantity, line.unitPrice]];
+        }));
+        const counts = countReviewedFields(ocrBaseline, reviewed);
+        void api("/api/v1/ai/bill-ocr/review", {method: "POST", json: counts}).catch(() => {});
+    }
 }));
 
 function renderReceipt() {

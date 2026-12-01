@@ -78,6 +78,9 @@ class BillOcrApiIntegrationTest {
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("ai.ocr.gateway-secret", () -> SECRET);
+        registry.add("ai.ocr.rollout.enabled", () -> true);
+        registry.add("ai.ocr.rollout.allow-all-tenants", () -> true);
+        registry.add("ai.ocr.rollout.daily-tenant-limit", () -> 0);
         registry.add("ai.gemini.api-key", () -> "fixture-key");
         registry.add("ai.gemini.base-url", BillOcrApiIntegrationTest::upstreamUrl);
         registry.add("ai.gemini.model", () -> "test-server-model");
@@ -167,6 +170,25 @@ class BillOcrApiIntegrationTest {
 
         RESPONSE.set(new StubResponse(200, PARTIAL_BILL, 6_000));
         expectError(upload(bearer, SECRET, "file", image, ""), 504, "OCR_TIMEOUT");
+    }
+
+    @Test
+    void acceptsOnlyAuthorizedAggregateReviewCounts() throws Exception {
+        assertThat(review("CASHIER", 4, 1).statusCode()).isEqualTo(403);
+        expectError(review("OWNER", 4, 5), 400, "OCR_INVALID_REVIEW");
+        assertThat(review("STOREKEEPER", 4, 1).statusCode()).isEqualTo(200);
+        assertThat(CALLS).hasValue(0);
+    }
+
+    private HttpResponse<String> review(String role, int reviewed, int corrected) throws Exception {
+        String body = JSON.writeValueAsString(Map.of("reviewedFields", reviewed, "correctedFields", corrected));
+        var request = request("/api/v1/ai/bill-ocr/review")
+                .header("Authorization", "Bearer " + token(role, TENANT_A))
+                .header("X-Internal-Secret", SECRET)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        return http.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpResponse<String> upload(String token, String secret, String part, byte[] data, String query)

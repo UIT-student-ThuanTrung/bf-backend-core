@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-    ApiError, createApi, matchOcrIngredients, matchOcrPurchaseUnit, purchaseUnits, ReceiptWorkflow
+    ApiError, countReviewedFields, createApi, matchOcrIngredients, matchOcrPurchaseUnit, purchaseUnits, ReceiptWorkflow
 } from "../../main/resources/static/bill-receipt/workflow.mjs";
 
 const image = new File(["fixture"], "bill.png", {type: "image/png"});
@@ -10,6 +10,26 @@ const draft = {
     lines: [{ingredientId: "coffee", rawName: "Cà phê", purchaseUnit: "kg", quantity: 2, unitPrice: 40000}]
 };
 const receipt = {data: {receiptId: "receipt-1", version: 1, status: "DRAFT"}, etag: '"receipt-1:1"'};
+
+test("counts changes and added or deleted rows without including the original field values", () => {
+    const baseline = new Map([["row1", ["Tên", "kg", 1, 200]], ["removed", ["Tên", "g", 1, 2]]]);
+    const reviewed = new Map([["row1", ["Tên", "kg", 2, 200]], ["added", ["Tên mới", "g", 2, 3]]]);
+    assert.deepEqual(countReviewedFields(baseline, reviewed), {reviewedFields: 12, correctedFields: 9});
+});
+
+test("allows manual drafts without an OCR call or attachment", async () => {
+    let calls = 0;
+    const workflow = new ReceiptWorkflow(async (path, request) => {
+        calls += 1;
+        assert.equal(path, "/api/v1/stock-receipts");
+        assert.equal(request.json.invoiceImageUrl, null);
+        assert.equal(request.headers["Idempotency-Key"], "manual-key");
+        return receipt;
+    }, () => "manual-key");
+
+    assert.equal(await workflow.save(null, draft), receipt);
+    assert.equal(calls, 1);
+});
 
 test("preselects a unique exact ingredient by name or code and keeps alternatives", async () => {
     const exact = {ingredientId: "milk", name: "Sữa tươi", ingredientCode: "MILK", isActive: true};

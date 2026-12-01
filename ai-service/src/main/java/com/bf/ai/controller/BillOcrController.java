@@ -1,14 +1,17 @@
 package com.bf.ai.controller;
 
+import com.bf.ai.dto.request.BillOcrReviewRequest;
 import com.bf.ai.dto.response.BillOcrResponse;
 import com.bf.ai.service.BillOcrService;
 import com.bf.common.dto.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
+import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
@@ -31,5 +34,15 @@ public class BillOcrController {
             @RequestPart("file") MultipartFile file
     ) {
         return ResponseEntity.ok(ApiResponse.success(service.extract(jwt, file)));
+    }
+
+    @PostMapping(value = "/review", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(summary = "Record aggregate OCR review counts after saving a draft")
+    public ResponseEntity<ApiResponse<Void>> recordReview(
+            @AuthenticationPrincipal Jwt jwt,
+            @Valid @RequestBody BillOcrReviewRequest request
+    ) {
+        service.recordReview(jwt, request);
+        return ResponseEntity.ok(ApiResponse.success(null));
     }
 }

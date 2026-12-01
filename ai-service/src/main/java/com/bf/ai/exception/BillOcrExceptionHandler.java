@@ -16,6 +16,9 @@ public class BillOcrExceptionHandler {
 
     @ExceptionHandler(OcrException.class)
     public ResponseEntity<ApiResponse<Void>> handleOcr(OcrException exception) {
+        if (exception instanceof OcrRolloutException rollout) {
+            return error(rollout.status(), rollout.code(), rollout.getMessage());
+        }
         return switch (exception.status()) {
             case 400 -> error(400, "INVALID_IMAGE", exception.getMessage());
             case 403 -> error(403, "TENANT_REQUIRED", "A valid tenant is required");

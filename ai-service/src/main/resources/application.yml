@@ -7,6 +7,11 @@ spring:
   config:
     import:
       - optional:classpath:application-local.yml
+  data:
+    redis:
+      url: ${AI_OCR_REDIS_URL:redis://localhost:6379}
+      connect-timeout: 1s
+      timeout: 1s
   servlet:
     multipart:
       max-file-size: 10MB
@@ -20,6 +25,11 @@ spring:
 ai:
   ocr:
     gateway-secret: ${INTERNAL_GATEWAY_SECRET:}
+    rollout:
+      enabled: ${AI_OCR_ENABLED:false}
+      allow-all-tenants: ${AI_OCR_ALLOW_ALL_TENANTS:false}
+      allowed-tenants: ${AI_OCR_ALLOWED_TENANTS:}
+      daily-tenant-limit: ${AI_OCR_DAILY_TENANT_LIMIT:100}
     max-image-dimension: ${OCR_MAX_IMAGE_DIMENSION:1024}
     jpeg-quality: ${OCR_JPEG_QUALITY:0.85}
   gemini:

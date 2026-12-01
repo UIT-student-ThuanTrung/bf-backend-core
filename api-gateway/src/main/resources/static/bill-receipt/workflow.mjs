@@ -1,9 +1,10 @@
 const receipts = "/api/v1/stock-receipts";
 
 export class ApiError extends Error {
-    constructor(status, message) {
+    constructor(status, message, code) {
         super(message);
         this.status = status;
+        this.code = code;
     }
 }
 
@@ -21,7 +22,8 @@ export function createApi(fetchRequest, token) {
         });
         const result = await response.json().catch(() => null);
         if (!response.ok || result?.success !== true) {
-            throw new ApiError(response.ok ? 502 : response.status, result?.message || `HTTP ${response.status}`);
+            throw new ApiError(response.ok ? 502 : response.status,
+                result?.message || `HTTP ${response.status}`, result?.errors?.code);
         }
         return {data: result.data, etag: response.headers.get("ETag")};
     };
@@ -83,6 +85,21 @@ export function matchOcrPurchaseUnit(ingredient, line) {
     return "";
 }
 
+export function countReviewedFields(baseline, reviewed) {
+    const keys = new Set([...baseline.keys(), ...reviewed.keys()]);
+    let correctedFields = 0;
+    for (const key of keys) {
+        const previous = baseline.get(key);
+        const current = reviewed.get(key);
+        if (!previous || !current) {
+            correctedFields += 4;
+        } else {
+            correctedFields += current.filter((value, index) => value !== previous[index]).length;
+        }
+    }
+    return {reviewedFields: keys.size * 4, correctedFields};
+}
+
 function receiptHeaders(etag) {
     if (!etag) {
         throw new Error("Thiếu phiên bản phiếu. Tải lại phiếu trước khi tiếp tục.");
@@ -109,7 +126,7 @@ export class ReceiptWorkflow {
             throw new Error("Phiếu đã được lưu.");
         }
         if (!this.pendingDraft) {
-            if (!this.attachmentUrl) {
+            if (image && !this.attachmentUrl) {
                 const {data} = await this.api("/api/v1/inventory/attachments", {
                     method: "POST", form: imageForm(image)
                 });

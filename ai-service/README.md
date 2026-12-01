@@ -26,6 +26,24 @@ Khi thành công, `data` chứa các trường đọc được, danh sách `line
 | 503 | `OCR_UNAVAILABLE` | Gemini chưa được cấu hình hoặc không kết nối được |
 | 504 | `OCR_TIMEOUT` | Hết thời gian chờ Gemini |
 
+## Pilot Phase 3
+
+OCR qua gateway mặc định tắt. Để chạy pilot, bật profile `prod`, đặt `AI_OCR_ENABLED=true` và điền `AI_OCR_ALLOWED_TENANTS` bằng các UUID tenant pilot, phân cách bằng dấu phẩy.
+
+- Đặt `AI_OCR_DAILY_TENANT_LIMIT` theo ngân sách pilot. Mặc định 100 lượt mỗi tenant mỗi ngày UTC. Tất cả replica dùng cùng `AI_OCR_REDIS_URL` để áp hạn mức nguyên tử. Mỗi yêu cầu vượt qua kiểm tra hạn mức tính một lượt, kể cả khi AI service hoặc Gemini trả lỗi.
+- Tenant ngoài danh sách nhận `403 OCR_DISABLED`. Tenant hết hạn mức nhận `429 OCR_TENANT_LIMIT`. Redis không sẵn sàng thì OCR trả `503 OCR_QUOTA_UNAVAILABLE`. Màn hình nhập kho vẫn cho nhập tay.
+- Để dừng toàn bộ, đặt `AI_OCR_ENABLED=false`. Để dừng một tenant, bỏ UUID khỏi danh sách. Triển khai lại cấu hình trên mọi replica rồi kiểm tra request OCR của tenant bị tắt trả `403`.
+
+Ở môi trường QA riêng có thể đặt `AI_OCR_ENABLED=true`, `AI_OCR_ALLOW_ALL_TENANTS=true` và `AI_OCR_DAILY_TENANT_LIMIT=0`. Profile `prod` đặt chế độ danh sách tenant trong cấu hình ứng dụng.
+
+| Log pilot | Cách đối chiếu |
+| --- | --- |
+| `event=bill_ocr` | Tính tỷ lệ HTTP 200 và p95 của `duration_ms` theo tenant trên các lượt đã qua kiểm tra hạn mức. |
+| `event=bill_ocr_draft` | Chia số sự kiện lưu nháp từ màn hình cho số lượt OCR thành công để ước tính tỷ lệ đi đến nháp. Chia tổng `corrected_fields` cho tổng `reviewed_fields` để đo chỉnh sửa tên hàng, đơn vị, số lượng và đơn giá. Sự kiện có thể thiếu nếu trình duyệt ngắt kết nối sau khi kho lưu thành công. |
+| `event=bill_ocr_usage` | Tổng hợp token đầu vào, đầu ra và token suy luận theo model. Dùng biểu giá áp dụng cho tài khoản Gemini để ước tính chi phí mỗi lượt OCR. |
+
+Trước khi cấp quyền pilot, cần chốt thời hạn lưu ảnh đính kèm và quy trình xóa với đơn vị sở hữu dữ liệu kho. Lấy baseline và thống nhất ngưỡng chất lượng, p95 và ngân sách trước khi mở rộng danh sách tenant.
+
 ## Chạy PoC local
 
 Đặt API key từ [Google AI Studio](https://aistudio.google.com/apikey) qua biến môi trường.
