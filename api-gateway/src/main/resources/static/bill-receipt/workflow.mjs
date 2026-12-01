@@ -38,6 +38,51 @@ export function purchaseUnits(ingredient) {
         ...ingredient.units.filter(unit => unit.unitName.toLowerCase() !== ingredient.baseUnit.toLowerCase())];
 }
 
+function matchingKey(value) {
+    return (value ?? "").normalize("NFC").trim().replace(/\s+/g, " ").toLocaleLowerCase("vi");
+}
+
+export function ingredientCandidates(items) {
+    return items.filter(item => item.isActive && item.kind !== "SEMI_FINISHED");
+}
+
+export async function matchOcrIngredients(ocrLines, lookup) {
+    const queries = ocrLines.map(line => matchingKey(line.rawName));
+    const pending = Array.from(new Set(queries.filter(query => query && query.length <= 120)));
+    const results = new Map();
+    let next = 0;
+    async function worker() {
+        while (next < pending.length) {
+            const query = pending[next++];
+            try {
+                const rows = await lookup(query);
+                const candidates = ingredientCandidates(rows);
+                const exact = candidates.filter(item =>
+                    [matchingKey(item.name), matchingKey(item.ingredientCode)].includes(query));
+                results.set(query, {candidates, selected: rows.length < 20 && exact.length === 1 ? exact[0] : null});
+            } catch {
+                results.set(query, {candidates: [], selected: null, lookupFailed: true});
+            }
+        }
+    }
+    await Promise.all(Array.from({length: Math.min(4, pending.length)}, worker));
+    return queries.map(query => results.get(query) ?? {candidates: [], selected: null});
+}
+
+export function matchOcrPurchaseUnit(ingredient, line) {
+    const units = purchaseUnits(ingredient);
+    for (const value of [line.purchaseUnit, line.normalizedUnit]) {
+        const key = matchingKey(value);
+        if (key) {
+            const exact = units.filter(unit => matchingKey(unit.unitName) === key);
+            if (exact.length === 1) {
+                return exact[0].unitName;
+            }
+        }
+    }
+    return "";
+}
+
 function receiptHeaders(etag) {
     if (!etag) {
         throw new Error("Thiếu phiên bản phiếu. Tải lại phiếu trước khi tiếp tục.");

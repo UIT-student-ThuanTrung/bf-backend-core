@@ -1,4 +1,7 @@
-import {ApiError, createApi, imageForm, purchaseUnits, ReceiptWorkflow} from "./workflow.mjs";
+import {
+    ApiError, createApi, imageForm, ingredientCandidates, matchOcrIngredients, matchOcrPurchaseUnit,
+    purchaseUnits, ReceiptWorkflow
+} from "./workflow.mjs";
 
 const element = id => document.getElementById(id);
 const login = element("login");
@@ -170,14 +173,15 @@ element("scan").addEventListener("click", action(async () => {
     element("summary").textContent = fields.filter(Boolean).join(" · ");
     listMessages(element("issues"), data.issues.map(issue =>
         `${issue.lineIndex == null ? "" : `Dòng ${issue.lineIndex + 1} · `}${issue.message}`));
+    const suggestions = await matchOcrIngredients(data.lines, lookupIngredients);
     lines.replaceChildren();
-    for (const result of data.lines) {
-        appendLine(result);
-    }
+    data.lines.forEach((result, index) => appendLine(result, suggestions[index]));
     if (!data.lines.length) {
         appendLine();
     }
-    show("Rà soát từng dòng và bổ sung mặt hàng OCR chưa đọc được.");
+    const matched = suggestions.filter(suggestion => suggestion.selected).length;
+    show(data.lines.length ? `Đã ghép ${matched}/${data.lines.length} dòng. Kiểm tra kết quả và bổ sung dòng còn thiếu.` :
+        "OCR chưa đọc được dòng hàng. Bạn có thể nhập thủ công.");
 }));
 
 function formatMoney(value) {
@@ -190,7 +194,12 @@ function numberLines() {
     });
 }
 
-function appendLine(result = {}) {
+async function lookupIngredients(query) {
+    const {data} = await api(`/api/v1/ingredients/lookup?${new URLSearchParams({q: query})}`);
+    return data;
+}
+
+function appendLine(result = {}, suggestion = null) {
     if (lines.childElementCount >= 200) {
         return;
     }
@@ -209,25 +218,15 @@ function appendLine(result = {}) {
     if (inferredPrice != null) {
         notes.push("Đơn giá do OCR suy ra, cần kiểm tra");
     }
-    field("hint").textContent = notes.join(" · ");
 
     const ingredient = field("ingredient");
     const unit = field("unit");
-    let matches = [];
-    field("lookup").addEventListener("click", action(async () => {
-        const query = field("search").value.trim();
-        if (!query) {
-            throw new Error("Nhập từ khóa tìm nguyên liệu.");
-        }
-        const {data} = await api(`/api/v1/ingredients/lookup?${new URLSearchParams({q: query})}`);
-        matches = data.filter(item => item.isActive && item.kind !== "SEMI_FINISHED");
+    let matches = suggestion?.candidates ?? [];
+    const showMatches = () => {
         ingredient.replaceChildren(new Option("Chọn nguyên liệu", ""), ...matches.map(item =>
             new Option(`${item.name} · ${item.ingredientCode}`, item.ingredientId)));
-        unit.replaceChildren(new Option("Chọn đơn vị", ""));
-        show(matches.length ? `Tìm thấy ${matches.length} nguyên liệu. Chọn kết quả phù hợp.` :
-            "Chưa tìm thấy nguyên liệu phù hợp. Thử tên, mã hoặc barcode khác.");
-    }));
-    ingredient.addEventListener("change", () => {
+    };
+    const showUnits = () => {
         const match = matches.find(item => item.ingredientId === ingredient.value);
         unit.replaceChildren(new Option("Chọn đơn vị", ""));
         if (match) {
@@ -235,6 +234,35 @@ function appendLine(result = {}) {
                 unit.add(new Option(`${option.unitName} · ×${option.factorToBase} ${match.baseUnit}`, option.unitName));
             }
         }
+    };
+    showMatches();
+    if (suggestion?.selected) {
+        ingredient.value = suggestion.selected.ingredientId;
+        showUnits();
+        unit.value = matchOcrPurchaseUnit(suggestion.selected, result);
+        notes.push(unit.value ? "Đã ghép nguyên liệu và đơn vị, có thể đổi lại" :
+            "Đã ghép nguyên liệu, cần chọn đơn vị nhập");
+    } else if (suggestion) {
+        notes.push(suggestion.lookupFailed ? "Tra cứu chưa thành công, thử tìm lại" :
+            matches.length ? "Kiểm tra các kết quả và chọn nguyên liệu" : "Chưa ghép được, thử tìm theo tên hoặc mã");
+    }
+    field("hint").textContent = notes.join(" · ");
+
+    field("lookup").addEventListener("click", action(async () => {
+        const query = field("search").value.trim();
+        if (!query) {
+            throw new Error("Nhập từ khóa tìm nguyên liệu.");
+        }
+        matches = ingredientCandidates(await lookupIngredients(query));
+        showMatches();
+        showUnits();
+        show(matches.length ? `Tìm thấy ${matches.length} nguyên liệu. Chọn kết quả phù hợp.` :
+            "Chưa tìm thấy nguyên liệu phù hợp. Thử tên, mã hoặc barcode khác.");
+    }));
+    ingredient.addEventListener("change", () => {
+        showUnits();
+        field("hint").textContent = originalUnit ? `Đơn vị OCR: ${originalUnit} · Kiểm tra đơn vị nhập` :
+            "Kiểm tra đơn vị nhập";
     });
     const updatePrice = () => {
         const zero = field("price").value !== "" && field("price").valueAsNumber === 0;

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {ApiError, createApi, purchaseUnits, ReceiptWorkflow} from "../../main/resources/static/bill-receipt/workflow.mjs";
+import {
+    ApiError, createApi, matchOcrIngredients, matchOcrPurchaseUnit, purchaseUnits, ReceiptWorkflow
+} from "../../main/resources/static/bill-receipt/workflow.mjs";
 
 const image = new File(["fixture"], "bill.png", {type: "image/png"});
 const draft = {
@@ -8,6 +10,54 @@ const draft = {
     lines: [{ingredientId: "coffee", rawName: "Cà phê", purchaseUnit: "kg", quantity: 2, unitPrice: 40000}]
 };
 const receipt = {data: {receiptId: "receipt-1", version: 1, status: "DRAFT"}, etag: '"receipt-1:1"'};
+
+test("preselects a unique exact ingredient by name or code and keeps alternatives", async () => {
+    const exact = {ingredientId: "milk", name: "Sữa tươi", ingredientCode: "MILK", isActive: true};
+    const alternative = {...exact, ingredientId: "other", name: "Sữa tươi ít đường", ingredientCode: "MILK_LT"};
+    const queries = [];
+    const [first, repeat, byCode] = await matchOcrIngredients(
+        [{rawName: " SỮA  TƯƠI "}, {rawName: "Sữa tươi"}, {rawName: "MILK"}],
+        async query => {
+            queries.push(query);
+            return [exact, alternative, {...exact, isActive: false}, {...exact, kind: "SEMI_FINISHED"}];
+        }
+    );
+    assert.deepEqual(queries, ["sữa tươi", "milk"]);
+    assert.deepEqual(first, {selected: exact, candidates: [exact, alternative]});
+    assert.deepEqual(repeat, first);
+    assert.equal(byCode.selected, exact);
+});
+
+test("keeps ambiguous, partial, capped, missing or failed ingredient lookups open for review", async () => {
+    const item = {ingredientId: "milk", name: "Sữa tươi", ingredientCode: "MILK", isActive: true};
+    const lookups = {
+        "sữa tươi": [item, {...item, ingredientId: "other"}],
+        "sữa": [item],
+        "milk": Array.from({length: 20}, (_, index) => index === 0 ? item : {
+            ...item, ingredientId: String(index), ingredientCode: String(index)
+        })
+    };
+    const lines = ["Sữa tươi", "sữa", "milk", "", "offline"].map(rawName => ({rawName}));
+    const [ambiguous, partial, capped, missing, failed] = await matchOcrIngredients(lines, async query => {
+        if (query === "offline") {
+            throw new Error("lookup failed");
+        }
+        return lookups[query];
+    });
+    assert.deepEqual([ambiguous, partial, capped, missing, failed].map(result => result.selected),
+        [null, null, null, null, null]);
+    assert.equal(ambiguous.candidates.length, 2);
+    assert.deepEqual(partial.candidates, [item]);
+    assert.equal(failed.lookupFailed, true);
+});
+
+test("preselects only units configured for the chosen ingredient", () => {
+    const ingredient = {baseUnit: "hộp", units: [{unitName: "thùng", factorToBase: 12}]};
+    assert.equal(matchOcrPurchaseUnit(ingredient, {purchaseUnit: " THÙNG "}), "thùng");
+    assert.equal(matchOcrPurchaseUnit(ingredient, {purchaseUnit: "th.", normalizedUnit: "thùng"}), "thùng");
+    assert.equal(matchOcrPurchaseUnit(ingredient, {purchaseUnit: "lốc"}), "");
+    assert.equal(matchOcrPurchaseUnit(ingredient, {}), "");
+});
 
 test("uploads a multipart attachment, then repeats the exact draft after a lost response", async () => {
     const calls = [];

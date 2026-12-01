@@ -8,13 +8,17 @@ import com.bf.ai.ocr.OcrModels.ProcessedImage;
 import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -129,5 +133,51 @@ class GeminiVisionBillOcrProviderTest {
                 .isInstanceOf(OcrException.class)
                 .hasMessageContaining("GEMINI_API_KEY");
         assertThat(unconfigured.checkGeminiHealth().apiKeyConfigured()).isFalse();
+    }
+
+    @Test
+    void retriesAConnectionTimeoutOnceAndReturnsTheExtraction() {
+        var attempts = new AtomicInteger();
+        var delegate = new SimpleClientHttpRequestFactory();
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        var client = RestClient.builder().baseUrl(baseUrl).requestFactory((uri, method) -> {
+            if (attempts.incrementAndGet() == 1) {
+                throw new HttpConnectTimeoutException("connection timeout");
+            }
+            return delegate.createRequest(uri, method);
+        }).build();
+        var properties = GeminiProperties.of(baseUrl, "test-gemini-key", "gemini-2.5-flash", 0.0, 5, 30);
+        var retryingProvider = new GeminiVisionBillOcrProvider(client, properties, jsonMapper);
+        var image = new ProcessedImage(
+                "image/jpeg", "sha", 10, 10, 500, 600, 500, 600, false, new byte[]{1, 2, 3, 4}
+        );
+
+        assertThat(retryingProvider.extract(image, null).extraction().invoiceNumber()).isEqualTo("HD010222-0134");
+        assertThat(attempts).hasValue(2);
+    }
+
+    @Test
+    void capsConnectionRetriesAndDoesNotRetryResponseTimeouts() {
+        assertTimeoutAttempts(new HttpConnectTimeoutException("connection timeout"), 2, "connecting");
+        assertTimeoutAttempts(new HttpTimeoutException("response timeout"), 1, "response");
+    }
+
+    private void assertTimeoutAttempts(IOException failure, int expectedAttempts, String message) {
+        var attempts = new AtomicInteger();
+        String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+        var client = RestClient.builder().baseUrl(baseUrl).requestFactory((uri, method) -> {
+            attempts.incrementAndGet();
+            throw failure;
+        }).build();
+        var properties = GeminiProperties.of(baseUrl, "test-gemini-key", "gemini-2.5-flash", 0.0, 5, 30);
+        var retryingProvider = new GeminiVisionBillOcrProvider(client, properties, jsonMapper);
+        var image = new ProcessedImage(
+                "image/jpeg", "sha", 10, 10, 500, 600, 500, 600, false, new byte[]{1, 2, 3, 4}
+        );
+
+        assertThatThrownBy(() -> retryingProvider.extract(image, null))
+                .isInstanceOfSatisfying(OcrException.class, exception -> assertThat(exception.status()).isEqualTo(504))
+                .hasMessageContaining(message);
+        assertThat(attempts).hasValue(expectedAttempts);
     }
 }

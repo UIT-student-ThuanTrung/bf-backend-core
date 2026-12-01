@@ -7,14 +7,16 @@ import com.bf.ai.ocr.OcrModels.ProviderRawResult;
 import com.bf.ai.ocr.OcrModels.RawBillExtraction;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
+import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.core.NestedExceptionUtils;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.stereotype.Component;
@@ -25,6 +27,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 @Component
+@Slf4j
 public class GeminiVisionBillOcrProvider {
     public static final String PIPELINE_MODE = "GEMINI_VISION";
 
@@ -57,23 +60,7 @@ public class GeminiVisionBillOcrProvider {
         Map<String, Object> payload = buildGenerateContentRequest(image.contentType(), base64Image);
 
         long startNanos = System.nanoTime();
-        HttpResult http;
-        try {
-            http = geminiRestClient.post()
-                    .uri("/v1beta/models/{model}:generateContent", model)
-                    .header("x-goog-api-key", properties.apiKey())
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .accept(MediaType.APPLICATION_JSON, MediaType.ALL)
-                    .body(payload)
-                    .exchange((req, res) -> read(res));
-        } catch (RestClientException e) {
-            if (NestedExceptionUtils.getMostSpecificCause(e) instanceof SocketTimeoutException) {
-                throw new OcrException(504, "Gemini API timed out", e);
-            }
-            throw new OcrException(503,
-                    "Failed to call Gemini API for model '" + model + "': " + e.getMessage(),
-                    e);
-        }
+        HttpResult http = generateWithConnectionRetry(model, payload);
         long latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
 
         if (http.statusCode() < 200 || http.statusCode() >= 300) {
@@ -113,6 +100,44 @@ public class GeminiVisionBillOcrProvider {
                 rawContent,
                 extraction
         );
+    }
+
+    private HttpResult generateWithConnectionRetry(String model, Map<String, Object> payload) {
+        try {
+            return generate(model, payload);
+        } catch (RestClientException first) {
+            if (!first.contains(HttpConnectTimeoutException.class)) {
+                throw classifyTransportFailure(first);
+            }
+            log.warn("Gemini connection timed out before the request was sent. Retrying once.");
+        }
+        try {
+            return generate(model, payload);
+        } catch (RestClientException second) {
+            throw classifyTransportFailure(second);
+        }
+    }
+
+    private HttpResult generate(String model, Map<String, Object> payload) {
+        return geminiRestClient.post()
+                .uri("/v1beta/models/{model}:generateContent", model)
+                .header("x-goog-api-key", properties.apiKey())
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.APPLICATION_JSON, MediaType.ALL)
+                .body(payload)
+                .exchange((request, response) -> read(response));
+    }
+
+    private OcrException classifyTransportFailure(RestClientException failure) {
+        if (failure.contains(HttpConnectTimeoutException.class)) {
+            log.warn("Gemini connection timed out after retry.");
+            return new OcrException(504, "Timed out connecting to the OCR provider", failure);
+        }
+        if (failure.contains(HttpTimeoutException.class) || failure.contains(SocketTimeoutException.class)) {
+            log.warn("Gemini response timed out.");
+            return new OcrException(504, "Timed out waiting for the OCR provider response", failure);
+        }
+        return new OcrException(503, "Could not reach the OCR provider", failure);
     }
 
     public GeminiHealth checkGeminiHealth() {
