@@ -51,6 +51,10 @@ jwt:
   private-key-pem: ${JWT_PRIVATE_KEY_PEM:}
   public-key-pem: ${JWT_PUBLIC_KEY_PEM:}
 
+auth:
+  payment-settings:
+    webhook-key: ${AUTH_PAYMENT_WEBHOOK_KEY:}
+
 security:
   internal:
     secret-key: ${INTERNAL_GATEWAY_SECRET:}

@@ -64,6 +64,7 @@ services:
       - INTERNAL_SECRET=${INTERNAL_SECRET:-bf-production-internal-secret-2026}
       - SPRING_DATASOURCE_URL=jdbc:postgresql://bf-postgres:5432/bf_auth
       - SPRING_DATA_REDIS_HOST=bf-redis
+      - AUTH_PAYMENT_WEBHOOK_KEY=${AUTH_PAYMENT_WEBHOOK_KEY:-}
     depends_on:
       - bf-postgres
       - bf-redis
