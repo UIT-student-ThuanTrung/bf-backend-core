@@ -9,6 +9,8 @@ import com.bf.gateway.ratelimit.RedisTokenBucketRateLimiter;
 import com.bf.gateway.ratelimit.RedisTokenBucketRateLimiter.RateLimitResult;
 import java.io.IOException;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -16,6 +18,8 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -36,7 +40,6 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.reactive.server.WebTestClient;
 import reactor.core.publisher.Mono;
 import reactor.netty.DisposableServer;
-import reactor.netty.http.client.HttpClient;
 import reactor.netty.http.server.HttpServer;
 
 /** Real Gateway transport characterization; upstreams are owned loopback protocol fixtures. */
@@ -167,16 +170,12 @@ class GatewayRoutingIntegrationTest {
     }
 
     @Test
-    void forwardsNativeAndSockJsWebsocketUpgradePaths() {
+    void forwardsNativeAndSockJsWebsocketUpgradePaths() throws Exception {
         for (String owner : List.of("table", "kitchen")) {
             for (String suffix : List.of("", "/websocket", "/001/session/websocket")) {
                 String path = "/ws/" + (owner.equals("table") ? "tables" : "kitchen") + suffix;
                 assertSingleMatchingRoute(HttpMethod.GET, path, owner + "-service-ws");
-                String reply = HttpClient.create().websocket()
-                        .uri("ws://127.0.0.1:" + port + path + "?probe=ws")
-                        .handle((inbound, outbound) -> outbound.sendString(Mono.just("routing-frame"))
-                                .then().thenMany(inbound.receive().asString().take(1)))
-                        .blockFirst(Duration.ofSeconds(10));
+                String reply = websocketEcho(path + "?probe=ws");
                 assertThat(reply).isEqualTo(owner + " " + path + "?probe=ws routing-frame");
             }
         }
@@ -229,6 +228,44 @@ class GatewayRoutingIntegrationTest {
     private WebTestClient client() {
         return WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
                 .responseTimeout(Duration.ofSeconds(10)).build();
+    }
+
+    private String websocketEcho(String path) throws Exception {
+        var reply = new CompletableFuture<String>();
+        // Register receive demand with the handshake, before sending the first frame.
+        try (var client = HttpClient.newHttpClient()) {
+            var socket = client.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(10))
+                    .buildAsync(URI.create("ws://127.0.0.1:" + port + path), new WebSocket.Listener() {
+                        private final StringBuilder text = new StringBuilder();
+
+                        @Override
+                        public void onOpen(WebSocket webSocket) {
+                            webSocket.request(1);
+                        }
+
+                        @Override
+                        public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+                            text.append(data);
+                            if (last) {
+                                reply.complete(text.toString());
+                            } else {
+                                webSocket.request(1);
+                            }
+                            return CompletableFuture.completedFuture(null);
+                        }
+
+                        @Override
+                        public void onError(WebSocket webSocket, Throwable failure) {
+                            reply.completeExceptionally(failure);
+                        }
+                    }).get(10, TimeUnit.SECONDS);
+            try {
+                socket.sendText("routing-frame", true).get(10, TimeUnit.SECONDS);
+                return reply.get(10, TimeUnit.SECONDS);
+            } finally {
+                socket.abort();
+            }
+        }
     }
 
     private static Map<String, DisposableServer> startUpstreams() {
