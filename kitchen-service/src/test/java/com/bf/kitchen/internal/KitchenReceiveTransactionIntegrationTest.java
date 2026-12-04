@@ -1,0 +1,562 @@
+package com.bf.kitchen.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+
+import com.bf.common.multitenancy.TenantContextFilter;
+import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.common.security.InternalAuthFilter;
+import com.bf.kitchen.client.CatalogIntegrationClient;
+import com.bf.kitchen.client.OrderIntegrationClient;
+import com.bf.kitchen.entity.KitchenTicket;
+import com.bf.kitchen.entity.PrepArea;
+import com.bf.kitchen.internal.controller.InternalKitchenReceiverController;
+import com.bf.kitchen.mapper.KitchenTicketMapper;
+import com.bf.kitchen.service.KdsStationHealthService;
+import com.bf.kitchen.service.KitchenTicketReceiveService;
+import com.bf.kitchen.websocket.KitchenEventPublisher;
+import com.bf.kitchen.websocket.KitchenRealtimeEvent;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+
+import jakarta.persistence.EntityManager;
+
+import org.hibernate.Session;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.aop.support.AopUtils;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceUtils;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.context.WebApplicationContext;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.sql.Connection;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
+import javax.sql.DataSource;
+
+/**
+ * Actual Spring/security/H2 commit proof; PostgreSQL concurrency and real HTTP are verified
+ * separately by provider gates.
+ */
+@SpringBootTest(properties = {"spring.jpa.open-in-view=false", "spring.jpa.show-sql=false"})
+@ActiveProfiles("test")
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+class KitchenReceiveTransactionIntegrationTest {
+    private static final ObjectMapper JSON = new ObjectMapper().findAndRegisterModules();
+    private static final UUID TENANT = new UUID(7, 1), BRANCH = new UUID(7, 2);
+    private static final String TOKEN = token(), OTHER_PURPOSE = token();
+    private static final Path DIRECTORY = directory(), GRANTS = DIRECTORY.resolve("grants.json");
+    private static final String LEGACY = "ar15-order-test-only";
+
+    @Autowired WebApplicationContext context;
+    @Autowired EntityManager entities;
+    @Autowired DataSource dataSource;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired PlatformTransactionManager transactionManager;
+    @Autowired KitchenTicketReceiveService receiveService;
+    @MockitoSpyBean KitchenTicketMapper mapper;
+    @MockitoBean KitchenEventPublisher publisher;
+    @MockitoBean KdsStationHealthService health;
+    @MockitoBean CatalogIntegrationClient catalog;
+    @MockitoBean OrderIntegrationClient order;
+
+    private MockMvc mvc;
+    private UUID area;
+    private final List<KitchenRealtimeEvent> events = new CopyOnWriteArrayList<>();
+    private final List<Boolean> sameConnections = new CopyOnWriteArrayList<>();
+    private CountDownLatch commitEntered, releaseCommit;
+    private volatile boolean pauseCommit, abortCommit;
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry properties) {
+        properties.add(
+                "spring.datasource.url",
+                () ->
+                        "jdbc:h2:mem:ar15_"
+                                + DIRECTORY.getFileName()
+                                + ";DB_CLOSE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE;MODE=PostgreSQL");
+        properties.add("security.internal.secret-key", () -> "ar15-gateway-test-only");
+        properties.add("kitchen.order-secret", () -> LEGACY);
+        properties.add("bf.service-trust.grants-file", GRANTS::toString);
+        properties.add("bf.service-trust.environment", () -> "ar15-test");
+    }
+
+    @BeforeEach
+    void prepareOwnedFixture() throws Exception {
+        writeRegistry();
+        pauseCommit = false;
+        abortCommit = false;
+        commitEntered = new CountDownLatch(1);
+        releaseCommit = new CountDownLatch(1);
+        events.clear();
+        sameConnections.clear();
+        mvc =
+                MockMvcBuilders.webAppContextSetup(context)
+                        .addFilters(
+                                context.getBean(TenantContextFilter.class),
+                                context.getBean(InternalAuthFilter.class))
+                        .apply(springSecurity())
+                        .build();
+        TenantContextHolder.setTenantId(TENANT);
+        TenantContextHolder.setBranchId(BRANCH);
+        new TransactionTemplate(transactionManager)
+                .executeWithoutResult(
+                        transaction -> {
+                            var station =
+                                    PrepArea.builder()
+                                            .tenantId(TENANT)
+                                            .branchId(BRANCH)
+                                            .areaCode(
+                                                    UUID.randomUUID()
+                                                            .toString()
+                                                            .replace("-", "")
+                                                            .substring(0, 20))
+                                            .areaName("AR15 owned station")
+                                            .build();
+                            entities.persist(station);
+                            entities.flush();
+                            area = station.getId();
+                        });
+        TenantContextHolder.clear();
+        SecurityContextHolder.clearContext();
+        when(health.isStationOnline(any(), any(), any())).thenReturn(true);
+        doAnswer(
+                        call -> {
+                            KitchenTicket ticket = call.getArgument(0);
+                            assertThat(
+                                            TransactionSynchronizationManager
+                                                    .isActualTransactionActive())
+                                    .isTrue();
+                            Connection bound = DataSourceUtils.getConnection(dataSource);
+                            try {
+                                Connection jpa =
+                                        entities.unwrap(Session.class)
+                                                .doReturningWork(connection -> connection);
+                                sameConnections.add(jpa == bound);
+                                assertThat(jpa).isSameAs(bound);
+                                assertThat(bound.getAutoCommit()).isFalse();
+                                assertThat(bound.getTransactionIsolation())
+                                        .isEqualTo(Connection.TRANSACTION_READ_COMMITTED);
+                                assertThat(freshCount("kitchen_tickets", ticket.getEventId()))
+                                        .isZero();
+                                assertThat(freshCount("kitchen_inbox", ticket.getEventId()))
+                                        .isZero();
+                                assertThat(events)
+                                        .noneMatch(
+                                                event ->
+                                                        event.getTicketId().equals(ticket.getId()));
+                            } finally {
+                                DataSourceUtils.releaseConnection(bound, dataSource);
+                            }
+                            TransactionSynchronizationManager.registerSynchronization(
+                                    new TransactionSynchronization() {
+                                        @Override
+                                        public void beforeCommit(boolean readOnly) {
+                                            if (abortCommit) {
+                                                throw new IllegalStateException(
+                                                        "Owned before-commit fault");
+                                            }
+                                            if (pauseCommit) {
+                                                commitEntered.countDown();
+                                                try {
+                                                    assertThat(
+                                                                    releaseCommit.await(
+                                                                            10, TimeUnit.SECONDS))
+                                                            .isTrue();
+                                                } catch (InterruptedException interrupted) {
+                                                    Thread.currentThread().interrupt();
+                                                    throw new IllegalStateException(interrupted);
+                                                }
+                                            }
+                                        }
+                                    });
+                            return call.callRealMethod();
+                        })
+                .when(mapper)
+                .toResponse(any(KitchenTicket.class));
+        doAnswer(
+                        call -> {
+                            KitchenRealtimeEvent event = call.getArgument(0);
+                            UUID id =
+                                    jdbc.queryForObject(
+                                            "select event_id from kitchen_tickets where id=?",
+                                            UUID.class,
+                                            event.getTicketId());
+                            assertThat(freshCount("kitchen_tickets", id)).isEqualTo(1);
+                            assertThat(freshCount("kitchen_inbox", id)).isEqualTo(1);
+                            assertThat(event.getTicket()).isNotNull();
+                            events.add(event);
+                            return null;
+                        })
+                .when(publisher)
+                .publishEvent(any());
+    }
+
+    @AfterEach
+    void releaseOwnedRequest() {
+        releaseCommit.countDown();
+        SecurityContextHolder.clearContext();
+        TenantContextHolder.clear();
+        verifyNoInteractions(catalog, order);
+    }
+
+    @Test
+    void proxyOwnsSinglePhysicalCommitBeforeAckAndPublication() throws Exception {
+        assertThat(AopUtils.isAopProxy(receiveService)).isTrue();
+        assertThat(
+                        KitchenTicketReceiveService.class
+                                .getMethod(
+                                        "receive", KitchenTicketReceiveService.ReceiveCommand.class)
+                                .getAnnotation(Transactional.class)
+                                .propagation())
+                .isEqualTo(Propagation.REQUIRED);
+        Arrays.stream(InternalKitchenReceiverController.class.getDeclaredMethods())
+                .filter(method -> List.of("receive", "receiveTakeaway").contains(method.getName()))
+                .forEach(method -> assertThat(method.getAnnotation(Transactional.class)).isNull());
+        ObjectNode body = body(false);
+        UUID id = UUID.fromString(body.path("eventId").asText());
+        pauseCommit = true;
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            var response = worker.submit(() -> mvc.perform(request(body, TOKEN)).andReturn());
+            try {
+                assertThat(commitEntered.await(10, TimeUnit.SECONDS)).isTrue();
+                assertThat(response.isDone()).isFalse();
+                assertThat(events).isEmpty();
+                assertThat(freshCount("kitchen_tickets", id)).isZero();
+                assertThat(freshCount("kitchen_inbox", id)).isZero();
+            } finally {
+                releaseCommit.countDown();
+            }
+            assertAck(response.get(15, TimeUnit.SECONDS), id);
+        }
+        assertThat(sameConnections).containsExactly(true);
+        assertThat(events)
+                .extracting(KitchenRealtimeEvent::getEventType)
+                .containsExactly("NEW_TICKET");
+        assertThat(freshCount("kitchen_tickets", id)).isEqualTo(1);
+        assertThat(freshCount("kitchen_inbox", id)).isEqualTo(1);
+    }
+
+    @Test
+    void beforeCommitFailureRollsBackBothRowsAndSuppressesRegisteredPublication() throws Exception {
+        ObjectNode body = body(false);
+        UUID id = UUID.fromString(body.path("eventId").asText());
+        abortCommit = true;
+        var response = mvc.perform(request(body, TOKEN)).andReturn();
+        assertThat(response.getResponse().getStatus()).isGreaterThanOrEqualTo(400);
+        assertThat(freshCount("kitchen_tickets", id)).isZero();
+        assertThat(freshCount("kitchen_inbox", id)).isZero();
+        assertThat(events).isEmpty();
+        assertThat(sameConnections).containsExactly(true);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"tableId", "tableName", "orderCode", "takeawayOrderCode"})
+    void metadataConflictsAndExactReplayNeverCreateSecondReceiptOrEvent(String field)
+            throws Exception {
+        ObjectNode body = body(field.equals("takeawayOrderCode"));
+        UUID id = UUID.fromString(body.path("eventId").asText());
+        assertAck(mvc.perform(request(body, TOKEN)).andReturn(), id);
+        String proof =
+                jdbc.queryForObject(
+                        "select payload_hash from kitchen_inbox where event_id=?",
+                        String.class,
+                        id);
+        assertAck(mvc.perform(request(body, TOKEN)).andReturn(), id);
+        ObjectNode changed = body.deepCopy();
+        changed.put(
+                field.equals("takeawayOrderCode") ? "orderCode" : field,
+                field.equals("tableId") ? UUID.randomUUID().toString() : "Changed metadata");
+        assertError(
+                mvc.perform(request(changed, TOKEN)).andReturn(), 409, "EVENT_CONTENT_CONFLICT");
+        assertThat(
+                        jdbc.queryForObject(
+                                "select payload_hash from kitchen_inbox where event_id=?",
+                                String.class,
+                                id))
+                .isEqualTo(proof);
+        assertThat(freshCount("kitchen_tickets", id)).isEqualTo(1);
+        assertThat(freshCount("kitchen_inbox", id)).isEqualTo(1);
+        assertThat(events).hasSize(1);
+        assertThat(sameConnections).containsExactly(true);
+    }
+
+    @Test
+    void admissionAndScopeAreCheckedBeforeReplayAndProtectedEffects() throws Exception {
+        ObjectNode body = body(false);
+        UUID id = UUID.fromString(body.path("eventId").asText());
+        assertError(
+                mvc.perform(request(body, "A".repeat(43))).andReturn(),
+                401,
+                "SERVICE_AUTH_REQUIRED");
+        assertError(
+                mvc.perform(request(body, OTHER_PURPOSE)).andReturn(), 403, "PURPOSE_FORBIDDEN");
+        // The real outer Common filter rejects forged actor headers before the service chain, using
+        // its existing envelope.
+        var forgedActor =
+                mvc.perform(request(body, TOKEN).header("X-User-Role", "OWNER")).andReturn();
+        assertThat(forgedActor.getResponse().getStatus()).isEqualTo(401);
+        assertThat(
+                        JSON.readTree(forgedActor.getResponse().getContentAsString())
+                                .path("message")
+                                .asText())
+                .isEqualTo("Unauthorized: Invalid or missing internal gateway secret");
+        assertThat(
+                        JSON.readTree(forgedActor.getResponse().getContentAsString())
+                                .path("success")
+                                .asBoolean())
+                .isFalse();
+        assertThat(freshCount("kitchen_tickets", id)).isZero();
+        assertThat(freshCount("kitchen_inbox", id)).isZero();
+        assertThat(events).isEmpty();
+        assertThat(sameConnections).isEmpty();
+        assertAck(mvc.perform(request(body, TOKEN)).andReturn(), id);
+        var wrongScope = request(body, TOKEN);
+        wrongScope.header("X-Branch-Id", UUID.randomUUID());
+        assertError(mvc.perform(wrongScope).andReturn(), 401, "SERVICE_AUTH_REQUIRED");
+        assertError(
+                mvc.perform(request(body, TOKEN, UUID.randomUUID())).andReturn(),
+                403,
+                "SERVICE_SCOPE_FORBIDDEN");
+        assertThat(events).hasSize(1);
+        assertThat(sameConnections).containsExactly(true);
+    }
+
+    @Test
+    void dedicatedLegacyReceiveCompatibilityAndOfflineFallbackRemainAfterCommit() throws Exception {
+        when(health.isStationOnline(any(), any(), any())).thenReturn(false);
+        for (boolean takeaway : List.of(false, true)) {
+            ObjectNode body = body(takeaway);
+            UUID id = UUID.fromString(body.path("eventId").asText());
+            var request = request(body, null).header("X-Internal-Secret", LEGACY);
+            assertAck(mvc.perform(request).andReturn(), id);
+            assertThat(freshCount("kitchen_tickets", id)).isEqualTo(1);
+            assertThat(freshCount("kitchen_inbox", id)).isEqualTo(1);
+        }
+        assertThat(events)
+                .extracting(KitchenRealtimeEvent::getEventType)
+                .containsExactly(
+                        "NEW_TICKET",
+                        "KDS_FALLBACK_PRINT_REQUIRED",
+                        "NEW_TICKET",
+                        "KDS_FALLBACK_PRINT_REQUIRED");
+    }
+
+    private ObjectNode body(boolean takeaway) {
+        UUID event = UUID.randomUUID(), ticket = UUID.randomUUID(), line = UUID.randomUUID();
+        ObjectNode body =
+                JSON.createObjectNode()
+                        .put("eventId", event.toString())
+                        .put("orderId", UUID.randomUUID().toString())
+                        .put("batchId", UUID.randomUUID().toString())
+                        .put("ticketId", ticket.toString())
+                        .put("prepAreaId", area.toString())
+                        .put("committedAt", "2026-12-04T00:00:00Z")
+                        .put("orderCode", "AR15-ORDER");
+        body.set(
+                "parts",
+                JSON.valueToTree(
+                        List.of(
+                                Map.of(
+                                        "partId",
+                                        UUID.randomUUID(),
+                                        "orderItemId",
+                                        line,
+                                        "ticketId",
+                                        ticket,
+                                        "quantity",
+                                        1,
+                                        "prepAreaId",
+                                        area,
+                                        "references",
+                                        Map.of("version", 1)))));
+        body.set(
+                "items",
+                JSON.valueToTree(
+                        List.of(
+                                Map.of(
+                                        "orderItemId",
+                                        line,
+                                        "quantity",
+                                        1,
+                                        "note",
+                                        "note",
+                                        "quote",
+                                        Map.of(
+                                                "variantId",
+                                                UUID.randomUUID(),
+                                                "productName",
+                                                "Soup",
+                                                "prepAreaId",
+                                                area)))));
+        if (takeaway) {
+            body.put("schemaVersion", 2)
+                    .put("orderType", "TAKEAWAY")
+                    .put("queueNo", "001")
+                    .put("businessDate", "2026-12-04");
+        } else {
+            body.put("tableId", UUID.randomUUID().toString()).put("tableName", "Table A");
+        }
+        return body;
+    }
+
+    private MockHttpServletRequestBuilder request(ObjectNode body, String token) throws Exception {
+        return request(body, token, BRANCH);
+    }
+
+    private MockHttpServletRequestBuilder request(ObjectNode body, String token, UUID branch)
+            throws Exception {
+        String path = "/internal/kitchen/receive" + (body.has("schemaVersion") ? "-takeaway" : "");
+        var request =
+                post(path)
+                        .secure(true)
+                        .header("X-Tenant-Id", TENANT)
+                        .header("X-Branch-Id", branch)
+                        .contentType("application/json")
+                        .content(JSON.writeValueAsBytes(body));
+        if (token != null) {
+            request.header("Authorization", "Bearer " + token);
+        }
+        return request;
+    }
+
+    private int freshCount(String table, UUID event) throws Exception {
+        assertThat(List.of("kitchen_tickets", "kitchen_inbox")).contains(table);
+        try (Connection connection = dataSource.getConnection();
+                var statement =
+                        connection.prepareStatement(
+                                "select count(*) from " + table + " where event_id=?")) {
+            statement.setObject(1, event);
+            try (var result = statement.executeQuery()) {
+                assertThat(result.next()).isTrue();
+                return result.getInt(1);
+            }
+        }
+    }
+
+    private void assertAck(MvcResult result, UUID event) throws Exception {
+        assertThat(result.getResponse().getStatus())
+                .as(result.getResponse().getContentAsString())
+                .isEqualTo(200);
+        var data = JSON.readTree(result.getResponse().getContentAsString()).path("data");
+        assertThat(data.path("eventId").asText()).isEqualTo(event.toString());
+        assertThat(data.path("durable").asBoolean()).isTrue();
+    }
+
+    private void assertError(MvcResult result, int status, String code) throws Exception {
+        assertThat(result.getResponse().getStatus())
+                .as(result.getResponse().getContentAsString())
+                .isEqualTo(status);
+        assertThat(
+                        JSON.readTree(result.getResponse().getContentAsString())
+                                .path("errors")
+                                .path("errorCode")
+                                .asText())
+                .isEqualTo(code);
+    }
+
+    private static String token() {
+        byte[] value = new byte[32];
+        new SecureRandom().nextBytes(value);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(value);
+    }
+
+    private static Path directory() {
+        try {
+            return Files.createTempDirectory("ar15-receive-");
+        } catch (Exception failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
+    private static void writeRegistry() throws Exception {
+        List<Map<String, Object>> grants = new ArrayList<>();
+        for (String token : List.of(TOKEN, OTHER_PURPOSE)) {
+            var grant = new LinkedHashMap<String, Object>();
+            grant.put("credentialId", token.equals(TOKEN) ? "receive" : "other-purpose");
+            grant.put("serviceId", "order-service");
+            grant.put("audience", "kitchen-service");
+            grant.put("environment", "ar15-test");
+            grant.put(
+                    "verifier",
+                    HexFormat.of()
+                            .formatHex(
+                                    MessageDigest.getInstance("SHA-256")
+                                            .digest(token.getBytes(StandardCharsets.US_ASCII))));
+            grant.put("enabled", true);
+            grant.put("notBefore", Instant.now().minusSeconds(5).toString());
+            grant.put("expiresAt", Instant.now().plusSeconds(3600).toString());
+            grant.put(
+                    "actions",
+                    token.equals(TOKEN)
+                            ? List.of(
+                                    "KITCHEN_TICKET_RECEIVE_DINE_IN",
+                                    "KITCHEN_TICKET_RECEIVE_TAKEAWAY")
+                            : List.of("KITCHEN_ROUTE_RESOLVE"));
+            grant.put("allowedScopes", List.of(Map.of("tenantId", TENANT, "branchId", BRANCH)));
+            grant.put("grantRevision", "owned-fixture");
+            grants.add(grant);
+        }
+        Files.writeString(
+                GRANTS,
+                JSON.writeValueAsString(
+                        Map.of(
+                                "schemaVersion",
+                                1,
+                                "validUntil",
+                                Instant.now().plusSeconds(240).toString(),
+                                "grants",
+                                grants)));
+    }
+
+    @AfterAll
+    static void removeOwnedRegistry() throws Exception {
+        Files.deleteIfExists(GRANTS);
+        Files.deleteIfExists(DIRECTORY);
+    }
+}

@@ -1573,12 +1573,13 @@ class RoutingProvidersPostgresTest {
         assertThat(kitchen.count("kitchen_tickets", id)).isEqualTo(1);
         assertThat(kitchen.count("kitchen_inbox", id)).isEqualTo(1);
         assertThat(
-                        kitchen.root.queryForObject(
-                                "select payload_hash from "
-                                        + kitchen.schema
-                                        + ".kitchen_inbox where event_id=?",
-                                String.class,
-                                id))
+                        proofHex(
+                                kitchen.root.queryForObject(
+                                        "select payload_hash from "
+                                                + kitchen.schema
+                                                + ".kitchen_inbox where event_id=?",
+                                        String.class,
+                                        id)))
                 .matches("[a-f0-9]{64}");
     }
 
@@ -1676,6 +1677,7 @@ class RoutingProvidersPostgresTest {
                                 String.class,
                                 id))
                 .isEqualTo("TAKEAWAY");
+        assertReceiveProofCompatibility();
     }
 
     @Test
@@ -1997,6 +1999,109 @@ class RoutingProvidersPostgresTest {
         } finally {
             refreshRegistry();
             kitchen.start();
+        }
+    }
+
+    static String proofHex(String proof) {
+        assertThat(proof).startsWith("v2:").hasSize(46);
+        byte[] digest = Base64.getUrlDecoder().decode(proof.substring(3));
+        assertThat(digest).hasSize(32);
+        assertThat("v2:" + Base64.getUrlEncoder().withoutPadding().encodeToString(digest))
+                .isEqualTo(proof);
+        return HexFormat.of().formatHex(digest);
+    }
+
+    private void assertReceiveProofCompatibility() throws Exception {
+        for (boolean takeaway : List.of(false, true)) {
+            for (String display : List.of("standard", "null", "blank")) {
+                ObjectNode event = receipt(productArea).put("orderCode", "ORD-PROOF");
+                String path = "/internal/kitchen/receive";
+                if (takeaway) {
+                    path += "-takeaway";
+                    event.put("schemaVersion", 2)
+                            .put("orderType", "TAKEAWAY")
+                            .put("queueNo", "007")
+                            .put("businessDate", "2026-12-04");
+                } else {
+                    event.put("tableId", UUID.randomUUID().toString())
+                            .put("tableName", "Original table");
+                }
+                if (display.equals("null")) {
+                    event.putNull("orderCode");
+                    if (!takeaway) {
+                        event.putNull("tableId");
+                        event.putNull("tableName");
+                    }
+                } else if (display.equals("blank")) {
+                    event.put("orderCode", "");
+                    if (!takeaway) {
+                        event.put("tableName", "");
+                    }
+                }
+                UUID id = UUID.fromString(event.path("eventId").asText());
+                JsonNode ack = data(service(kitchen, path, event, KREDENTIAL, TENANT, BRANCH), 200);
+                assertThat(ack.path("eventId").asText()).isEqualTo(id.toString());
+                assertThat(ack.path("durable").asBoolean()).isTrue();
+                String proof =
+                        kitchen.root.queryForObject(
+                                "select payload_hash from "
+                                        + kitchen.schema
+                                        + ".kitchen_inbox where event_id=?",
+                                String.class,
+                                id);
+                assertThat(proofHex(proof)).matches("[a-f0-9]{64}");
+                data(service(kitchen, path, event, KREDENTIAL, TENANT, BRANCH), 200);
+                for (String field :
+                        takeaway
+                                ? List.of("orderCode")
+                                : List.of("tableId", "tableName", "orderCode")) {
+                    ObjectNode changed =
+                            event.deepCopy()
+                                    .put(
+                                            field,
+                                            field.equals("tableId")
+                                                    ? UUID.randomUUID().toString()
+                                                    : "Changed accepted content");
+                    code(
+                            service(kitchen, path, changed, KREDENTIAL, TENANT, BRANCH),
+                            409,
+                            "EVENT_CONTENT_CONFLICT");
+                }
+                assertThat(kitchen.count("kitchen_tickets", id)).isEqualTo(1);
+                assertThat(kitchen.count("kitchen_inbox", id)).isEqualTo(1);
+                assertThat(
+                                kitchen.root.queryForObject(
+                                        "select payload_hash from "
+                                                + kitchen.schema
+                                                + ".kitchen_inbox where event_id=?",
+                                        String.class,
+                                        id))
+                        .isEqualTo(proof);
+
+                // Fixture-only historical proof: no full-content version/provenance can be
+                // established from 64 hex characters.
+                String historical = "0".repeat(64);
+                kitchen.root.update(
+                        "update "
+                                + kitchen.schema
+                                + ".kitchen_inbox set payload_hash=? where event_id=?",
+                        historical,
+                        id);
+                code(
+                        service(kitchen, path, event, KREDENTIAL, TENANT, BRANCH),
+                        409,
+                        "LEGACY_REPLAY_RECONCILIATION_REQUIRED");
+                assertThat(
+                                kitchen.root.queryForObject(
+                                        "select payload_hash from "
+                                                + kitchen.schema
+                                                + ".kitchen_inbox where event_id=?",
+                                        String.class,
+                                        id))
+                        .isEqualTo(historical);
+                assertThat(kitchen.count("kitchen_tickets", id)).isEqualTo(1);
+                assertThat(kitchen.count("kitchen_inbox", id)).isEqualTo(1);
+            }
         }
     }
 }
