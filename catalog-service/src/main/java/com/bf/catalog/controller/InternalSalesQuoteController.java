@@ -2,6 +2,8 @@ package com.bf.catalog.controller;
 
 import com.bf.catalog.repository.ProductBranchSettingRepository;
 import com.bf.catalog.service.SalesQuoteSelectionService;
+import com.bf.catalog.service.SalesQuotePreparationService;
+import com.bf.catalog.service.SalesQuotePreparationService.IdentityUnavailableException;
 import com.bf.catalog.config.OrderRoutingSecurityConfig;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.BadRequestException;
@@ -89,6 +91,7 @@ public class InternalSalesQuoteController {
 
     private final SalesQuoteSelectionService selectionService;
     private final ProductBranchSettingRepository productBranchSettingRepository;
+    private final SalesQuotePreparationService preparationService;
 
     @Value("${catalog.order-secret:catalog-internal-secret}")
     private String orderSecret;
@@ -103,14 +106,18 @@ public class InternalSalesQuoteController {
 
     @PostMapping(value = "/v2/sales-quote", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(summary = "Catalog-authoritative quote facts for Order", security = @SecurityRequirement(name = "orderRoutingService"))
-    @Parameter(name = "X-Tenant-Id", in = ParameterIn.HEADER, required = true, description = "Canonical UUID in the provisioned grant; must match body scope.")
-    @Parameter(name = "X-Branch-Id", in = ParameterIn.HEADER, required = true, description = "Canonical UUID in the provisioned tenant/branch grant.")
+    @Parameter(name = "X-Tenant-Id", in = ParameterIn.HEADER, required = true,
+            description = "Canonical UUID in the provisioned grant; must match body scope.")
+    @Parameter(name = "X-Branch-Id", in = ParameterIn.HEADER, required = true,
+            description = "Canonical UUID in the provisioned tenant/branch grant.")
     public ResponseEntity<ApiResponse<QuoteFacts>> quoteV2(@Valid @RequestBody QuoteV2Request request) {
         var principal = OrderRoutingSecurityConfig.require("CATALOG_SALES_QUOTE");
         if (request.schemaVersion() != 2 || !principal.tenantId().equals(request.tenantId())
-                || !principal.branchId().equals(request.branchId())) throw new QuoteFailure(403, "SERVICE_SCOPE_FORBIDDEN");
-        var selection = selectionService.select(principal.tenantId(), request.variantId(), request.optionItemIds());
-        if (selection.categoryId() == null) throw new QuoteFailure(503, "CATALOG_IDENTITY_UNAVAILABLE");
+                || !principal.branchId().equals(request.branchId())) {
+            throw new QuoteFailure(403, "SERVICE_SCOPE_FORBIDDEN");
+        }
+        var selection = preparationService.prepare(principal.tenantId(), principal.branchId(),
+                request.variantId(), request.optionItemIds());
         var quote = calculate(selection, principal.tenantId(), principal.branchId(), false);
         return ResponseEntity.ok(ApiResponse.success(new QuoteFacts(2, request.requestId(), request.tenantId(), request.branchId(),
                 selection.productId(), selection.categoryId(), selection.variantId(), quote.unitPriceSnapshot(),
@@ -120,13 +127,23 @@ public class InternalSalesQuoteController {
     public static final class QuoteFailure extends RuntimeException {
         final int status;
         final String code;
-        QuoteFailure(int status, String code) { super(code); this.status = status; this.code = code; }
+
+        QuoteFailure(int status, String code) {
+            super(code);
+            this.status = status;
+            this.code = code;
+        }
     }
 
     @ExceptionHandler(QuoteFailure.class)
     ResponseEntity<ApiResponse<Void>> quoteFailure(QuoteFailure failure) {
         return ResponseEntity.status(failure.status).body(ApiResponse.error(failure.status,
                 "Quote request rejected", Map.of("errorCode", failure.code)));
+    }
+
+    @ExceptionHandler(IdentityUnavailableException.class)
+    ResponseEntity<ApiResponse<Void>> identityUnavailable() {
+        return quoteFailure(new QuoteFailure(503, "CATALOG_IDENTITY_UNAVAILABLE"));
     }
 
     @Operation(summary = "Get verified sales quote for order item (Internal)")
@@ -147,7 +164,7 @@ public class InternalSalesQuoteController {
     }
 
     private SalesQuoteResponse calculate(SalesQuoteSelectionService.Selection selection, UUID tenantId, UUID branchId, boolean legacy) {
-        if (branchId != null) {
+        if (legacy && branchId != null) {
             productBranchSettingRepository
                     .findByTenantIdAndBranchIdAndProductId(tenantId, branchId, selection.productId())
                     .ifPresent(setting -> {
@@ -196,7 +213,8 @@ public class InternalSalesQuoteController {
 
     private void validateSecret(String supplied) {
         if (orderSecret != null && !orderSecret.isBlank()) {
-            if (supplied == null || !MessageDigest.isEqual(orderSecret.getBytes(StandardCharsets.UTF_8), supplied.getBytes(StandardCharsets.UTF_8))) {
+            if (supplied == null || !MessageDigest.isEqual(orderSecret.getBytes(StandardCharsets.UTF_8),
+                    supplied.getBytes(StandardCharsets.UTF_8))) {
                 throw new UnauthorizedException("Invalid internal secret");
             }
         }

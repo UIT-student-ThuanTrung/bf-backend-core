@@ -1,0 +1,433 @@
+import com.sun.source.tree.*
+import com.sun.source.util.JavacTask
+import com.sun.source.util.TreeScanner
+import com.sun.source.util.Trees
+import javax.tools.Diagnostic
+import javax.tools.DiagnosticCollector
+import javax.tools.JavaFileObject
+import javax.tools.SimpleJavaFileObject
+import javax.tools.ToolProvider
+
+// Helpers for the existing checkArchitecture task. No dependency/type resolution or new architecture profile.
+class ArchitectureSource extends SimpleJavaFileObject {
+    private final String text
+    ArchitectureSource(String path, String text) {
+        super(URI.create('string:///' + path), JavaFileObject.Kind.SOURCE)
+        this.text = text
+    }
+    @Override CharSequence getCharContent(boolean ignored) { text }
+}
+
+class ArchitectureWalk extends TreeScanner<Void, Void> {
+    Closure visitor
+    @Override Void scan(Tree node, Void ignored) {
+        if (node == null) return null
+        if (visitor.call(node) == Boolean.FALSE) return null
+        super.scan(node, ignored)
+    }
+}
+
+// Named local types retain method/block ownership; member types keep their existing identities.
+class ArchitectureTypeWalk extends TreeScanner<Void, String> {
+    Closure signature
+    Map<Tree, Map> types = new IdentityHashMap<>()
+    List<Map> ordered = []
+    List<Map> enclosing = []
+    Map<String, Integer> ordinals = [:]
+
+    private int next(String key) { ordinals[key] = (ordinals[key] ?: 0) + 1 }
+
+    @Override Void visitClass(ClassTree tree, String parent) {
+        String name = tree.simpleName.toString()
+        String symbol = name ?: 'anonymous[' + next(parent + '#anonymous') + ']'
+        String owner = parent + (parent ? '#' : '') + symbol
+        Map type = [tree: tree, owner: owner, name: name, nested: !enclosing.empty,
+                    fields: tree.members.findAll { it instanceof VariableTree }.collectEntries {
+                        [(it.name.toString()): [tree: it, owner: owner, name: it.name.toString(), findings: []]]
+                    }]
+        types[tree] = type
+        ordered.add(type)
+        enclosing.add(type)
+        super.visitClass(tree, owner)
+        enclosing.removeLast()
+        null
+    }
+
+    @Override Void visitMethod(MethodTree tree, String owner) {
+        if (tree.body != null) scan(tree.body, owner + '#' + signature.call(tree))
+        null
+    }
+
+    @Override Void visitVariable(VariableTree tree, String owner) {
+        if (tree.initializer != null) scan(tree.initializer, owner + '#' + tree.name + '#initializer')
+        null
+    }
+
+    @Override Void visitBlock(BlockTree tree, String owner) {
+        String key = owner + (tree.isStatic() ? '#static-block' : '#block')
+        super.visitBlock(tree, key + '[' + next(key) + ']')
+    }
+}
+
+// Bounded lexical field resolution: declared fields, local/parameter shadowing and qualified this.
+// It deliberately does not resolve arbitrary receiver types or inheritance/classpaths.
+class ArchitectureRepositoryUses extends TreeScanner<Void, Void> {
+    Map<Tree, Map> types
+    Closure signature
+    Closure reference
+    Closure operation
+    List<Map> scopes = []
+    List<Map> classes = []
+    String context = ''
+    boolean canonical = false
+    Map<String, Integer> bag = [:]
+
+    private Tree unwrap(Tree tree) {
+        while (tree instanceof ParenthesizedTree) tree = tree.expression
+        tree
+    }
+
+    private Map field(Tree original) {
+        Tree tree = unwrap(original)
+        if (tree instanceof IdentifierTree) {
+            String name = tree.name.toString()
+            if (name in ['this', 'super']) return null
+            for (Map scope : scopes.reverse()) {
+                if (scope.names?.contains(name)) return null
+                if (scope.type?.fields?.containsKey(name)) return scope.type.fields[name]
+            }
+        } else if (tree instanceof MemberSelectTree) {
+            Tree receiver = unwrap(tree.expression)
+            Map owner
+            if (receiver instanceof IdentifierTree && receiver.name.toString() == 'this') {
+                owner = classes ? classes.last() : null
+            } else if (receiver instanceof MemberSelectTree && receiver.identifier.toString() == 'this') {
+                String qualifier = receiver.expression.toString()
+                owner = classes.reverse().find { it.name && (it.name == qualifier || it.owner.replace('#', '.').endsWith('.' + qualifier)) }
+            }
+            return owner?.fields?.get(tree.identifier.toString())
+        }
+        null
+    }
+
+    private Map rootField(Tree original) {
+        Tree tree = unwrap(original)
+        Map direct = field(tree)
+        if (direct != null) return direct
+        if (tree instanceof MemberSelectTree && tree.identifier.toString() != 'this') return rootField(tree.expression)
+        if (tree instanceof MethodInvocationTree) return rootField(tree.methodSelect)
+        if (tree instanceof ArrayAccessTree) return rootField(tree.expression)
+        null
+    }
+
+    private void atom(String key) { bag[key] = (bag[key] ?: 0) + 1 }
+    private void scanNode(Tree node) { if (node != null) scan(node, null) }
+
+    private Map callAtoms(Tree tree) {
+        def copy = new ArchitectureRepositoryUses(types: types, signature: signature, canonical: true,
+                scopes: scopes.collect { it.type ? [type: it.type] : [names: new LinkedHashSet(it.names)] },
+                classes: new ArrayList(classes), context: context)
+        copy.scan(tree, null)
+        copy.bag
+    }
+
+    @Override Void scan(Tree node, Void ignored) {
+        if (node == null) return null
+        Map resolved = field(node)
+        if (resolved != null) {
+            if (canonical) atom('FIELD:' + resolved.owner + '#' + resolved.name)
+            else if (resolved.findings) reference.call(resolved, context)
+            return null
+        }
+        if (canonical) {
+            String value = ''
+            if (node instanceof IdentifierTree) value = node.name.toString()
+            else if (node instanceof MemberSelectTree) value = node.identifier.toString()
+            else if (node instanceof VariableTree) value = node.name.toString()
+            else if (node instanceof MethodTree) value = node.name.toString()
+            else if (node instanceof ClassTree) value = node.simpleName.toString()
+            else if (node instanceof LiteralTree) value = "${node.value}"
+            else if (node instanceof PrimitiveTypeTree) value = node.primitiveTypeKind.toString()
+            atom(node.kind.toString() + ':' + value)
+        } else if (node instanceof MethodInvocationTree) {
+            Map receiver = rootField(node.methodSelect)
+            if (receiver?.findings) operation.call(receiver, context, callAtoms(node))
+        }
+        super.scan(node, ignored)
+    }
+
+    @Override Void visitClass(ClassTree tree, Void ignored) {
+        Map type = types[tree]
+        String previous = context
+        classes.add(type)
+        scopes.add([type: type])
+        context = type.owner
+        tree.members.each { Tree member ->
+            if (member instanceof VariableTree) {
+                context = type.owner + '#' + member.name + '#initializer'
+                scanNode(member.initializer)
+                context = type.owner
+            } else scan(member, null)
+        }
+        scopes.removeLast()
+        classes.removeLast()
+        context = previous
+        null
+    }
+
+    @Override Void visitMethod(MethodTree tree, Void ignored) {
+        String previous = context
+        context = classes.last().owner + '#' + signature.call(tree)
+        scopes.add([names: tree.parameters.collect { it.name.toString() } as Set])
+        scanNode(tree.body)
+        scopes.removeLast()
+        context = previous
+        null
+    }
+
+    @Override Void visitBlock(BlockTree tree, Void ignored) {
+        scopes.add([names: new LinkedHashSet()])
+        super.visitBlock(tree, ignored)
+        scopes.removeLast()
+        null
+    }
+
+    @Override Void visitVariable(VariableTree tree, Void ignored) {
+        scopes.last().names.add(tree.name.toString())
+        scanNode(tree.initializer)
+        null
+    }
+
+    @Override Void visitLambdaExpression(LambdaExpressionTree tree, Void ignored) {
+        scopes.add([names: tree.parameters.collect { it.name.toString() } as Set])
+        scanNode(tree.body)
+        scopes.removeLast()
+        null
+    }
+
+    @Override Void visitForLoop(ForLoopTree tree, Void ignored) {
+        scopes.add([names: new LinkedHashSet()])
+        super.visitForLoop(tree, ignored)
+        scopes.removeLast()
+        null
+    }
+
+    @Override Void visitEnhancedForLoop(EnhancedForLoopTree tree, Void ignored) {
+        scanNode(tree.expression)
+        scopes.add([names: [tree.variable.name.toString()] as Set])
+        scanNode(tree.statement)
+        scopes.removeLast()
+        null
+    }
+
+    @Override Void visitCatch(CatchTree tree, Void ignored) {
+        scopes.add([names: [tree.parameter.name.toString()] as Set])
+        scanNode(tree.block)
+        scopes.removeLast()
+        null
+    }
+
+    @Override Void visitTry(TryTree tree, Void ignored) {
+        scopes.add([names: new LinkedHashSet()])
+        tree.resources.each { scan(it, null) }
+        scanNode(tree.block)
+        scopes.removeLast()
+        tree.catches.each { scan(it, null) }
+        scanNode(tree.finallyBlock)
+        null
+    }
+}
+
+def walk = { Tree tree, Closure visitor -> new ArchitectureWalk(visitor: visitor).scan(tree, null) }
+def increment = { Map bag, String key -> bag[key] = (bag[key] ?: 0) + 1 }
+// A multiset of structural atoms, scoped by member identity. Line movement/formatting is irrelevant;
+// new dependencies, members, calls or arguments expand a finding even when another finding is removed.
+def atoms = { Tree tree ->
+    Map bag = [:]
+    walk(tree) { Tree node ->
+        String value = ''
+        if (node instanceof IdentifierTree) value = node.name.toString()
+        else if (node instanceof MemberSelectTree) value = node.identifier.toString()
+        else if (node instanceof VariableTree) value = node.name.toString()
+        else if (node instanceof MethodTree) value = node.name.toString()
+        else if (node instanceof ClassTree) value = node.simpleName.toString()
+        else if (node instanceof LiteralTree) value = "${node.value}"
+        else if (node instanceof ModifiersTree) value = node.flags.toString()
+        else if (node instanceof PrimitiveTypeTree) value = node.primitiveTypeKind.toString()
+        increment(bag, node.kind.toString() + ':' + value)
+    }
+    bag
+}
+def signature = { MethodTree method -> method.name.toString() + '(' + method.parameters.collect { it.type.toString() }.join(',') + ')' }
+
+def scanArchitecture = { String path, String source ->
+    def compiler = ToolProvider.systemJavaCompiler
+    if (compiler == null) throw new GradleException('checkArchitecture requires the configured JDK, not a JRE.')
+    def diagnostics = new DiagnosticCollector<JavaFileObject>()
+    def manager = compiler.getStandardFileManager(diagnostics, null, java.nio.charset.StandardCharsets.UTF_8)
+    try {
+        JavacTask task = (JavacTask) compiler.getTask(null, manager, diagnostics, ['-proc:none'], null, [new ArchitectureSource(path, source)])
+        CompilationUnitTree unit = task.parse().iterator().next()
+        if (diagnostics.diagnostics.any { it.kind == Diagnostic.Kind.ERROR }) {
+            throw new GradleException("Cannot parse architecture input ${path}; refusing an incomplete check.")
+        }
+        def positions = Trees.instance(task).sourcePositions
+        boolean controller = path.contains('/controller/') || path.endsWith('Controller.java')
+        Map imports = [:]
+        def repositoryTypes = { String declared ->
+            declared.findAll(/[A-Za-z_][A-Za-z0-9_.]*/).collect { imports[it] ?: it }
+                    .findAll { it.contains('.repository.') || it.endsWith('Repository') }.unique()
+        }
+        List findings = []
+        def add = { String rule, String symbol, String dependency, Tree node, Map footprint ->
+            Map finding = [rule: rule, path: path, symbol: symbol, dependency: dependency,
+                          identity: [rule, path, symbol, dependency].join('|'), footprint: footprint,
+                          line: unit.lineMap.getLineNumber(positions.getStartPosition(unit, node))]
+            findings.add(finding)
+            finding
+        }
+        unit.imports.each { ImportTree item ->
+            String name = item.qualifiedIdentifier.toString()
+            imports[name.tokenize('.').last()] = name
+            if (name.endsWith('.*')) add('NoWildcardImport', 'import:' + (item.static ? 'static:' : '') + name, name, item, atoms(item))
+            if (controller && name.contains('.repository.')) {
+                Map footprint = atoms(item)
+                String simple = name.tokenize('.').last()
+                unit.typeDecls.findAll { it instanceof ClassTree }.each { ClassTree type ->
+                    type.members.each { Tree member ->
+                        String location = type.simpleName.toString() + '#' + (member instanceof MethodTree ? signature(member)
+                                : member instanceof VariableTree ? member.name.toString() : member instanceof ClassTree ? member.simpleName.toString() : member.kind.toString())
+                        walk(member) { Tree node ->
+                            if (node instanceof IdentifierTree && node.name.toString() == simple) increment(footprint, 'type-reference:' + location + ':' + simple)
+                            if (node instanceof MemberSelectTree && node.expression.toString() == simple) {
+                                increment(footprint, 'static-dependency:' + location + ':' + node.toString())
+                            }
+                        }
+                        if (member instanceof VariableTree && member.type.toString().contains(simple)) {
+                            increment(footprint, 'declared-type:' + location + ':' + member.type.toString())
+                        }
+                    }
+                    if (type.extendsClause?.toString() == simple) increment(footprint, 'supertype:' + type.simpleName + ':' + simple)
+                }
+                add('ControllerNoRepository', 'import:' + name, name, item, footprint)
+            }
+            if (controller && name in ['org.springframework.transaction.annotation.Transactional', 'jakarta.transaction.Transactional']) {
+                add('ControllerNoTransactional', 'import:' + name, name, item, atoms(item))
+            }
+        }
+        def lexical = new ArchitectureTypeWalk(signature: signature)
+        lexical.scan(unit, unit.packageName?.toString() ?: '')
+        lexical.ordered.each { Map typeInfo ->
+            ClassTree type = typeInfo.tree
+            String owner = typeInfo.owner
+            if (controller && typeInfo.nested && typeInfo.name) {
+                Map footprint = [:]
+                increment(footprint, 'header:' + type.kind + ':' + type.modifiers.toString().trim()
+                        + ':' + type.typeParameters + ':' + type.extendsClause + ':' + type.implementsClause + ':' + type.permitsClause)
+                type.members.each { Tree member ->
+                    String key = member instanceof MethodTree ? signature(member) : member instanceof VariableTree ? member.name.toString() : member.kind.toString()
+                    atoms(member).each { atom, count -> footprint[key + '/' + atom] = count }
+                }
+                add('ControllerNoInlineDto', owner, type.kind.toString(), type, footprint)
+            }
+            type.members.each { Tree member ->
+                String context = member instanceof MethodTree ? owner + '#' + signature(member) : member instanceof VariableTree ? owner + '#' + member.name : owner
+                if (controller && member instanceof VariableTree) {
+                    repositoryTypes(member.type.toString()).each { String dependency ->
+                        Map finding = add('ControllerNoRepository', context, dependency, member, atoms(member))
+                        typeInfo.fields[member.name.toString()].findings.add(finding)
+                    }
+                }
+                if (!(member instanceof ClassTree)) {
+                    walk(member) { Tree node ->
+                        // Local/member/anonymous class bodies are handled exactly once in lexical.ordered.
+                        if (node instanceof ClassTree) return false
+                        if (controller && node instanceof VariableTree && !node.is(member)) {
+                            repositoryTypes(node.type.toString()).each { String dependency ->
+                                add('ControllerNoRepository', context + '#' + node.name, dependency, node, atoms(node))
+                            }
+                        }
+                        if (controller && node instanceof MethodTree && node.returnType != null) {
+                            repositoryTypes(node.returnType.toString()).each { String dependency ->
+                                add('ControllerNoRepository', context + '#return', dependency, node, atoms(node.returnType))
+                            }
+                        }
+                        if (controller && node instanceof AnnotationTree && node.annotationType.toString().tokenize('.').last() == 'Transactional') {
+                            add('ControllerNoTransactional', context + '@Transactional', 'Transactional', node, atoms(node))
+                        }
+                        if (node instanceof MemberSelectTree) {
+                            String qualified = node.toString()
+                            if (qualified ==~ /(?:com\.bf|java\.[a-z]+|jakarta\.[a-z]+|org\.springframework)(?:\.[a-z0-9_]+)*\.[A-Z][A-Za-z0-9_]*/) {
+                                add('NoInlineFqcn', context + ':' + qualified, qualified, node, atoms(node))
+                            }
+                        }
+                        null
+                    }
+                }
+            }
+        }
+        if (controller) {
+            def uses = new ArchitectureRepositoryUses(types: lexical.types, signature: signature,
+                    reference: { Map field, String context ->
+                        field.findings.each { increment(it.footprint, 'reference:' + context) }
+                    },
+                    operation: { Map field, String context, Map call ->
+                        field.findings.each { finding ->
+                            call.each { atom, count ->
+                                String key = 'call:' + context + '/' + atom
+                                finding.footprint[key] = (finding.footprint[key] ?: 0) + count
+                            }
+                        }
+                    })
+            uses.scan(unit, null)
+        }
+        // Repeated uses of the same dependency retain multiplicity under a stable identity.
+        findings.groupBy { it.identity }.collect { identity, entries ->
+            Map merged = new LinkedHashMap(entries.first())
+            merged.footprint = [:]
+            entries.each { entry -> entry.footprint.each { key, count -> merged.footprint[key] = (merged.footprint[key] ?: 0) + count } }
+            merged
+        }
+    } finally { manager.close() }
+}
+
+def compareArchitecture = { List baseline, List candidate ->
+    Map old = baseline.collectEntries { [(it.identity): it] }
+    Map current = candidate.collectEntries { [(it.identity): it] }
+    List retained = [], reduced = [], added = [], expanded = []
+    candidate.each { finding ->
+        def before = old[finding.identity]
+        if (before == null) added.add(finding)
+        else if (finding.footprint.any { key, count -> count > (before.footprint[key] ?: 0) }) expanded.add(finding)
+        else if (finding.footprint == before.footprint) retained.add(finding)
+        else reduced.add(finding)
+    }
+    [retained: retained, reduced: reduced, added: added, expanded: expanded,
+     removed: baseline.findAll { !current.containsKey(it.identity) }]
+}
+
+// Local baseline is an immutable reviewed source anchor, never a caller-selected ref.
+// Hosted CI pins to the event's immutable base/before SHA and verifies the actual checkout.
+def baselinePolicy = { Map environment, Map event, String head, String requested ->
+    String localAnchor = '353df31b64fc3a02e0ee64f5f65a60622cf52501'
+    String anchor, allowedRef
+    if (environment.GITHUB_ACTIONS == 'true') {
+        if (environment.GITHUB_SHA != head) throw new GradleException('Architecture checkout differs from the reviewed GITHUB_SHA.')
+        if (environment.GITHUB_EVENT_NAME == 'pull_request') {
+            if (!(event.pull_request?.base?.ref in ['dev', 'main'])) throw new GradleException('Unrecognized architecture target branch.')
+            anchor = event.pull_request.base.sha
+            allowedRef = 'origin/' + event.pull_request.base.ref
+        } else if (environment.GITHUB_EVENT_NAME == 'push') {
+            anchor = event.before
+            allowedRef = 'HEAD~1'
+        } else throw new GradleException('No trusted architecture baseline for this CI event.')
+    } else {
+        anchor = localAnchor
+        allowedRef = localAnchor
+    }
+    if (!(anchor ==~ /[a-f0-9]{40}/) || anchor == '0' * 40) throw new GradleException('Missing immutable architecture baseline; cannot skip enforcement.')
+    if (requested && !(requested in [allowedRef, anchor])) throw new GradleException('Caller-selected architecture baseline is not authorized.')
+    anchor
+}
+
+ext.architectureGuard = [scan: scanArchitecture, compare: compareArchitecture, baselinePolicy: baselinePolicy]
