@@ -28,9 +28,11 @@ public class CashShiftService {
             BigDecimal actualCashBalance) {}
 
     private final JdbcTemplate jdbc;
+    private final OrderPaymentStore payments;
 
-    public CashShiftService(JdbcTemplate jdbc) {
+    public CashShiftService(JdbcTemplate jdbc, OrderPaymentStore payments) {
         this.jdbc = jdbc;
+        this.payments = payments;
     }
 
     private void applyScope(UUID tenantId, UUID branchId) {
@@ -181,91 +183,37 @@ public class CashShiftService {
                 || rawPayload == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid order payment");
         }
-        applyScope(tenantId, branchId);
         // A missing paymentId is supported only for the already-published single-payment payload.
         UUID sourceId = paymentId != null ? paymentId : orderId;
-        // Event identity is global in the legacy inbox PK. Lock it before the tenant payment
-        // identity so different event aliases and conflicting event reuse serialize consistently.
-        jdbc.queryForObject(
-                "select pg_advisory_xact_lock(hashtextextended(?,0))",
-                Object.class,
-                "cashflow-event:" + eventId);
-        jdbc.queryForObject(
-                "select pg_advisory_xact_lock(hashtextextended(?,0))",
-                Object.class,
-                "order-payment:" + tenantId + ":" + sourceId);
-
-        var priorEvent =
-                jdbc.query(
-                        """
-                        SELECT payload = ?::jsonb FROM cashflow_inbox
-                        WHERE tenant_id=? AND branch_id=? AND event_id=? AND source_type='ORDER_PAYMENT'
-                        """,
-                        (rs, n) -> rs.getBoolean(1),
-                        rawPayload,
-                        tenantId,
-                        branchId,
-                        eventId);
-        if (!priorEvent.isEmpty() && !priorEvent.getFirst()) throw paymentConflict();
-
-        // Compare immutable business content, not just the ledger amount/fund. The originating
-        // inbox retains order/shift/method/time, including distinctions such as CARD vs OTHER.
-        var priorPayment =
-                jdbc.query(
-                        """
-                        SELECT e.branch_id=? AND e.shift_id=? AND e.fund=? AND e.direction='IN' AND e.amount=?
-                            AND i.source_type='ORDER_PAYMENT'
-                            AND (i.payload - 'eventId') = (?::jsonb - 'eventId') AS matches
-                        FROM cashbook_entries e
-                        LEFT JOIN cashflow_inbox i ON i.tenant_id=e.tenant_id AND i.event_id=e.event_id
-                            AND i.branch_id=e.branch_id
-                        WHERE e.tenant_id=? AND e.branch_id=? AND e.source_type='ORDER_PAYMENT' AND e.source_id=?
-                        """,
-                        (rs, n) -> rs.getBoolean(1),
-                        branchId,
-                        shiftId,
-                        "CASH".equals(paymentMethod) ? "CASH" : "BANK",
-                        amount,
-                        rawPayload,
-                        tenantId,
-                        branchId,
-                        sourceId);
-        if (!priorPayment.isEmpty() && !priorPayment.getFirst()) throw paymentConflict();
+        String fund = "CASH".equals(paymentMethod) ? "CASH" : "BANK";
+        var posting =
+                new OrderPaymentStore.Posting(
+                        tenantId, branchId, shiftId, sourceId, eventId, fund, amount, rawPayload);
+        payments.prepare(posting);
+        var priorEvent = payments.eventReplay(posting);
+        if (priorEvent.present() && !priorEvent.matches()) {
+            throw paymentConflict();
+        }
+        var priorPayment = payments.paymentReplay(posting);
+        if (priorPayment.present() && !priorPayment.matches()) {
+            throw paymentConflict();
+        }
         // Do not silently repair an orphan inbox or reinterpret another payment's event.
-        if (!priorEvent.isEmpty() && priorPayment.isEmpty()) throw paymentConflict();
-
-        int received =
-                jdbc.update(
-                        """
-                        INSERT INTO cashflow_inbox(event_id, tenant_id, branch_id, source_type, source_id, payload)
-                        VALUES (?, ?, ?, 'ORDER_PAYMENT', ?, ?::jsonb)
-                        ON CONFLICT DO NOTHING
-                        """,
-                        eventId,
-                        tenantId,
-                        branchId,
-                        sourceId,
-                        rawPayload);
+        if (priorEvent.present() && !priorPayment.present()) {
+            throw paymentConflict();
+        }
+        int received = payments.insertInbox(posting);
         // An invisible other-scope row or another source type is never a successful replay.
-        if (received == 0 && priorEvent.isEmpty()) throw paymentConflict();
-        if (!priorPayment.isEmpty()) return;
-
-        int posted =
-                jdbc.update(
-                        """
-                        INSERT INTO cashbook_entries(tenant_id, branch_id, source_type, source_id, event_id, fund, direction, amount, shift_id)
-                        VALUES (?, ?, 'ORDER_PAYMENT', ?, ?, ?, 'IN', ?, ?)
-                        ON CONFLICT DO NOTHING
-                        """,
-                        tenantId,
-                        branchId,
-                        sourceId,
-                        eventId,
-                        "CASH".equals(paymentMethod) ? "CASH" : "BANK",
-                        amount,
-                        shiftId);
-        if (posted != 1)
-            throw paymentConflict(); // Rolls back the inbox too; never ACK an unposted receipt.
+        if (received == 0 && !priorEvent.present()) {
+            throw paymentConflict();
+        }
+        if (priorPayment.present()) {
+            return;
+        }
+        if (payments.insertCashbook(posting) != 1) {
+            // Rolls back the inbox too; never ACK an unposted receipt.
+            throw paymentConflict();
+        }
     }
 
     private static ResponseStatusException paymentConflict() {
