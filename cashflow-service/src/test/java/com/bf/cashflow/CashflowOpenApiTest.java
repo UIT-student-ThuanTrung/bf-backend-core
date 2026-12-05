@@ -30,6 +30,8 @@ import java.util.Set;
             "cashflow.inventory-secret=test-cashflow-export-only"
         })
 class CashflowOpenApiTest {
+    @MockitoBean private CashShiftStore shiftStore;
+
     @MockitoBean ReceiptExpenseService service;
     @MockitoBean CashShiftService shiftService;
     @MockitoBean OrderPaymentStore paymentStore;

@@ -3,13 +3,16 @@ package com.bf.cashflow;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -17,11 +20,12 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 class CashShiftServiceTest {
@@ -36,15 +40,15 @@ class CashShiftServiceTest {
     private final UUID order = UUID.randomUUID();
     private final UUID payment = UUID.randomUUID();
     private final UUID event = UUID.randomUUID();
-    private JdbcTemplate jdbc;
+    private CashShiftStore shifts;
     private OrderPaymentStore store;
     private CashShiftService service;
 
     @BeforeEach
     void setup() {
-        jdbc = mock(JdbcTemplate.class);
+        shifts = mock(CashShiftStore.class);
         store = mock(OrderPaymentStore.class);
-        service = new CashShiftService(jdbc, store);
+        service = new CashShiftService(shifts, store);
         when(store.eventReplay(any())).thenReturn(ABSENT);
         when(store.paymentReplay(any())).thenReturn(ABSENT);
         when(store.insertInbox(any())).thenReturn(1);
@@ -84,7 +88,7 @@ class CashShiftServiceTest {
         sequence.verify(store).insertInbox(posting);
         sequence.verify(store).insertCashbook(posting);
         sequence.verifyNoMoreInteractions();
-        verifyNoInteractions(jdbc);
+        verifyNoInteractions(shifts);
     }
 
     @Test
@@ -192,7 +196,7 @@ class CashShiftServiceTest {
                 .isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> receive(payment, "CASH", null))
                 .isInstanceOf(ResponseStatusException.class);
-        verifyNoInteractions(store, jdbc);
+        verifyNoInteractions(store, shifts);
     }
 
     @Test
@@ -223,7 +227,7 @@ class CashShiftServiceTest {
                                         BigDecimal.ONE,
                                         null))
                 .isInstanceOf(ResponseStatusException.class);
-        verifyNoInteractions(store, jdbc);
+        verifyNoInteractions(store, shifts);
     }
 
     @Test
@@ -232,5 +236,212 @@ class CashShiftServiceTest {
         doThrow(fault).when(store).insertCashbook(any());
         assertThatThrownBy(this::receive).isSameAs(fault);
         verify(store).insertInbox(any());
+    }
+
+    private CashShiftStore.ShiftRow shiftRow(
+            UUID id, String status, BigDecimal initial, BigDecimal actual) {
+        return new CashShiftStore.ShiftRow(
+                id,
+                tenant,
+                branch,
+                status,
+                event,
+                Instant.parse("2026-12-01T01:00:00Z"),
+                "OPEN".equals(status) ? null : payment,
+                "OPEN".equals(status) ? null : Instant.parse("2026-12-01T02:00:00Z"),
+                initial,
+                actual);
+    }
+
+    @Test
+    void shiftOpenKeepsDecisionOrderDefaultAndGeneratedIdentityIgnoringExistingCount() {
+        when(shifts.findCurrentOpen(tenant, branch)).thenReturn(Optional.empty());
+        when(shifts.findById(eq(tenant), eq(branch), any()))
+                .thenAnswer(
+                        invocation ->
+                                Optional.of(
+                                        shiftRow(
+                                                invocation.getArgument(2),
+                                                "OPEN",
+                                                BigDecimal.ZERO,
+                                                null)));
+        // Characterization: the old service did not inspect INSERT's affected-row count.
+        when(shifts.insertOpen(any(), eq(tenant), eq(branch), eq(event), eq(BigDecimal.ZERO)))
+                .thenReturn(0);
+        var result = service.openShift(tenant, branch, event, null);
+        assertThat(result.shiftId()).isNotNull();
+        assertThat(result.status()).isEqualTo("OPEN");
+        assertThat(result.initialBalance()).isEqualByComparingTo("0");
+        assertThat(mockingDetails(shifts).getInvocations())
+                .extracting(i -> i.getMethod().getName())
+                .containsExactly(
+                        "prepareScope",
+                        "prepareScope",
+                        "findCurrentOpen",
+                        "insertOpen",
+                        "prepareScope",
+                        "findById");
+        verify(shifts, times(3)).prepareScope(tenant, branch);
+        verify(shifts).findCurrentOpen(tenant, branch);
+        verify(shifts).insertOpen(result.shiftId(), tenant, branch, event, BigDecimal.ZERO);
+        verify(shifts).findById(tenant, branch, result.shiftId());
+        verifyNoMoreInteractions(shifts);
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    void shiftOpenKeepsExplicitBalanceAndDuplicateDecisionBeforeInsert() {
+        when(shifts.findCurrentOpen(tenant, branch))
+                .thenReturn(Optional.of(shiftRow(shift, "OPEN", BigDecimal.TEN, null)));
+        assertThatThrownBy(() -> service.openShift(tenant, branch, event, BigDecimal.TEN))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("409 CONFLICT")
+                .hasMessageContaining("An open shift already exists for this branch");
+        verify(shifts, never()).insertOpen(any(), any(), any(), any(), any());
+        verify(shifts, times(2)).prepareScope(tenant, branch);
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    void shiftOpenPassesExplicitBalanceWithoutChangingAmountPolicy() {
+        when(shifts.findCurrentOpen(tenant, branch)).thenReturn(Optional.empty());
+        when(shifts.findById(eq(tenant), eq(branch), any()))
+                .thenAnswer(
+                        invocation ->
+                                Optional.of(
+                                        shiftRow(
+                                                invocation.getArgument(2),
+                                                "OPEN",
+                                                BigDecimal.TEN,
+                                                null)));
+        var result = service.openShift(tenant, branch, event, BigDecimal.TEN);
+        verify(shifts).insertOpen(result.shiftId(), tenant, branch, event, BigDecimal.TEN);
+        assertThat(result.initialBalance()).isEqualTo(BigDecimal.TEN);
+    }
+
+    @Test
+    void shiftCloseRequiresOneTransitionAndKeepsReadDecisionWriteReread() {
+        var open = shiftRow(shift, "OPEN", BigDecimal.TEN, null);
+        var closed = shiftRow(shift, "CLOSED", BigDecimal.TEN, BigDecimal.ONE);
+        when(shifts.findById(tenant, branch, shift))
+                .thenReturn(Optional.of(open), Optional.of(closed));
+        when(shifts.close(tenant, branch, shift, payment, BigDecimal.ONE)).thenReturn(1);
+        var result = service.closeShift(tenant, branch, shift, payment, BigDecimal.ONE);
+        assertThat(result.status()).isEqualTo("CLOSED");
+        assertThat(result.closedBy()).isEqualTo(payment);
+        assertThat(result.actualCashBalance()).isEqualTo(BigDecimal.ONE);
+        assertThat(mockingDetails(shifts).getInvocations())
+                .extracting(i -> i.getMethod().getName())
+                .containsExactly(
+                        "prepareScope",
+                        "prepareScope",
+                        "findById",
+                        "close",
+                        "prepareScope",
+                        "findById");
+        verify(shifts, times(3)).prepareScope(tenant, branch);
+        verify(shifts, times(2)).findById(tenant, branch, shift);
+        verify(shifts).close(tenant, branch, shift, payment, BigDecimal.ONE);
+        verifyNoMoreInteractions(shifts);
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    void shiftMissingRemainsApplication404AndCloseNeverWrites() {
+        when(shifts.findById(tenant, branch, shift)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> service.closeShift(tenant, branch, shift, event, BigDecimal.TEN))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("404 NOT_FOUND")
+                .hasMessageContaining("Shift not found");
+        verify(shifts, never()).close(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void shiftClosedRemainsApplication409AndNeverWritesAgain() {
+        when(shifts.findById(tenant, branch, shift))
+                .thenReturn(
+                        Optional.of(shiftRow(shift, "CLOSED", BigDecimal.ZERO, BigDecimal.ONE)));
+        assertThatThrownBy(() -> service.closeShift(tenant, branch, shift, event, BigDecimal.TEN))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("409 CONFLICT")
+                .hasMessageContaining("Shift is not OPEN");
+        verify(shifts, never()).close(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void shiftCurrentEmptyAndClosedVerifyPreserveReadMapping() {
+        when(shifts.findCurrentOpen(tenant, branch)).thenReturn(Optional.empty());
+        assertThat(service.findCurrentOpenShift(tenant, branch)).isEmpty();
+        var row = shiftRow(shift, "CLOSED", BigDecimal.TEN, BigDecimal.ONE);
+        when(shifts.findById(tenant, branch, shift)).thenReturn(Optional.of(row));
+        var result = service.verifyShift(tenant, branch, shift);
+        assertThat(result)
+                .isEqualTo(
+                        new CashShiftService.ShiftView(
+                                row.shiftId(),
+                                row.tenantId(),
+                                row.branchId(),
+                                row.status(),
+                                row.openedBy(),
+                                row.openedAt(),
+                                row.closedBy(),
+                                row.closedAt(),
+                                row.initialBalance(),
+                                row.actualCashBalance()));
+        verify(shifts, times(2)).prepareScope(tenant, branch);
+    }
+
+    @Test
+    void shiftStorageFailurePropagatesWithoutNewExceptionTranslation() {
+        var failure = new DataAccessResourceFailureException("owned storage failure");
+        when(shifts.findCurrentOpen(tenant, branch)).thenThrow(failure);
+        assertThatThrownBy(() -> service.openShift(tenant, branch, event, BigDecimal.ZERO))
+                .isSameAs(failure);
+        verify(shifts, never()).insertOpen(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void shiftUnsafeRuntimeRefusalStopsBeforeReads() {
+        doThrow(new IllegalStateException("Cashflow runtime cannot bypass RLS"))
+                .when(shifts)
+                .prepareScope(tenant, branch);
+        assertThatThrownBy(() -> service.getShift(tenant, branch, shift))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Cashflow runtime cannot bypass RLS");
+        verify(shifts, never()).findById(any(), any(), any());
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    void shiftCloseLostTransitionReturnsExistingConflictWithoutSuccessReread() {
+        when(shifts.findById(tenant, branch, shift))
+                .thenReturn(Optional.of(shiftRow(shift, "OPEN", BigDecimal.TEN, null)));
+        when(shifts.close(tenant, branch, shift, payment, BigDecimal.ONE)).thenReturn(0);
+        assertThatThrownBy(() -> service.closeShift(tenant, branch, shift, payment, BigDecimal.ONE))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("409 CONFLICT")
+                .hasMessageContaining("Shift is not OPEN");
+        assertThat(mockingDetails(shifts).getInvocations())
+                .extracting(i -> i.getMethod().getName())
+                .containsExactly("prepareScope", "prepareScope", "findById", "close");
+        verify(shifts, times(2)).prepareScope(tenant, branch);
+        verify(shifts).findById(tenant, branch, shift);
+        verify(shifts).close(tenant, branch, shift, payment, BigDecimal.ONE);
+        verifyNoMoreInteractions(shifts);
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    void shiftCloseImpossibleMultirowCountFailsClosedUsingSameConflict() {
+        // shift_id PRIMARY KEY makes >1 impossible in PostgreSQL; guard remains defensive.
+        when(shifts.findById(tenant, branch, shift))
+                .thenReturn(Optional.of(shiftRow(shift, "OPEN", BigDecimal.ZERO, null)));
+        when(shifts.close(tenant, branch, shift, payment, BigDecimal.ONE)).thenReturn(2);
+        assertThatThrownBy(() -> service.closeShift(tenant, branch, shift, payment, BigDecimal.ONE))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("409 CONFLICT")
+                .hasMessageContaining("Shift is not OPEN");
+        verify(shifts, times(1)).findById(tenant, branch, shift);
+        verifyNoInteractions(store);
     }
 }
