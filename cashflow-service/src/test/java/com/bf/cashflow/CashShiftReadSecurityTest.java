@@ -61,6 +61,8 @@ class CashShiftReadSecurityTest {
     @Value("${local.server.port}")
     int port;
 
+    @MockitoBean private CashShiftStore shiftStore;
+
     @MockitoBean CashShiftService service;
     @MockitoBean ReceiptExpenseService receipts;
     @MockitoBean OrderPaymentStore paymentStore;

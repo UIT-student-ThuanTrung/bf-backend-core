@@ -27,6 +27,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -47,7 +48,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -749,6 +752,13 @@ class OrderPaymentPostgresTest {
                                                             invocation.getRawArguments(),
                                                             template.getDataSource());
                                                 }
+                                                ShiftProbe probe = shiftArmed;
+                                                if (probe != null
+                                                        && invocation.getArguments().length > 0
+                                                        && invocation.getArgument(0)
+                                                                instanceof String sql) {
+                                                    probe.observe(sql, template.getDataSource());
+                                                }
                                                 return result;
                                             }));
                 }
@@ -924,6 +934,11 @@ class OrderPaymentPostgresTest {
 
     @AfterEach
     void disarm() {
+        ShiftProbe probe = shiftArmed;
+        shiftArmed = null;
+        if (probe != null) {
+            probe.release();
+        }
         Trace trace = armed;
         armed = null;
         if (trace != null) {
@@ -1197,5 +1212,654 @@ class OrderPaymentPostgresTest {
                                 "select amount from " + schema + ".cashbook_entries",
                                 BigDecimal.class))
                 .isEqualByComparingTo("100");
+    }
+
+    // Baseline characterization, not approval of undesirable concurrent-close behavior.
+    static volatile ShiftProbe shiftArmed;
+
+    enum ShiftMode {
+        NORMAL,
+        OPEN_RACE,
+        CLOSE_RACE,
+        COMMIT_BARRIER,
+        AFTER_WRITE,
+        BEFORE_COMMIT
+    }
+
+    static class ShiftProbe {
+        final ShiftMode mode;
+        final CountDownLatch firstRead = new CountDownLatch(1);
+        final CountDownLatch bothRead = new CountDownLatch(2);
+        final CountDownLatch firstRelease = new CountDownLatch(1);
+        final CountDownLatch secondRelease = new CountDownLatch(1);
+        final CountDownLatch atCommit = new CountDownLatch(1);
+        final CountDownLatch commitRelease = new CountDownLatch(1);
+        final Map<Long, ShiftTransaction> transactions = new ConcurrentHashMap<>();
+        volatile long firstThread;
+
+        ShiftProbe(ShiftMode mode) {
+            this.mode = mode;
+        }
+
+        void release() {
+            firstRelease.countDown();
+            secondRelease.countDown();
+            commitRelease.countDown();
+        }
+
+        void observe(String sql, DataSource ds) throws SQLException {
+            String n = sql.toLowerCase(Locale.ROOT).strip();
+            String step;
+            if (n.startsWith("select rolsuper")) {
+                step = "role";
+            } else if (n.contains("set_config('app.tenant_id'")) {
+                step = "tenant";
+            } else if (n.contains("set_config('app.branch_id'")) {
+                step = "branch";
+            } else if (n.startsWith("select shift_id")) {
+                step = n.contains("where shift_id") ? "by_id" : "current";
+            } else if (n.startsWith("insert into cash_shifts")) {
+                step = "insert";
+            } else if (n.startsWith("update cash_shifts")) {
+                step = "close";
+            } else {
+                return;
+            }
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isTrue();
+            assertThat(TransactionSynchronizationManager.hasResource(ds)).isTrue();
+            Connection c = DataSourceUtils.getConnection(ds);
+            long threadId = Thread.currentThread().threadId();
+            ShiftTransaction facts = transactions.get(threadId);
+            if (facts == null) {
+                facts = new ShiftTransaction(c);
+                transactions.put(threadId, facts);
+                ShiftTransaction captured = facts;
+                TransactionSynchronizationManager.registerSynchronization(
+                        new TransactionSynchronization() {
+                            @Override
+                            public void beforeCommit(boolean readOnly) {
+                                if (mode == ShiftMode.COMMIT_BARRIER) {
+                                    atCommit.countDown();
+                                    await(commitRelease);
+                                }
+                                if (mode == ShiftMode.BEFORE_COMMIT) {
+                                    throw new IllegalStateException("AR22 shift precommit fault");
+                                }
+                            }
+
+                            @Override
+                            public void afterCompletion(int status) {
+                                captured.completion = status;
+                                try (var st = c.createStatement();
+                                        var rs =
+                                                st.executeQuery(
+                                                        "select"
+                                                            + " nullif(current_setting('app.tenant_id',true),'')"
+                                                            + " is null and"
+                                                            + " nullif(current_setting('app.branch_id',true),'')"
+                                                            + " is null")) {
+                                    rs.next();
+                                    captured.scopeCleared = rs.getBoolean(1);
+                                } catch (SQLException ex) {
+                                    throw new IllegalStateException(ex);
+                                }
+                            }
+                        });
+            }
+            assertThat(c).isSameAs(facts.connection);
+            assertThat(c.getAutoCommit()).isFalse();
+            assertThat(c.getTransactionIsolation())
+                    .isEqualTo(Connection.TRANSACTION_READ_COMMITTED);
+            // JdbcTemplate overload delegation reports the same SQL operation more than once.
+            if (!facts.steps.isEmpty() && step.equals(facts.steps.getLast().get("step"))) {
+                return;
+            }
+            try (var st = c.createStatement();
+                    var rs =
+                            st.executeQuery(
+                                    "select pg_backend_pid(),txid_current_if_assigned(),"
+                                        + "current_setting('app.tenant_id',true),current_setting('app.branch_id',true),(select"
+                                        + " rolsuper or rolbypassrls from pg_roles where"
+                                        + " rolname=current_user)")) {
+                rs.next();
+                var row = new LinkedHashMap<String, Object>();
+                row.put("step", step);
+                row.put("sql", sql);
+                row.put("pid", rs.getInt(1));
+                row.put("xid", rs.getObject(2));
+                row.put("tenant", rs.getString(3));
+                row.put("branch", rs.getString(4));
+                row.put("bypass", rs.getBoolean(5));
+                row.put("active", true);
+                row.put("readOnly", c.isReadOnly());
+                row.put("isolation", c.getTransactionIsolation());
+                row.put("connectionIdentity", System.identityHashCode(c));
+                facts.steps.add(row);
+                assertThat(rs.getBoolean(5)).isFalse();
+                if (step.equals("branch")
+                        || step.equals("current")
+                        || step.equals("by_id")
+                        || step.equals("insert")
+                        || step.equals("close")) {
+                    assertThat(rs.getString(3)).isEqualTo(tenant.toString());
+                    assertThat(rs.getString(4)).isEqualTo(branch.toString());
+                }
+            } finally {
+                DataSourceUtils.releaseConnection(c, ds);
+            }
+            boolean raceRead =
+                    mode == ShiftMode.OPEN_RACE && step.equals("current")
+                            || mode == ShiftMode.CLOSE_RACE && step.equals("by_id");
+            if (raceRead && !facts.rendezvoused) {
+                facts.rendezvoused = true;
+                synchronized (this) {
+                    if (firstThread == 0) {
+                        firstThread = threadId;
+                    }
+                }
+                firstRead.countDown();
+                bothRead.countDown();
+                await(threadId == firstThread ? firstRelease : secondRelease);
+            }
+            if (mode == ShiftMode.AFTER_WRITE && (step.equals("insert") || step.equals("close"))) {
+                throw new IllegalStateException("AR22 shift after-write fault");
+            }
+        }
+
+        void verify(int expectedSteps, boolean readOnly, int completion) {
+            assertThat(app.getBean(PlatformTransactionManager.class))
+                    .isInstanceOf(JdbcTransactionManager.class);
+            assertThat(app.getBean(DataSource.class)).isInstanceOf(HikariDataSource.class);
+            assertThat(AopUtils.isAopProxy(service)).isTrue();
+            assertThat(transactions).hasSize(1);
+            for (var facts : transactions.values()) {
+                assertThat(facts.steps).hasSize(expectedSteps);
+                assertThat(facts.completion).isEqualTo(completion);
+                assertThat(facts.scopeCleared).isTrue();
+                for (String property :
+                        List.of("pid", "connectionIdentity", "isolation", "readOnly")) {
+                    assertThat(
+                                    facts.steps.stream()
+                                            .map(row -> row.get(property))
+                                            .distinct()
+                                            .count())
+                            .isEqualTo(1);
+                }
+                assertThat(facts.steps.getFirst().get("readOnly")).isEqualTo(readOnly);
+                assertThat(
+                                facts.steps.stream()
+                                        .map(row -> row.get("xid"))
+                                        .filter(Objects::nonNull)
+                                        .distinct()
+                                        .count())
+                        .isLessThanOrEqualTo(1);
+            }
+        }
+
+        void write(String name, Map<String, Object> observations) throws Exception {
+            var report = new LinkedHashMap<String, Object>();
+            report.put(
+                    "manager", app.getBean(PlatformTransactionManager.class).getClass().getName());
+            report.put("datasource", app.getBean(DataSource.class).getClass().getName());
+            report.put("provider", root.queryForObject("select version()", String.class));
+            report.put("mode", mode.name());
+            report.put("observations", observations);
+            report.put(
+                    "transactions",
+                    transactions.values().stream()
+                            .map(
+                                    f -> {
+                                        var m = new LinkedHashMap<String, Object>();
+                                        m.put("steps", f.steps);
+                                        m.put("completion", f.completion);
+                                        m.put("scopeCleared", f.scopeCleared);
+                                        return m;
+                                    })
+                            .toList());
+            Path dir = Path.of("build", "ar22-shift-evidence");
+            Files.createDirectories(dir);
+            Files.writeString(dir.resolve(name + ".json"), json.writeValueAsString(report));
+        }
+    }
+
+    static class ShiftTransaction {
+        final Connection connection;
+        final List<Map<String, Object>> steps = new ArrayList<>();
+        boolean rendezvoused, scopeCleared;
+        int completion = -1;
+
+        ShiftTransaction(Connection connection) {
+            this.connection = connection;
+        }
+    }
+
+    static HttpResponse<String> shiftPost(String path, UUID actor, String body) throws Exception {
+        return client.send(
+                shiftRequest(path, "CASHIER", tenant, branch)
+                        .setHeader("X-User-Id", actor.toString())
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(body))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    static int shiftCount() {
+        return root.queryForObject(
+                "SELECT count(*) FROM " + schema + ".cash_shifts", Integer.class);
+    }
+
+    @Test
+    void shiftBaselineMapsAllFieldsDefaultsAndClosedVisibility() {
+        UUID actor = UUID.randomUUID();
+        assertThat(service.findCurrentOpenShift(tenant, branch)).isEmpty();
+        var opened = service.openShift(tenant, branch, actor, null);
+        assertThat(opened.shiftId()).isNotNull();
+        assertThat(opened.tenantId()).isEqualTo(tenant);
+        assertThat(opened.branchId()).isEqualTo(branch);
+        assertThat(opened.status()).isEqualTo("OPEN");
+        assertThat(opened.openedBy()).isEqualTo(actor);
+        assertThat(opened.openedAt()).isNotNull();
+        assertThat(opened.closedBy()).isNull();
+        assertThat(opened.closedAt()).isNull();
+        assertThat(opened.initialBalance()).isEqualByComparingTo("0");
+        assertThat(opened.actualCashBalance()).isNull();
+        assertThat(service.findCurrentOpenShift(tenant, branch)).contains(opened);
+        assertThat(service.verifyShift(tenant, branch, opened.shiftId())).isEqualTo(opened);
+        UUID closer = UUID.randomUUID();
+        var closed =
+                service.closeShift(
+                        tenant, branch, opened.shiftId(), closer, new BigDecimal("1234"));
+        assertThat(closed.shiftId()).isEqualTo(opened.shiftId());
+        assertThat(closed.tenantId()).isEqualTo(tenant);
+        assertThat(closed.branchId()).isEqualTo(branch);
+        assertThat(closed.status()).isEqualTo("CLOSED");
+        assertThat(closed.openedBy()).isEqualTo(actor);
+        assertThat(closed.openedAt()).isEqualTo(opened.openedAt());
+        assertThat(closed.closedBy()).isEqualTo(closer);
+        assertThat(closed.closedAt()).isNotNull();
+        assertThat(closed.initialBalance()).isEqualByComparingTo("0");
+        assertThat(closed.actualCashBalance()).isEqualByComparingTo("1234");
+        assertThat(service.getShift(tenant, branch, opened.shiftId())).isEqualTo(closed);
+        assertThat(service.verifyShift(tenant, branch, opened.shiftId())).isEqualTo(closed);
+        assertThat(service.findCurrentOpenShift(tenant, branch)).isEmpty();
+        var explicit = service.openShift(tenant, branch, actor, new BigDecimal("500"));
+        assertThat(explicit.initialBalance()).isEqualByComparingTo("500");
+        // Direct service permits null close amount; HTTP still requires the field.
+        assertThat(
+                        service.closeShift(tenant, branch, explicit.shiftId(), actor, null)
+                                .actualCashBalance())
+                .isNull();
+    }
+
+    @Test
+    void shiftBaselineHttpStatusErrorsAndNoCurrentEnvelope() throws Exception {
+        UUID actor = UUID.randomUUID();
+        var empty =
+                client.send(
+                        shiftRequest("/api/v1/shifts/current", "CASHIER", tenant, branch)
+                                .GET()
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+        assertThat(empty.statusCode()).isEqualTo(200);
+        assertThat(
+                        json.readTree(empty.body()).path("data").isMissingNode()
+                                || json.readTree(empty.body()).path("data").isNull())
+                .isTrue();
+        assertThat(shiftPost("/api/v1/shifts/open", actor, "{\"initialBalance\":-1}").statusCode())
+                .isEqualTo(400);
+        var open = shiftPost("/api/v1/shifts/open", actor, "{}");
+        assertThat(open.statusCode()).isEqualTo(200);
+        assertThat(open.body()).contains("Shift opened successfully");
+        UUID id = UUID.fromString(json.readTree(open.body()).at("/data/shiftId").asText());
+        var duplicate = shiftPost("/api/v1/shifts/open", actor, "{}");
+        assertThat(duplicate.statusCode()).isEqualTo(409);
+        assertThat(duplicate.body()).contains("An open shift already exists for this branch");
+        assertThat(shiftPost("/api/v1/shifts/" + id + "/close", actor, "{}").statusCode())
+                .isEqualTo(400);
+        assertThat(
+                        shiftPost(
+                                        "/api/v1/shifts/" + id + "/close",
+                                        actor,
+                                        "{\"actualCashBalance\":-1}")
+                                .statusCode())
+                .isEqualTo(400);
+        var missing =
+                shiftPost(
+                        "/api/v1/shifts/" + UUID.randomUUID() + "/close",
+                        actor,
+                        "{\"actualCashBalance\":0}");
+        assertThat(missing.statusCode()).isEqualTo(404);
+        assertThat(missing.body()).contains("Shift not found");
+        var closed =
+                shiftPost("/api/v1/shifts/" + id + "/close", actor, "{\"actualCashBalance\":7}");
+        assertThat(closed.statusCode()).isEqualTo(200);
+        assertThat(closed.body()).contains("Shift closed successfully");
+        var again =
+                shiftPost("/api/v1/shifts/" + id + "/close", actor, "{\"actualCashBalance\":8}");
+        assertThat(again.statusCode()).isEqualTo(409);
+        assertThat(again.body()).contains("Shift is not OPEN");
+        assertThat(service.getShift(tenant, branch, id).actualCashBalance())
+                .isEqualByComparingTo("7");
+    }
+
+    @Test
+    void shiftBaselineForeignScopesRlsAndUnsafeRoleRefusal() {
+        seedShift(tenant, branch, shift);
+        for (UUID[] scope :
+                List.of(
+                        new UUID[] {UUID.randomUUID(), branch},
+                        new UUID[] {tenant, UUID.randomUUID()})) {
+            assertThat(service.findCurrentOpenShift(scope[0], scope[1])).isEmpty();
+            assertThatThrownBy(() -> service.getShift(scope[0], scope[1], shift))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .hasMessageContaining("404 NOT_FOUND")
+                    .hasMessageContaining("Shift not found");
+            assertThatThrownBy(
+                            () ->
+                                    service.closeShift(
+                                            scope[0],
+                                            scope[1],
+                                            shift,
+                                            UUID.randomUUID(),
+                                            BigDecimal.TEN))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .hasMessageContaining("404 NOT_FOUND");
+            tx.executeWithoutResult(
+                    status -> {
+                        jdbc.queryForObject(
+                                "select set_config('app.tenant_id',?,true)",
+                                String.class,
+                                scope[0].toString());
+                        jdbc.queryForObject(
+                                "select set_config('app.branch_id',?,true)",
+                                String.class,
+                                scope[1].toString());
+                        assertThat(
+                                        jdbc.queryForObject(
+                                                "SELECT count(*) FROM cash_shifts", Integer.class))
+                                .isZero();
+                        assertThat(
+                                        jdbc.update(
+                                                "UPDATE cash_shifts SET status='CLOSED' WHERE"
+                                                        + " shift_id=?",
+                                                shift))
+                                .isZero();
+                    });
+        }
+        assertThat(service.getShift(tenant, branch, shift).status()).isEqualTo("OPEN");
+        var unsafe =
+                new CashShiftService(
+                        new CashShiftStore(root), Mockito.mock(OrderPaymentStore.class));
+        var adminTx = new TransactionTemplate(new JdbcTransactionManager(admin));
+        assertThatThrownBy(
+                        () ->
+                                adminTx.execute(
+                                        status -> unsafe.findCurrentOpenShift(tenant, branch)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Cashflow runtime cannot bypass RLS");
+        assertThat(shiftCount()).isEqualTo(1);
+    }
+
+    @Test
+    void shiftBaselineReadOnlyTransactionAndPooledScopeCleanup() throws Exception {
+        seedShift(tenant, branch, shift);
+        for (String operation : List.of("current", "get", "verify")) {
+            var probe = new ShiftProbe(ShiftMode.NORMAL);
+            shiftArmed = probe;
+            if (operation.equals("current")) {
+                service.findCurrentOpenShift(tenant, branch);
+            } else if (operation.equals("get")) {
+                service.getShift(tenant, branch, shift);
+            } else {
+                service.verifyShift(tenant, branch, shift);
+            }
+            probe.verify(4, true, TransactionSynchronization.STATUS_COMMITTED);
+            probe.write("read-" + operation, Map.of("operation", operation));
+            shiftArmed = null;
+        }
+        try (var connection = app.getBean(DataSource.class).getConnection();
+                var st = connection.createStatement();
+                var rs =
+                        st.executeQuery(
+                                "select nullif(current_setting('app.tenant_id',true),'') is null"
+                                        + " and nullif(current_setting('app.branch_id',true),'') is"
+                                        + " null")) {
+            rs.next();
+            assertThat(rs.getBoolean(1)).isTrue();
+        }
+    }
+
+    @Test
+    void shiftBaselineConcurrentOpenUsesUniqueIndexAndActualHttpConflict() throws Exception {
+        assertThat(
+                        root.queryForObject(
+                                "select indexdef from pg_indexes where schemaname=? and"
+                                        + " indexname='uk_open_shift_per_branch'",
+                                String.class,
+                                schema))
+                .contains("UNIQUE INDEX", "tenant_id, branch_id", "status");
+        var probe = new ShiftProbe(ShiftMode.OPEN_RACE);
+        shiftArmed = probe;
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var first =
+                    workers.submit(() -> shiftPost("/api/v1/shifts/open", UUID.randomUUID(), "{}"));
+            try {
+                await(probe.firstRead);
+                var second =
+                        workers.submit(
+                                () -> shiftPost("/api/v1/shifts/open", UUID.randomUUID(), "{}"));
+                await(probe.bothRead);
+                probe.firstRelease.countDown();
+                probe.secondRelease.countDown();
+                var a = first.get(20, TimeUnit.SECONDS);
+                var b = second.get(20, TimeUnit.SECONDS);
+                assertThat(List.of(a.statusCode(), b.statusCode()))
+                        .containsExactlyInAnyOrder(200, 409);
+                var loser = a.statusCode() == 409 ? a : b;
+                assertThat(loser.body())
+                        .contains(
+                                "Database constraint violation: duplicate record or invalid"
+                                        + " reference");
+                assertThat(shiftCount()).isEqualTo(1);
+                shiftArmed = null;
+                assertThat(service.findCurrentOpenShift(tenant, branch)).isPresent();
+                assertThat(probe.transactions).hasSize(2);
+                assertThat(
+                                probe.transactions.values().stream()
+                                        .map(f -> f.steps.getFirst().get("pid"))
+                                        .distinct()
+                                        .count())
+                        .isEqualTo(2);
+                assertThat(probe.transactions.values().stream().map(f -> f.completion))
+                        .containsExactlyInAnyOrder(
+                                TransactionSynchronization.STATUS_COMMITTED,
+                                TransactionSynchronization.STATUS_ROLLED_BACK);
+                probe.write(
+                        "concurrent-open",
+                        Map.of(
+                                "statuses",
+                                List.of(a.statusCode(), b.statusCode()),
+                                "loserBody",
+                                loser.body(),
+                                "openRows",
+                                1));
+            } finally {
+                probe.release();
+                shiftArmed = null;
+            }
+        }
+    }
+
+    @Test
+    void shiftBaselineConcurrentCloseReproducesExistingDoubleSuccessOverwrite() throws Exception {
+        seedShift(tenant, branch, shift);
+        UUID firstActor = UUID.randomUUID(), secondActor = UUID.randomUUID();
+        var probe = new ShiftProbe(ShiftMode.CLOSE_RACE);
+        shiftArmed = probe;
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var first =
+                    workers.submit(
+                            () ->
+                                    shiftPost(
+                                            "/api/v1/shifts/" + shift + "/close",
+                                            firstActor,
+                                            "{\"actualCashBalance\":111}"));
+            try {
+                await(probe.firstRead);
+                var second =
+                        workers.submit(
+                                () ->
+                                        shiftPost(
+                                                "/api/v1/shifts/" + shift + "/close",
+                                                secondActor,
+                                                "{\"actualCashBalance\":222}"));
+                await(probe.bothRead);
+                probe.firstRelease.countDown();
+                var a = first.get(20, TimeUnit.SECONDS);
+                assertThat(a.statusCode()).isEqualTo(200);
+                var firstPersisted =
+                        root.queryForMap(
+                                "SELECT closed_by,closed_at,actual_cash_balance FROM "
+                                        + schema
+                                        + ".cash_shifts WHERE shift_id=?",
+                                shift);
+                assertThat(firstPersisted.get("closed_by")).isEqualTo(firstActor);
+                assertThat((BigDecimal) firstPersisted.get("actual_cash_balance"))
+                        .isEqualByComparingTo("111");
+                probe.secondRelease.countDown();
+                var b = second.get(20, TimeUnit.SECONDS);
+                assertThat(b.statusCode()).isEqualTo(200);
+                shiftArmed = null;
+                var finalState = service.getShift(tenant, branch, shift);
+                assertThat(finalState.closedBy()).isEqualTo(secondActor);
+                assertThat(finalState.actualCashBalance()).isEqualByComparingTo("222");
+                assertThat(finalState.closedAt()).isNotNull();
+                assertThat(probe.transactions).hasSize(2);
+                assertThat(
+                                probe.transactions.values().stream()
+                                        .map(f -> f.steps.getFirst().get("pid"))
+                                        .distinct()
+                                        .count())
+                        .isEqualTo(2);
+                assertThat(probe.transactions.values().stream().map(f -> f.completion))
+                        .containsOnly(TransactionSynchronization.STATUS_COMMITTED);
+                probe.write(
+                        "concurrent-close-existing-defect",
+                        Map.of(
+                                "classification",
+                                "EXISTING_DEFECT_REPRODUCED",
+                                "statuses",
+                                List.of(a.statusCode(), b.statusCode()),
+                                "firstPersisted",
+                                firstPersisted,
+                                "final",
+                                finalState,
+                                "ordering",
+                                "both read OPEN; first HTTP/commit completes; second UPDATE/commit"
+                                        + " overwrites"));
+            } finally {
+                probe.release();
+                shiftArmed = null;
+            }
+        }
+    }
+
+    @Test
+    void shiftBaselineOpenAndCloseAckWaitForCommitAndScopeClears() throws Exception {
+        UUID actor = UUID.randomUUID();
+        for (boolean close : List.of(false, true)) {
+            var probe = new ShiftProbe(ShiftMode.COMMIT_BARRIER);
+            shiftArmed = probe;
+            UUID id =
+                    close
+                            ? root.queryForObject(
+                                    "SELECT shift_id FROM " + schema + ".cash_shifts", UUID.class)
+                            : null;
+            try (var worker = Executors.newSingleThreadExecutor()) {
+                var result =
+                        worker.submit(
+                                () ->
+                                        shiftPost(
+                                                close
+                                                        ? "/api/v1/shifts/" + id + "/close"
+                                                        : "/api/v1/shifts/open",
+                                                actor,
+                                                close ? "{\"actualCashBalance\":9}" : "{}"));
+                try {
+                    await(probe.atCommit);
+                    assertThat(result.isDone()).isFalse();
+                    if (close) {
+                        assertThat(
+                                        root.queryForObject(
+                                                "SELECT status FROM " + schema + ".cash_shifts",
+                                                String.class))
+                                .isEqualTo("OPEN");
+                    } else {
+                        assertThat(shiftCount()).isZero();
+                    }
+                    probe.commitRelease.countDown();
+                    assertThat(result.get(20, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+                    probe.verify(12, false, TransactionSynchronization.STATUS_COMMITTED);
+                    probe.write(
+                            close ? "close-commit" : "open-commit",
+                            Map.of("httpAckBeforeCommit", false, "rowsAfterCommit", shiftCount()));
+                } finally {
+                    probe.release();
+                    shiftArmed = null;
+                }
+            }
+        }
+    }
+
+    @Test
+    void shiftBaselineAfterWriteAndPrecommitFaultsRollBackOpenAndClose() throws Exception {
+        for (ShiftMode mode : List.of(ShiftMode.AFTER_WRITE, ShiftMode.BEFORE_COMMIT)) {
+            var openProbe = new ShiftProbe(mode);
+            shiftArmed = openProbe;
+            assertThatThrownBy(
+                            () ->
+                                    service.openShift(
+                                            tenant, branch, UUID.randomUUID(), BigDecimal.TEN))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("AR22 shift");
+            shiftArmed = null;
+            assertThat(shiftCount()).isZero();
+            openProbe.verify(
+                    mode == ShiftMode.AFTER_WRITE ? 8 : 12,
+                    false,
+                    TransactionSynchronization.STATUS_ROLLED_BACK);
+            openProbe.write(
+                    "open-rollback-" + mode,
+                    Map.of(
+                            "rows",
+                            0,
+                            "limitation",
+                            "beforeCommit fault does not model every physical commit failure"));
+            seedShift(tenant, branch, shift);
+            var closeProbe = new ShiftProbe(mode);
+            shiftArmed = closeProbe;
+            assertThatThrownBy(
+                            () ->
+                                    service.closeShift(
+                                            tenant,
+                                            branch,
+                                            shift,
+                                            UUID.randomUUID(),
+                                            BigDecimal.TEN))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("AR22 shift");
+            shiftArmed = null;
+            var row = service.getShift(tenant, branch, shift);
+            assertThat(row.status()).isEqualTo("OPEN");
+            assertThat(row.closedAt()).isNull();
+            assertThat(row.closedBy()).isNull();
+            assertThat(row.actualCashBalance()).isNull();
+            closeProbe.verify(
+                    mode == ShiftMode.AFTER_WRITE ? 8 : 12,
+                    false,
+                    TransactionSynchronization.STATUS_ROLLED_BACK);
+            closeProbe.write("close-rollback-" + mode, Map.of("row", row));
+            root.update("DELETE FROM " + schema + ".cash_shifts WHERE shift_id=?", shift);
+        }
     }
 }
