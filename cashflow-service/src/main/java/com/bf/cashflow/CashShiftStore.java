@@ -87,7 +87,7 @@ public class CashShiftStore {
         return jdbc.update(
                 "UPDATE cash_shifts SET status = 'CLOSED', closed_by = ?, closed_at ="
                     + " CURRENT_TIMESTAMP, actual_cash_balance = ? WHERE shift_id = ? AND tenant_id"
-                    + " = ? AND branch_id = ?",
+                    + " = ? AND branch_id = ? AND status = 'OPEN'",
                 userId,
                 actualCashBalance,
                 shiftId,

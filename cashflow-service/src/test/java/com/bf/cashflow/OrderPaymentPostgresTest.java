@@ -38,6 +38,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Duration;
@@ -757,7 +758,8 @@ class OrderPaymentPostgresTest {
                                                         && invocation.getArguments().length > 0
                                                         && invocation.getArgument(0)
                                                                 instanceof String sql) {
-                                                    probe.observe(sql, template.getDataSource());
+                                                    probe.observe(
+                                                            sql, template.getDataSource(), result);
                                                 }
                                                 return result;
                                             }));
@@ -1221,6 +1223,7 @@ class OrderPaymentPostgresTest {
         NORMAL,
         OPEN_RACE,
         CLOSE_RACE,
+        CLOSE_ROLLBACK,
         COMMIT_BARRIER,
         AFTER_WRITE,
         BEFORE_COMMIT
@@ -1228,6 +1231,7 @@ class OrderPaymentPostgresTest {
 
     static class ShiftProbe {
         final ShiftMode mode;
+        final UUID scopeTenant, scopeBranch;
         final CountDownLatch firstRead = new CountDownLatch(1);
         final CountDownLatch bothRead = new CountDownLatch(2);
         final CountDownLatch firstRelease = new CountDownLatch(1);
@@ -1238,7 +1242,13 @@ class OrderPaymentPostgresTest {
         volatile long firstThread;
 
         ShiftProbe(ShiftMode mode) {
+            this(mode, tenant, branch);
+        }
+
+        ShiftProbe(ShiftMode mode, UUID scopeTenant, UUID scopeBranch) {
             this.mode = mode;
+            this.scopeTenant = scopeTenant;
+            this.scopeBranch = scopeBranch;
         }
 
         void release() {
@@ -1247,7 +1257,7 @@ class OrderPaymentPostgresTest {
             commitRelease.countDown();
         }
 
-        void observe(String sql, DataSource ds) throws SQLException {
+        void observe(String sql, DataSource ds, Object result) throws SQLException {
             String n = sql.toLowerCase(Locale.ROOT).strip();
             String step;
             if (n.startsWith("select rolsuper")) {
@@ -1281,6 +1291,13 @@ class OrderPaymentPostgresTest {
                                 if (mode == ShiftMode.COMMIT_BARRIER) {
                                     atCommit.countDown();
                                     await(commitRelease);
+                                }
+                                if (mode == ShiftMode.CLOSE_ROLLBACK
+                                        && Thread.currentThread().threadId() == firstThread) {
+                                    atCommit.countDown();
+                                    await(commitRelease);
+                                    throw new IllegalStateException(
+                                            "AR22 close precommit rollback");
                                 }
                                 if (mode == ShiftMode.BEFORE_COMMIT) {
                                     throw new IllegalStateException("AR22 shift precommit fault");
@@ -1325,6 +1342,18 @@ class OrderPaymentPostgresTest {
                 var row = new LinkedHashMap<String, Object>();
                 row.put("step", step);
                 row.put("sql", sql);
+                if (step.equals("close") && result instanceof Integer count) {
+                    row.put("affectedRows", count);
+                }
+                if (step.equals("by_id")
+                        && result instanceof List<?> rows
+                        && !rows.isEmpty()
+                        && rows.getFirst() instanceof CashShiftStore.ShiftRow read) {
+                    row.put("observedStatus", read.status());
+                    row.put("observedShiftId", read.shiftId());
+                    row.put("observedTenantId", read.tenantId());
+                    row.put("observedBranchId", read.branchId());
+                }
                 row.put("pid", rs.getInt(1));
                 row.put("xid", rs.getObject(2));
                 row.put("tenant", rs.getString(3));
@@ -1341,15 +1370,16 @@ class OrderPaymentPostgresTest {
                         || step.equals("by_id")
                         || step.equals("insert")
                         || step.equals("close")) {
-                    assertThat(rs.getString(3)).isEqualTo(tenant.toString());
-                    assertThat(rs.getString(4)).isEqualTo(branch.toString());
+                    assertThat(rs.getString(3)).isEqualTo(scopeTenant.toString());
+                    assertThat(rs.getString(4)).isEqualTo(scopeBranch.toString());
                 }
             } finally {
                 DataSourceUtils.releaseConnection(c, ds);
             }
             boolean raceRead =
                     mode == ShiftMode.OPEN_RACE && step.equals("current")
-                            || mode == ShiftMode.CLOSE_RACE && step.equals("by_id");
+                            || (mode == ShiftMode.CLOSE_RACE || mode == ShiftMode.CLOSE_ROLLBACK)
+                                    && step.equals("by_id");
             if (raceRead && !facts.rendezvoused) {
                 facts.rendezvoused = true;
                 synchronized (this) {
@@ -1691,77 +1721,13 @@ class OrderPaymentPostgresTest {
     }
 
     @Test
-    void shiftBaselineConcurrentCloseReproducesExistingDoubleSuccessOverwrite() throws Exception {
-        seedShift(tenant, branch, shift);
-        UUID firstActor = UUID.randomUUID(), secondActor = UUID.randomUUID();
-        var probe = new ShiftProbe(ShiftMode.CLOSE_RACE);
-        shiftArmed = probe;
-        try (var workers = Executors.newFixedThreadPool(2)) {
-            var first =
-                    workers.submit(
-                            () ->
-                                    shiftPost(
-                                            "/api/v1/shifts/" + shift + "/close",
-                                            firstActor,
-                                            "{\"actualCashBalance\":111}"));
-            try {
-                await(probe.firstRead);
-                var second =
-                        workers.submit(
-                                () ->
-                                        shiftPost(
-                                                "/api/v1/shifts/" + shift + "/close",
-                                                secondActor,
-                                                "{\"actualCashBalance\":222}"));
-                await(probe.bothRead);
-                probe.firstRelease.countDown();
-                var a = first.get(20, TimeUnit.SECONDS);
-                assertThat(a.statusCode()).isEqualTo(200);
-                var firstPersisted =
-                        root.queryForMap(
-                                "SELECT closed_by,closed_at,actual_cash_balance FROM "
-                                        + schema
-                                        + ".cash_shifts WHERE shift_id=?",
-                                shift);
-                assertThat(firstPersisted.get("closed_by")).isEqualTo(firstActor);
-                assertThat((BigDecimal) firstPersisted.get("actual_cash_balance"))
-                        .isEqualByComparingTo("111");
-                probe.secondRelease.countDown();
-                var b = second.get(20, TimeUnit.SECONDS);
-                assertThat(b.statusCode()).isEqualTo(200);
-                shiftArmed = null;
-                var finalState = service.getShift(tenant, branch, shift);
-                assertThat(finalState.closedBy()).isEqualTo(secondActor);
-                assertThat(finalState.actualCashBalance()).isEqualByComparingTo("222");
-                assertThat(finalState.closedAt()).isNotNull();
-                assertThat(probe.transactions).hasSize(2);
-                assertThat(
-                                probe.transactions.values().stream()
-                                        .map(f -> f.steps.getFirst().get("pid"))
-                                        .distinct()
-                                        .count())
-                        .isEqualTo(2);
-                assertThat(probe.transactions.values().stream().map(f -> f.completion))
-                        .containsOnly(TransactionSynchronization.STATUS_COMMITTED);
-                probe.write(
-                        "concurrent-close-existing-defect",
-                        Map.of(
-                                "classification",
-                                "EXISTING_DEFECT_REPRODUCED",
-                                "statuses",
-                                List.of(a.statusCode(), b.statusCode()),
-                                "firstPersisted",
-                                firstPersisted,
-                                "final",
-                                finalState,
-                                "ordering",
-                                "both read OPEN; first HTTP/commit completes; second UPDATE/commit"
-                                        + " overwrites"));
-            } finally {
-                probe.release();
-                shiftArmed = null;
-            }
-        }
+    void shiftConcurrentCloseFirstArrivalWinsAndProtectsCommittedFields() throws Exception {
+        verifyCloseRace(true);
+    }
+
+    @Test
+    void shiftConcurrentCloseSecondArrivalWinsAndProtectsCommittedFields() throws Exception {
+        verifyCloseRace(false);
     }
 
     @Test
@@ -1860,6 +1826,414 @@ class OrderPaymentPostgresTest {
                     TransactionSynchronization.STATUS_ROLLED_BACK);
             closeProbe.write("close-rollback-" + mode, Map.of("row", row));
             root.update("DELETE FROM " + schema + ".cash_shifts WHERE shift_id=?", shift);
+        }
+    }
+
+    static HttpResponse<String> closeHttp(
+            UUID scopedTenant, UUID scopedBranch, UUID id, UUID actor, int balance)
+            throws Exception {
+        return client.send(
+                shiftRequest(
+                                "/api/v1/shifts/" + id + "/close",
+                                "CASHIER",
+                                scopedTenant,
+                                scopedBranch)
+                        .setHeader("X-User-Id", actor.toString())
+                        .header("Content-Type", "application/json")
+                        .POST(
+                                HttpRequest.BodyPublishers.ofString(
+                                        json.writeValueAsString(
+                                                Map.of("actualCashBalance", balance))))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
+    static Map<String, Object> closingData(UUID id) {
+        return root.queryForMap(
+                "SELECT shift_id,tenant_id,branch_id,status,closed_by,closed_at,actual_cash_balance"
+                        + " FROM "
+                        + schema
+                        + ".cash_shifts WHERE shift_id=?",
+                id);
+    }
+
+    static void lifecycleConflict(HttpResponse<String> response) throws Exception {
+        assertThat(response.statusCode()).isEqualTo(409);
+        var body = json.readTree(response.body());
+        assertThat(body.path("success").asBoolean()).isFalse();
+        assertThat(body.path("code").asInt()).isEqualTo(409);
+        assertThat(body.path("message").asText()).isEqualTo("Shift is not OPEN");
+        assertThat(body.path("data").isMissingNode() || body.path("data").isNull()).isTrue();
+    }
+
+    static void assertBothReadOpen(ShiftProbe probe) {
+        assertThat(probe.transactions).hasSize(2);
+        assertThat(
+                        probe.transactions.values().stream()
+                                .map(t -> t.steps.getFirst().get("pid"))
+                                .distinct()
+                                .count())
+                .isEqualTo(2);
+        for (var t : probe.transactions.values()) {
+            assertThat(
+                            t.steps.stream()
+                                    .filter(r -> r.get("step").equals("by_id"))
+                                    .findFirst()
+                                    .orElseThrow()
+                                    .get("observedStatus"))
+                    .isEqualTo("OPEN");
+        }
+    }
+
+    static void assertCompletedCompetition(ShiftProbe probe) {
+        for (var t : probe.transactions.values()) {
+            assertThat(t.scopeCleared).isTrue();
+            assertThat(t.steps.stream().map(r -> r.get("pid")).distinct().count()).isEqualTo(1);
+            assertThat(t.steps.stream().map(r -> r.get("connectionIdentity")).distinct().count())
+                    .isEqualTo(1);
+            assertThat(t.steps.stream().map(r -> r.get("isolation")))
+                    .containsOnly(Connection.TRANSACTION_READ_COMMITTED);
+            assertThat(t.steps.stream().map(r -> r.get("readOnly"))).containsOnly(false);
+            assertThat(
+                            t.steps.stream()
+                                    .map(r -> r.get("xid"))
+                                    .filter(Objects::nonNull)
+                                    .distinct()
+                                    .count())
+                    .isLessThanOrEqualTo(1);
+        }
+        assertThat(probe.transactions.values().stream().map(t -> t.completion))
+                .containsExactlyInAnyOrder(
+                        TransactionSynchronization.STATUS_COMMITTED,
+                        TransactionSynchronization.STATUS_ROLLED_BACK);
+    }
+
+    static void verifyCloseRace(boolean firstWins) throws Exception {
+        seedShift(tenant, branch, shift);
+        UUID firstActor = UUID.randomUUID(), secondActor = UUID.randomUUID();
+        var probe = new ShiftProbe(ShiftMode.CLOSE_RACE);
+        shiftArmed = probe;
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var a = workers.submit(() -> closeHttp(tenant, branch, shift, firstActor, 111));
+            try {
+                await(probe.firstRead);
+                var b = workers.submit(() -> closeHttp(tenant, branch, shift, secondActor, 222));
+                await(probe.bothRead);
+                assertBothReadOpen(probe);
+                assertThat(closingData(shift).get("status")).isEqualTo("OPEN");
+                if (firstWins) {
+                    probe.firstRelease.countDown();
+                } else {
+                    probe.secondRelease.countDown();
+                }
+                var winner = (firstWins ? a : b).get(20, TimeUnit.SECONDS);
+                assertThat(winner.statusCode()).isEqualTo(200);
+                assertThat(json.readTree(winner.body()).path("success").asBoolean()).isTrue();
+                var committed = closingData(shift);
+                assertThat(committed.get("status")).isEqualTo("CLOSED");
+                assertThat(committed.get("closed_by"))
+                        .isEqualTo(firstWins ? firstActor : secondActor);
+                assertThat(committed.get("closed_at")).isNotNull();
+                assertThat((BigDecimal) committed.get("actual_cash_balance"))
+                        .isEqualByComparingTo(firstWins ? "111" : "222");
+                if (firstWins) {
+                    probe.secondRelease.countDown();
+                } else {
+                    probe.firstRelease.countDown();
+                }
+                var loser = (firstWins ? b : a).get(20, TimeUnit.SECONDS);
+                lifecycleConflict(loser);
+                var persisted = closingData(shift);
+                assertThat(persisted).isEqualTo(committed);
+                assertCompletedCompetition(probe);
+                assertThat(
+                                probe.transactions.values().stream()
+                                        .flatMap(t -> t.steps.stream())
+                                        .filter(r -> r.get("step").equals("close"))
+                                        .map(r -> r.get("affectedRows")))
+                        .containsExactlyInAnyOrder(1, 0);
+                probe.write(
+                        firstWins ? "C1-first-arrival-wins" : "C2-second-arrival-wins",
+                        Map.of(
+                                "case",
+                                firstWins ? "C1" : "C2",
+                                "winner",
+                                firstWins ? "A" : "B",
+                                "statuses",
+                                List.of(a.get().statusCode(), b.get().statusCode()),
+                                "winnerBody",
+                                winner.body(),
+                                "loserBody",
+                                loser.body(),
+                                "committedBeforeLoser",
+                                committed,
+                                "persistedAfterLoser",
+                                persisted,
+                                "winningFieldsPreserved",
+                                true,
+                                "ordering",
+                                "both observeOPEN; winner commits/HTTP200; loser attempts"
+                                        + " conditionalUPDATE/HTTP409"));
+            } finally {
+                probe.release();
+                shiftArmed = null;
+            }
+        }
+    }
+
+    static Map<String, Object> awaitRowLockWait(int waitingPid, int blockingPid) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        var pause = new CountDownLatch(1);
+        do {
+            var state =
+                    root.queryForMap(
+                            "SELECT pid,wait_event_type,wait_event,pg_blocking_pids(pid) AS"
+                                + " blockers, ?::int=ANY(pg_blocking_pids(pid)) AS blocked_by_first"
+                                + " FROM pg_stat_activity WHERE pid=?",
+                            blockingPid,
+                            waitingPid);
+            var blockers = (Array) state.get("blockers");
+            state.put("blockers", Arrays.asList((Object[]) blockers.getArray()));
+            blockers.free();
+            if (Boolean.TRUE.equals(state.get("blocked_by_first"))) {
+                assertThat(state.get("wait_event_type")).isEqualTo("Lock");
+                return state;
+            }
+            pause.await(
+                    10, TimeUnit.MILLISECONDS); // Bounded polling of observed database lock state.
+        } while (System.nanoTime() < deadline);
+        throw new AssertionError(
+                "Competing UPDATE did not reach the observed PostgreSQL row-lock wait");
+    }
+
+    @Test
+    void shiftConcurrentCloseRollbackLetsBlockedCompetitorCommit() throws Exception {
+        seedShift(tenant, branch, shift);
+        UUID actorA = UUID.randomUUID(), actorB = UUID.randomUUID();
+        var probe = new ShiftProbe(ShiftMode.CLOSE_ROLLBACK);
+        shiftArmed = probe;
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var a = workers.submit(() -> closeHttp(tenant, branch, shift, actorA, 111));
+            try {
+                await(probe.firstRead);
+                var b = workers.submit(() -> closeHttp(tenant, branch, shift, actorB, 222));
+                await(probe.bothRead);
+                assertBothReadOpen(probe);
+                probe.firstRelease.countDown();
+                await(probe.atCommit);
+                assertThat(a.isDone()).isFalse();
+                assertThat(closingData(shift).get("status")).isEqualTo("OPEN");
+                int pidA =
+                        (Integer)
+                                probe.transactions
+                                        .get(probe.firstThread)
+                                        .steps
+                                        .getFirst()
+                                        .get("pid");
+                int pidB =
+                        (Integer)
+                                probe.transactions.entrySet().stream()
+                                        .filter(e -> e.getKey() != probe.firstThread)
+                                        .findFirst()
+                                        .orElseThrow()
+                                        .getValue()
+                                        .steps
+                                        .getFirst()
+                                        .get("pid");
+                probe.secondRelease.countDown();
+                var lockWait = awaitRowLockWait(pidB, pidA);
+                assertThat(b.isDone()).isFalse();
+                probe.commitRelease.countDown();
+                var failed = a.get(20, TimeUnit.SECONDS);
+                var successful = b.get(20, TimeUnit.SECONDS);
+                assertThat(failed.statusCode()).isEqualTo(400);
+                assertThat(failed.body()).contains("AR22 close precommit rollback");
+                assertThat(successful.statusCode()).isEqualTo(200);
+                var persisted = closingData(shift);
+                assertThat(persisted.get("status")).isEqualTo("CLOSED");
+                assertThat(persisted.get("closed_by")).isEqualTo(actorB);
+                assertThat(persisted.get("closed_at")).isNotNull();
+                assertThat((BigDecimal) persisted.get("actual_cash_balance"))
+                        .isEqualByComparingTo("222");
+                assertCompletedCompetition(probe);
+                assertThat(
+                                probe.transactions.values().stream()
+                                        .flatMap(t -> t.steps.stream())
+                                        .filter(r -> r.get("step").equals("close"))
+                                        .map(r -> r.get("affectedRows")))
+                        .containsOnly(1);
+                probe.write(
+                        "C3-first-update-rolls-back",
+                        Map.of(
+                                "case",
+                                "C3",
+                                "statuses",
+                                List.of(failed.statusCode(), successful.statusCode()),
+                                "actualNativeLockWait",
+                                lockWait,
+                                "final",
+                                persisted,
+                                "failedActor",
+                                actorA,
+                                "committedActor",
+                                actorB,
+                                "faultLimitation",
+                                "controlled beforeCommit fault; not every physical commit failure",
+                                "ordering",
+                                "both readOPEN; A updates1; B waits on A in PostgreSQL; A precommit"
+                                        + " fault/rollback; B updates1 and commits200"));
+            } finally {
+                probe.release();
+                shiftArmed = null;
+            }
+        }
+    }
+
+    static void writeCloseCase(String name, Map<String, Object> observations) throws Exception {
+        var dir = Path.of("build", "ar22-shift-evidence");
+        Files.createDirectories(dir);
+        Files.writeString(
+                dir.resolve(name + ".json"),
+                json.writeValueAsString(
+                        Map.of(
+                                "provider",
+                                root.queryForObject("select version()", String.class),
+                                "observations",
+                                observations)));
+    }
+
+    @Test
+    void shiftSequentialCloseConflictProtectsAllCommittedClosingFields() throws Exception {
+        seedShift(tenant, branch, shift);
+        UUID actor = UUID.randomUUID();
+        var first = closeHttp(tenant, branch, shift, actor, 111);
+        assertThat(first.statusCode()).isEqualTo(200);
+        var committed = closingData(shift);
+        var repeated = closeHttp(tenant, branch, shift, UUID.randomUUID(), 222);
+        lifecycleConflict(repeated);
+        var persisted = closingData(shift);
+        assertThat(persisted).isEqualTo(committed);
+        assertThat(service.findCurrentOpenShift(tenant, branch)).isEmpty();
+        writeCloseCase(
+                "C4-sequential-repeat",
+                Map.of(
+                        "case",
+                        "C4",
+                        "statuses",
+                        List.of(first.statusCode(), repeated.statusCode()),
+                        "committed",
+                        committed,
+                        "persisted",
+                        persisted,
+                        "conflictBody",
+                        repeated.body()));
+    }
+
+    @Test
+    void shiftScopedMissingHttpCloseCannotDiscloseOrMutateAnotherScope() throws Exception {
+        seedShift(tenant, branch, shift);
+        var before = closingData(shift);
+        var outcomes = new ArrayList<Map<String, Object>>();
+        for (UUID[] scope :
+                List.of(
+                        new UUID[] {UUID.randomUUID(), branch, shift},
+                        new UUID[] {tenant, UUID.randomUUID(), shift},
+                        new UUID[] {tenant, branch, UUID.randomUUID()})) {
+            var response = closeHttp(scope[0], scope[1], scope[2], UUID.randomUUID(), 222);
+            assertThat(response.statusCode()).isEqualTo(404);
+            var body = json.readTree(response.body());
+            assertThat(body.path("message").asText()).isEqualTo("Shift not found");
+            assertThat(body.path("success").asBoolean()).isFalse();
+            assertThat(body.path("code").asInt()).isEqualTo(404);
+            assertThat(body.path("data").isMissingNode() || body.path("data").isNull()).isTrue();
+            assertThat(closingData(shift)).isEqualTo(before);
+            outcomes.add(
+                    Map.of(
+                            "tenant",
+                            scope[0],
+                            "branch",
+                            scope[1],
+                            "shift",
+                            scope[2],
+                            "status",
+                            response.statusCode(),
+                            "body",
+                            response.body()));
+        }
+        writeCloseCase(
+                "C5-scope-missing",
+                Map.of(
+                        "case",
+                        "C5",
+                        "requests",
+                        outcomes,
+                        "before",
+                        before,
+                        "after",
+                        closingData(shift)));
+    }
+
+    @Test
+    void shiftIndependentOtherScopeClosesBeforeHeldCloseCommits() throws Exception {
+        seedShift(tenant, branch, shift);
+        UUID tenantB = UUID.randomUUID(), branchB = UUID.randomUUID(), shiftB = UUID.randomUUID();
+        seedShift(tenantB, branchB, shiftB);
+        UUID actorA = UUID.randomUUID(), actorB = UUID.randomUUID();
+        var held = new ShiftProbe(ShiftMode.COMMIT_BARRIER);
+        var peer = new ShiftProbe(ShiftMode.NORMAL, tenantB, branchB);
+        shiftArmed = held;
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var a = workers.submit(() -> closeHttp(tenant, branch, shift, actorA, 111));
+            try {
+                await(held.atCommit);
+                assertThat(a.isDone()).isFalse();
+                shiftArmed = peer;
+                var b = workers.submit(() -> closeHttp(tenantB, branchB, shiftB, actorB, 222));
+                assertThat(b.get(10, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+                assertThat(a.isDone()).isFalse();
+                assertThat(closingData(shift).get("status")).isEqualTo("OPEN");
+                assertThat(closingData(shiftB).get("closed_by")).isEqualTo(actorB);
+                peer.verify(12, false, TransactionSynchronization.STATUS_COMMITTED);
+                shiftArmed = null;
+                held.commitRelease.countDown();
+                assertThat(a.get(20, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
+                held.verify(12, false, TransactionSynchronization.STATUS_COMMITTED);
+                assertThat(held.transactions.values().iterator().next().steps.getFirst().get("pid"))
+                        .isNotEqualTo(
+                                peer.transactions
+                                        .values()
+                                        .iterator()
+                                        .next()
+                                        .steps
+                                        .getFirst()
+                                        .get("pid"));
+                var first = closingData(shift);
+                var second = closingData(shiftB);
+                assertThat(first.get("closed_by")).isEqualTo(actorA);
+                assertThat(second.get("closed_by")).isEqualTo(actorB);
+                assertThat((BigDecimal) first.get("actual_cash_balance"))
+                        .isEqualByComparingTo("111");
+                assertThat((BigDecimal) second.get("actual_cash_balance"))
+                        .isEqualByComparingTo("222");
+                var observations =
+                        Map.of(
+                                "case",
+                                "C6",
+                                "peerCommittedWhileFirstHeldBeforeCommit",
+                                true,
+                                "first",
+                                first,
+                                "otherScope",
+                                second,
+                                "statuses",
+                                List.of(200, 200));
+                held.write("C6-independent-held", observations);
+                peer.write("C6-independent-peer", observations);
+            } finally {
+                held.release();
+                peer.release();
+                shiftArmed = null;
+            }
         }
     }
 }

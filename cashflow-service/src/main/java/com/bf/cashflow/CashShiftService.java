@@ -57,7 +57,9 @@ public class CashShiftService {
         if (!"OPEN".equals(current.status())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Shift is not OPEN");
         }
-        shifts.close(tenantId, branchId, shiftId, userId, actualCashBalance);
+        if (shifts.close(tenantId, branchId, shiftId, userId, actualCashBalance) != 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Shift is not OPEN");
+        }
         return getShift(tenantId, branchId, shiftId);
     }
 

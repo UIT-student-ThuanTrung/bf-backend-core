@@ -320,12 +320,12 @@ class CashShiftServiceTest {
     }
 
     @Test
-    void shiftCloseKeepsReadDecisionWriteRereadAndIgnoresExistingCount() {
+    void shiftCloseRequiresOneTransitionAndKeepsReadDecisionWriteReread() {
         var open = shiftRow(shift, "OPEN", BigDecimal.TEN, null);
         var closed = shiftRow(shift, "CLOSED", BigDecimal.TEN, BigDecimal.ONE);
         when(shifts.findById(tenant, branch, shift))
                 .thenReturn(Optional.of(open), Optional.of(closed));
-        when(shifts.close(tenant, branch, shift, payment, BigDecimal.ONE)).thenReturn(0);
+        when(shifts.close(tenant, branch, shift, payment, BigDecimal.ONE)).thenReturn(1);
         var result = service.closeShift(tenant, branch, shift, payment, BigDecimal.ONE);
         assertThat(result.status()).isEqualTo("CLOSED");
         assertThat(result.closedBy()).isEqualTo(payment);
@@ -409,6 +409,39 @@ class CashShiftServiceTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessage("Cashflow runtime cannot bypass RLS");
         verify(shifts, never()).findById(any(), any(), any());
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    void shiftCloseLostTransitionReturnsExistingConflictWithoutSuccessReread() {
+        when(shifts.findById(tenant, branch, shift))
+                .thenReturn(Optional.of(shiftRow(shift, "OPEN", BigDecimal.TEN, null)));
+        when(shifts.close(tenant, branch, shift, payment, BigDecimal.ONE)).thenReturn(0);
+        assertThatThrownBy(() -> service.closeShift(tenant, branch, shift, payment, BigDecimal.ONE))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("409 CONFLICT")
+                .hasMessageContaining("Shift is not OPEN");
+        assertThat(mockingDetails(shifts).getInvocations())
+                .extracting(i -> i.getMethod().getName())
+                .containsExactly("prepareScope", "prepareScope", "findById", "close");
+        verify(shifts, times(2)).prepareScope(tenant, branch);
+        verify(shifts).findById(tenant, branch, shift);
+        verify(shifts).close(tenant, branch, shift, payment, BigDecimal.ONE);
+        verifyNoMoreInteractions(shifts);
+        verifyNoInteractions(store);
+    }
+
+    @Test
+    void shiftCloseImpossibleMultirowCountFailsClosedUsingSameConflict() {
+        // shift_id PRIMARY KEY makes >1 impossible in PostgreSQL; guard remains defensive.
+        when(shifts.findById(tenant, branch, shift))
+                .thenReturn(Optional.of(shiftRow(shift, "OPEN", BigDecimal.ZERO, null)));
+        when(shifts.close(tenant, branch, shift, payment, BigDecimal.ONE)).thenReturn(2);
+        assertThatThrownBy(() -> service.closeShift(tenant, branch, shift, payment, BigDecimal.ONE))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("409 CONFLICT")
+                .hasMessageContaining("Shift is not OPEN");
+        verify(shifts, times(1)).findById(tenant, branch, shift);
         verifyNoInteractions(store);
     }
 }
