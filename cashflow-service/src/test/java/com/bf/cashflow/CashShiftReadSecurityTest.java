@@ -63,6 +63,8 @@ class CashShiftReadSecurityTest {
 
     @MockitoBean private CashShiftStore shiftStore;
 
+    @MockitoBean private ReceiptExpenseStore receiptStore;
+
     @MockitoBean CashShiftService service;
     @MockitoBean ReceiptExpenseService receipts;
     @MockitoBean OrderPaymentStore paymentStore;

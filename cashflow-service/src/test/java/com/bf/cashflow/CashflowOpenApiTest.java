@@ -32,6 +32,8 @@ import java.util.Set;
 class CashflowOpenApiTest {
     @MockitoBean private CashShiftStore shiftStore;
 
+    @MockitoBean private ReceiptExpenseStore receiptStore;
+
     @MockitoBean ReceiptExpenseService service;
     @MockitoBean CashShiftService shiftService;
     @MockitoBean OrderPaymentStore paymentStore;
@@ -54,6 +56,25 @@ class CashflowOpenApiTest {
             var doc = JsonMapper.builder().build().readTree(response.body());
             assertThat(doc.at("/paths/~1internal~1receipt-expenses/post").isMissingNode())
                     .isFalse();
+            for (String field : Set.of("eventId", "tenantId", "branchId", "receiptId")) {
+                assertThat(
+                                doc.at(
+                                                "/components/schemas/Expense/properties/"
+                                                        + field
+                                                        + "/format")
+                                        .asText())
+                        .isEqualTo("uuid");
+            }
+            assertThat(
+                            doc.at("/components/schemas/Expense/properties/schemaVersion/minimum")
+                                    .asInt())
+                    .isEqualTo(1);
+            assertThat(
+                            doc.at("/components/schemas/Expense/properties/schemaVersion/maximum")
+                                    .asInt())
+                    .isEqualTo(1);
+            assertThat(doc.at("/components/schemas/Expense/properties/fund/pattern").asText())
+                    .isEqualTo("CASH|BANK");
             assertThat(
                             doc.at("/paths/~1internal~1cashflow~1receive/post/responses/200")
                                     .isMissingNode())
