@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.cloud.contract.stubrunner.spring.AutoConfigureStubRunner;
+import org.springframework.context.annotation.Import;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -31,6 +32,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         }
 )
 @AutoConfigureStubRunner
+@Import(UnavailableRedisTestConfiguration.class)
 public class GatewayFiltersAndRateLimitingIntegrationTest {
 
     private static final String PRODUCT_DETAIL_URI = "/api/v1/products/f5a6b7c8-7c2b-4c71-a7a3-e857f2a35344";
@@ -161,38 +163,38 @@ public class GatewayFiltersAndRateLimitingIntegrationTest {
     @Test
     @DisplayName("Rate Limit Test 9: Vượt ngưỡng Token Bucket trả về HTTP 429 Too Many Requests")
     public void testRateLimitingExceededReturns429() {
-        // Cấu hình tạm thời burst capacity nhỏ để test chạm ngưỡng
-        rateLimiter.setBurstCapacity(3);
-        rateLimiter.setReplenishRate(1);
-
+        long originalCapacity = rateLimiter.getBurstCapacity();
+        long originalReplenishRate = rateLimiter.getReplenishRate();
         String testIp = "192.168.10.25";
+        int capacity = 3;
 
-        // Bắn liên tiếp các requests cho đến khi vượt quá capacity và chạm ngưỡng 429
-        boolean hit429 = false;
-        for (int i = 0; i < 10; i++) {
-            var result = webTestClient.get()
+        // Redis is unavailable in this fixture. Disable refill on the local bucket for this burst test.
+        rateLimiter.setBurstCapacity(capacity);
+        rateLimiter.setReplenishRate(0);
+        try {
+            for (int i = 0; i < capacity; i++) {
+                webTestClient.get()
+                        .uri(PRODUCT_DETAIL_URI)
+                        .header("X-Forwarded-For", testIp)
+                        .exchange()
+                        .expectStatus().isOk()
+                        .expectHeader().valueEquals("X-RateLimit-Remaining", String.valueOf(capacity - i - 1));
+            }
+
+            webTestClient.get()
                     .uri(PRODUCT_DETAIL_URI)
                     .header("X-Forwarded-For", testIp)
                     .exchange()
-                    .returnResult(String.class);
-
-            if (result.getStatus().value() == 429) {
-                hit429 = true;
-                assertThat(result.getResponseHeaders().getFirst("X-RateLimit-Remaining")).isEqualTo("0");
-                assertThat(result.getResponseHeaders().getFirst("Retry-After")).isNotNull();
-                byte[] bodyBytes = result.getResponseBodyContent();
-                if (bodyBytes != null) {
-                    String body = new String(bodyBytes, StandardCharsets.UTF_8);
-                    assertThat(body).contains("Too Many Requests").contains("Rate limit exceeded");
-                }
-                break;
-            }
+                    .expectStatus().isEqualTo(HttpStatus.TOO_MANY_REQUESTS)
+                    .expectHeader().valueEquals("X-RateLimit-Remaining", "0")
+                    .expectHeader().exists("Retry-After")
+                    .expectBody()
+                    .jsonPath("$.error").isEqualTo("Too Many Requests")
+                    .jsonPath("$.message").value(message -> assertThat(message.toString()).contains("Rate limit exceeded"));
+        } finally {
+            rateLimiter.setBurstCapacity(originalCapacity);
+            rateLimiter.setReplenishRate(originalReplenishRate);
         }
-        assertThat(hit429).as("Cần phải chạm ngưỡng Rate Limit HTTP 429 khi gửi nhiều request liên tiếp").isTrue();
-
-        // Khôi phục lại cấu hình mặc định
-        rateLimiter.setBurstCapacity(20);
-        rateLimiter.setReplenishRate(10);
     }
 }
 

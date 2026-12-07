@@ -15,6 +15,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -29,6 +30,7 @@ import reactor.core.publisher.Mono;
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"gateway.auth.enabled=true", "gateway.internal-secret=ocr-route-test-secret"}
 )
+@Import(UnavailableRedisTestConfiguration.class)
 class BillOcrGatewayIntegrationTest {
 
     private static final String OCR_PATH = "/api/v1/ai/bill-ocr";
