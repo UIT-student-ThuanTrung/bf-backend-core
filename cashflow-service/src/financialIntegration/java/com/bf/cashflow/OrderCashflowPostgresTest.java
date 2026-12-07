@@ -71,8 +71,10 @@ class OrderCashflowPostgresTest {
                 user = System.getenv(prefix + "_TEST_DB_USER"),
                 password = System.getenv(prefix + "_TEST_DB_PASSWORD");
         if (url == null
-                || !url.matches("jdbc:postgresql://(127[.]0[.]0[.]1|localhost):[0-9]+/" + database))
+                || !url.matches(
+                        "jdbc:postgresql://(127[.]0[.]0[.]1|localhost):[0-9]+/" + database)) {
             throw new IllegalStateException("Isolated financial integration database required");
+        }
         var config = new HikariConfig();
         config.setJdbcUrl(url);
         config.setUsername(user);
@@ -162,7 +164,9 @@ class OrderCashflowPostgresTest {
                                             "X-Tenant-Id",
                                             "X-Branch-Id")) {
                                 var value = exchange.getRequestHeaders().getFirst(name);
-                                if (value != null) request.header(name, value);
+                                if (value != null) {
+                                    request.header(name, value);
+                                }
                             }
                             var response =
                                     proxyClient.send(
@@ -172,8 +176,9 @@ class OrderCashflowPostgresTest {
                                                                             .readAllBytes()))
                                                     .build(),
                                             HttpResponse.BodyHandlers.ofByteArray());
-                            if (response.statusCode() == 200 && dropAck)
-                                return; // Commit happened; deliberately lose the HTTP response.
+                            if (response.statusCode() == 200 && dropAck) {
+                                return;
+                            } // Commit happened; deliberately lose the HTTP response.
                             exchange.sendResponseHeaders(
                                     response.statusCode(), response.body().length);
                             exchange.getResponseBody().write(response.body());
@@ -213,17 +218,28 @@ class OrderCashflowPostgresTest {
 
     @AfterAll
     static void stop() {
-        if (client != null) client.close();
-        if (orderApp != null) orderApp.close();
-        if (ackProxy != null) ackProxy.stop(0);
-        if (proxyClient != null) proxyClient.close();
-        if (cashflowApp != null) cashflowApp.close();
-        for (var db : new Database[] {orders, cashflow})
+        if (client != null) {
+            client.close();
+        }
+        if (orderApp != null) {
+            orderApp.close();
+        }
+        if (ackProxy != null) {
+            ackProxy.stop(0);
+        }
+        if (proxyClient != null) {
+            proxyClient.close();
+        }
+        if (cashflowApp != null) {
+            cashflowApp.close();
+        }
+        for (var db : new Database[] {orders, cashflow}) {
             if (db != null) {
                 db.root().execute("DROP SCHEMA IF EXISTS " + db.schema() + " CASCADE");
                 db.root().execute("DROP ROLE IF EXISTS " + db.role());
                 db.admin().close();
             }
+        }
     }
 
     static HttpResponse<String> pay(UUID id, int version, String key, String method, String amount)
@@ -256,8 +272,12 @@ class OrderCashflowPostgresTest {
                     var outbox = orderApp.getBean(OrderOutbox.class);
                     for (int n = 0; n < 20; n++) {
                         var leased = outbox.claim();
-                        if (leased == null) break;
-                        if ("CASHFLOW".equals(leased.target())) outbox.deliver(leased);
+                        if (leased == null) {
+                            break;
+                        }
+                        if ("CASHFLOW".equals(leased.target())) {
+                            outbox.deliver(leased);
+                        }
                         // Table projection is outside this suite; it is neither delivered nor
                         // falsely ACKed.
                     }
@@ -383,8 +403,9 @@ class OrderCashflowPostgresTest {
         OrderScopeContext.call(
                 scope,
                 () -> {
-                    for (var payload : payloads)
+                    for (var payload : payloads) {
                         orderApp.getBean(OrderHttpDependencies.class).deliver("CASHFLOW", payload);
+                    }
                     return null;
                 });
         assertThat(
@@ -433,14 +454,26 @@ class OrderCashflowPostgresTest {
                                                 + " acknowledged_at IS NOT NULL",
                                         Integer.class))
                 .isEqualTo(2);
-        var release = client.send(HttpRequest.newBuilder(URI.create(orderBase
-                        + "/api/v1/orders/" + orderId + "/release-table"))
-                .header("X-Internal-Secret", gatewaySecret)
-                .header("X-Tenant-Id", tenant.toString()).header("X-Branch-Id", branch.toString())
-                .header("X-User-Id", actor.toString()).header("X-User-Role", "CASHIER")
-                .header("If-Match", "\"" + secondView.path("version").asInt() + "\"")
-                .header("Idempotency-Key", "bridge-release")
-                .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        var release =
+                client.send(
+                        HttpRequest.newBuilder(
+                                        URI.create(
+                                                orderBase
+                                                        + "/api/v1/orders/"
+                                                        + orderId
+                                                        + "/release-table"))
+                                .header("X-Internal-Secret", gatewaySecret)
+                                .header("X-Tenant-Id", tenant.toString())
+                                .header("X-Branch-Id", branch.toString())
+                                .header("X-User-Id", actor.toString())
+                                .header("X-User-Role", "CASHIER")
+                                .header(
+                                        "If-Match",
+                                        "\"" + secondView.path("version").asInt() + "\"")
+                                .header("Idempotency-Key", "bridge-release")
+                                .POST(HttpRequest.BodyPublishers.noBody())
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
         assertThat(release.statusCode()).as(release.body()).isEqualTo(200);
         var releasedView = json.readTree(release.body()).at("/data/order");
         assertThat(releasedView.path("holdsTable").asBoolean()).isFalse();
@@ -448,19 +481,34 @@ class OrderCashflowPostgresTest {
         assertThat(releasedView.path("totals")).isEqualTo(secondView.path("totals"));
         assertThat(releasedView.path("payments")).isEqualTo(secondView.path("payments"));
         relayPayments();
-        assertThat(orders.root().queryForObject("SELECT count(*) FROM " + orders.schema()
-                + ".order_outbox WHERE target='CASHFLOW'", Integer.class)).isEqualTo(2);
-        assertThat(cashflow.root().queryForObject("SELECT count(*) FROM " + cashflow.schema()
-                + ".cashbook_entries", Integer.class)).isEqualTo(2);
+        assertThat(
+                        orders.root()
+                                .queryForObject(
+                                        "SELECT count(*) FROM "
+                                                + orders.schema()
+                                                + ".order_outbox WHERE target='CASHFLOW'",
+                                        Integer.class))
+                .isEqualTo(2);
+        assertThat(
+                        cashflow.root()
+                                .queryForObject(
+                                        "SELECT count(*) FROM "
+                                                + cashflow.schema()
+                                                + ".cashbook_entries",
+                                        Integer.class))
+                .isEqualTo(2);
         exportReconciliation();
     }
 
     static void exportReconciliation() throws Exception {
         var output = System.getProperty("financial.reconciliation.output");
-        if (output == null) return;
+        if (output == null) {
+            return;
+        }
         var directory = Path.of(output);
-        if (!Files.isDirectory(directory))
+        if (!Files.isDirectory(directory)) {
             throw new IllegalStateException("Existing QA output directory required");
+        }
         var payments =
                 orders.root()
                         .queryForList(

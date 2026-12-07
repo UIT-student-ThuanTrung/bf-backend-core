@@ -67,6 +67,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Detect file changes
         uses: dorny/paths-filter@v3
@@ -80,6 +82,7 @@ jobs:
               - 'gradlew'
               - 'gradlew.bat'
               - 'gradle/**'
+              - 'config/**'
               - '.github/workflows/**'
               - '.github/scripts/**'
             common-library:
@@ -129,6 +132,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Validate Docker Compose Configuration
         run: docker compose -f infra/docker-compose.yml config
@@ -146,6 +151,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -165,6 +172,13 @@ jobs:
         run: |
           echo "Preparing catalog-service contract stubs in local Maven repo..."
           ./gradlew :catalog-service:verifierStubsJar :catalog-service:publishToMavenLocal
+
+      # Kiểm tra coding conventions & phân tầng kiến trúc trên các file Java thay đổi
+      - name: Check Coding Conventions (${{ matrix.service }})
+        env:
+          BASE_REF: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || 'HEAD~1' }}
+          SERVICE: ${{ matrix.service }}
+        run: ./gradlew checkArchitecture ":${SERVICE}:checkstyleMain" ":${SERVICE}:checkstyleTest" -PbaseRef="$BASE_REF"
 
       # Chạy kiểm thử tự động cho module/service
       - name: Run Tests (${{ matrix.service }})

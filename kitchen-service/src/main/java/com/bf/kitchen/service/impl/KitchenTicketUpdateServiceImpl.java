@@ -1,0 +1,264 @@
+package com.bf.kitchen.service.impl;
+
+import com.bf.kitchen.dto.request.CancelKitchenItemDto;
+import com.bf.kitchen.dto.request.ModifyKitchenItemDto;
+import com.bf.kitchen.dto.request.MoveTableKitchenDto;
+import com.bf.kitchen.entity.KitchenInbox;
+import com.bf.kitchen.entity.KitchenTicket;
+import com.bf.kitchen.entity.KitchenTicketItem;
+import com.bf.kitchen.entity.enums.KitchenItemStatus;
+import com.bf.kitchen.entity.enums.KitchenTicketStatus;
+import com.bf.kitchen.repository.KitchenInboxRepository;
+import com.bf.kitchen.repository.KitchenTicketRepository;
+import com.bf.kitchen.service.KitchenTicketUpdateService;
+import com.bf.kitchen.websocket.KitchenEventPublisher;
+import com.bf.kitchen.websocket.KitchenRealtimeEvent;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+@RequiredArgsConstructor
+public class KitchenTicketUpdateServiceImpl implements KitchenTicketUpdateService {
+
+    private final KitchenTicketRepository ticketRepository;
+
+    private final KitchenInboxRepository inboxRepository;
+
+    private final KitchenEventPublisher eventPublisher;
+
+    @Override
+    @Transactional
+    public void cancelItem(UUID tenantId, UUID branchId, CancelKitchenItemDto event) {
+        if (!recordEvent(event.eventId(), event.orderId(), event.orderItemId(), "CANCEL_ITEM")) {
+            return;
+        }
+
+        Instant now = Instant.now();
+        var tickets = findOrderTickets(tenantId, branchId, event.orderId());
+        for (var ticket : tickets) {
+            List<KitchenTicketItem> cancelledItems = new ArrayList<>();
+            for (var item : ticket.getItems()) {
+                if (event.orderItemId().equals(item.getOrderItemId())) {
+                    item.setPreviousStatus(item.getStatus());
+                    item.setStatus(KitchenItemStatus.CANCELLED);
+                    item.setCancelReason(event.reason());
+                    item.setCancelledAt(now);
+                    item.setLastStatusChangedAt(now);
+                    item.setAlertAcknowledgedAt(null);
+                    cancelledItems.add(item);
+                }
+            }
+            if (!cancelledItems.isEmpty()) {
+                ticket.setHasUnacknowledgedAlert(true);
+                ticket.updateStatusFromItems();
+                KitchenTicket savedTicket = ticketRepository.save(ticket);
+
+                if (eventPublisher != null) {
+                    for (KitchenTicketItem cancelled : cancelledItems) {
+                        publishAfterCommit(
+                                KitchenRealtimeEvent.builder()
+                                        .eventType("ITEM_CANCELLED")
+                                        .tenantId(tenantId)
+                                        .branchId(branchId)
+                                        .orderId(event.orderId())
+                                        .orderCode(savedTicket.getOrderCode())
+                                        .ticketId(savedTicket.getId())
+                                        .ticketItemId(cancelled.getId())
+                                        .orderItemId(cancelled.getOrderItemId())
+                                        .prepAreaId(savedTicket.getPrepAreaId())
+                                        .productName(cancelled.getProductName())
+                                        .quantity(cancelled.getQuantity())
+                                        .status(KitchenItemStatus.CANCELLED.name())
+                                        .previousStatus(
+                                                cancelled.getPreviousStatus() != null
+                                                        ? cancelled.getPreviousStatus().name()
+                                                        : null)
+                                        .orderType(savedTicket.getOrderType().name())
+                                        .tableName(savedTicket.getTableName())
+                                        .queueNo(savedTicket.getQueueNo())
+                                        .cancelReason(event.reason())
+                                        .sequenceNo(savedTicket.getSequenceNo())
+                                        .hasSoundAlert(true)
+                                        .callCustomer(false)
+                                        .message(
+                                                "HỦY MÓN: "
+                                                        + cancelled.getProductName()
+                                                        + (event.reason() != null
+                                                                        && !event.reason().isBlank()
+                                                                ? " (" + event.reason() + ")"
+                                                                : ""))
+                                        .build());
+                    }
+                }
+            }
+        }
+    }
+
+    @Override
+    @Transactional
+    public void modifyItem(UUID tenantId, UUID branchId, ModifyKitchenItemDto event) {
+        if (!recordEvent(event.eventId(), event.orderId(), event.orderItemId(), "MODIFY_ITEM")) {
+            return;
+        }
+
+        Instant now = Instant.now();
+        var tickets = findOrderTickets(tenantId, branchId, event.orderId());
+        for (var ticket : tickets) {
+            List<KitchenTicketItem> modifiedItems = new ArrayList<>();
+            for (var item : ticket.getItems()) {
+                if (event.orderItemId().equals(item.getOrderItemId())) {
+                    if (event.quantity() != null && event.quantity() >= 1) {
+                        item.setQuantity(event.quantity());
+                    }
+                    if (event.note() != null) {
+                        item.setNote(event.note());
+                    }
+                    if (event.optionsSummary() != null) {
+                        item.setOptionsSummary(event.optionsSummary());
+                    }
+                    item.setModified(true);
+                    String summary =
+                            (event.modificationSummary() != null
+                                            && !event.modificationSummary().isBlank())
+                                    ? event.modificationSummary()
+                                    : buildModificationSummary(event);
+                    item.setModificationSummary(summary);
+                    item.setModifiedAt(now);
+                    item.setAlertAcknowledgedAt(null);
+                    modifiedItems.add(item);
+                }
+            }
+            if (!modifiedItems.isEmpty()) {
+                ticket.setHasUnacknowledgedAlert(true);
+                KitchenTicket savedTicket = ticketRepository.save(ticket);
+
+                if (eventPublisher != null) {
+                    for (KitchenTicketItem mod : modifiedItems) {
+                        publishAfterCommit(
+                                KitchenRealtimeEvent.builder()
+                                        .eventType("ITEM_MODIFIED")
+                                        .tenantId(tenantId)
+                                        .branchId(branchId)
+                                        .orderId(event.orderId())
+                                        .orderCode(savedTicket.getOrderCode())
+                                        .ticketId(savedTicket.getId())
+                                        .ticketItemId(mod.getId())
+                                        .orderItemId(mod.getOrderItemId())
+                                        .prepAreaId(savedTicket.getPrepAreaId())
+                                        .productName(mod.getProductName())
+                                        .quantity(mod.getQuantity())
+                                        .status(mod.getStatus().name())
+                                        .orderType(savedTicket.getOrderType().name())
+                                        .tableName(savedTicket.getTableName())
+                                        .queueNo(savedTicket.getQueueNo())
+                                        .modificationSummary(mod.getModificationSummary())
+                                        .sequenceNo(savedTicket.getSequenceNo())
+                                        .hasSoundAlert(true)
+                                        .callCustomer(false)
+                                        .message(
+                                                "SỬA MÓN: "
+                                                        + mod.getProductName()
+                                                        + " - "
+                                                        + mod.getModificationSummary())
+                                        .build());
+                    }
+                }
+            }
+        }
+    }
+
+    @Override
+    @Transactional
+    public void moveTable(UUID tenantId, UUID branchId, MoveTableKitchenDto event) {
+        if (!recordEvent(event.eventId(), event.orderId(), event.newTableId(), "MOVE_TABLE")) {
+            return;
+        }
+
+        var tickets = findOrderTickets(tenantId, branchId, event.orderId());
+        for (var ticket : tickets) {
+            if (ticket.getStatus() == KitchenTicketStatus.SERVED
+                    || ticket.getStatus() == KitchenTicketStatus.CANCELLED) {
+                continue;
+            }
+            String oldTableName = ticket.getTableName();
+            ticket.setTableId(event.newTableId());
+            String resolvedTableName =
+                    (event.newTableName() != null && !event.newTableName().isBlank())
+                            ? event.newTableName()
+                            : "Bàn " + event.newTableId().toString().substring(0, 6).toUpperCase();
+            ticket.setTableName(resolvedTableName);
+            ticket.setHasUnacknowledgedAlert(true);
+            KitchenTicket savedTicket = ticketRepository.save(ticket);
+
+            if (eventPublisher != null) {
+                publishAfterCommit(
+                        KitchenRealtimeEvent.builder()
+                                .eventType("TABLE_MOVED")
+                                .tenantId(tenantId)
+                                .branchId(branchId)
+                                .orderId(event.orderId())
+                                .orderCode(savedTicket.getOrderCode())
+                                .ticketId(savedTicket.getId())
+                                .prepAreaId(savedTicket.getPrepAreaId())
+                                .orderType(savedTicket.getOrderType().name())
+                                .tableName(resolvedTableName)
+                                .status(savedTicket.getStatus().name())
+                                .sequenceNo(savedTicket.getSequenceNo())
+                                .hasSoundAlert(true)
+                                .callCustomer(false)
+                                .message(
+                                        "CHUYỂN BÀN: "
+                                                + (oldTableName != null ? oldTableName : "Bàn cũ")
+                                                + " → "
+                                                + resolvedTableName)
+                                .build());
+            }
+        }
+    }
+
+    private boolean recordEvent(UUID eventId, UUID orderId, UUID targetId, String eventType) {
+        long lockKey = eventId.getMostSignificantBits() ^ eventId.getLeastSignificantBits();
+        inboxRepository.acquireReceiptLock(lockKey);
+        if (inboxRepository.findByEventId(eventId).isPresent()) {
+            return false;
+        }
+
+        KitchenInbox inbox = KitchenInbox.builder()
+                .eventId(eventId)
+                .orderId(orderId)
+                .batchId(orderId)
+                .ticketId(targetId)
+                .payloadHash(eventType + ":" + targetId)
+                .build();
+        inboxRepository.save(inbox);
+        return true;
+    }
+
+    private List<KitchenTicket> findOrderTickets(UUID tenantId, UUID branchId, UUID orderId) {
+        return ticketRepository.findByTenantIdAndBranchIdAndOrderId(tenantId, branchId, orderId);
+    }
+
+    private void publishAfterCommit(KitchenRealtimeEvent event) {
+        KitchenEventPublisher.afterCommit(() -> eventPublisher.publishEvent(event));
+    }
+
+    private String buildModificationSummary(ModifyKitchenItemDto event) {
+        List<String> parts = new ArrayList<>();
+        if (event.quantity() != null) {
+            parts.add("SL: " + event.quantity());
+        }
+        if (event.optionsSummary() != null && !event.optionsSummary().isBlank()) {
+            parts.add("Tùy chọn: " + event.optionsSummary());
+        }
+        if (event.note() != null && !event.note().isBlank()) {
+            parts.add("Ghi chú: " + event.note());
+        }
+        return parts.isEmpty() ? "Cập nhật món" : String.join(" | ", parts);
+    }
+}

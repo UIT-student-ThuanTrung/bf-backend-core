@@ -1,5 +1,8 @@
 package com.bf.table.service.impl;
 
+import com.bf.table.dto.response.DurableAck;
+import com.bf.table.dto.response.TableAuthority;
+import com.bf.table.dto.request.TableEventRequest;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
@@ -39,6 +42,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
@@ -173,7 +177,8 @@ public class TableServiceImpl implements TableService {
 
         // Ràng buộc AC của US-26: Không xóa bàn đang có khách
         if (table.getStatus() != TableStatus.AVAILABLE) {
-            throw new BadRequestException("Cannot delete or deactivate table currently in service (Current status: " + table.getStatus() + ")");
+            throw new BadRequestException("Cannot delete or deactivate table currently in service (Current status: "
+                    + table.getStatus() + ")");
         }
 
         // Bàn đã phát sinh giao dịch hoặc đã sử dụng -> soft delete (ẩn)
@@ -298,8 +303,11 @@ public class TableServiceImpl implements TableService {
                 || authentication.getAuthorities().stream().noneMatch(a -> roles.contains(a.getAuthority()))) {
             throw new AccessDeniedException("Verified user and tenant/branch required for table locks");
         }
-        try { return UUID.fromString(authentication.getName()); }
-        catch (IllegalArgumentException invalidActor) { throw new AccessDeniedException("Verified user UUID required"); }
+        try {
+            return UUID.fromString(authentication.getName());
+        } catch (IllegalArgumentException invalidActor) {
+            throw new AccessDeniedException("Verified user UUID required");
+        }
     }
 
     @Override
@@ -335,11 +343,13 @@ public class TableServiceImpl implements TableService {
         String qrPayload = String.format("{\"tenantId\":\"%s\",\"branchId\":\"%s\",\"tableId\":\"%s\",\"tableCode\":\"%s\"}",
                 table.getTenantId(), table.getBranchId(), table.getId(), table.getTableCode());
 
-        return new TableQrResponse(table.getId(), table.getTenantId(), table.getBranchId(), table.getTableCode(), table.getTableName(), qrUrl, qrPayload);
+        return new TableQrResponse(table.getId(), table.getTenantId(), table.getBranchId(), table.getTableCode(),
+                table.getTableName(), qrUrl, qrPayload);
     }
 
     private DiningTableResponse toEnhancedTableResponse(DiningTable table) {
-        java.util.Optional<String> lockHolder = tableLockService.getLockHolder(table.getId(), table.getTenantId(), table.getBranchId());
+        Optional<String> lockHolder =
+                tableLockService.getLockHolder(table.getId(), table.getTenantId(), table.getBranchId());
         return tableMapper.toTableResponse(table, lockHolder.isPresent(), lockHolder.orElse(null));
     }
 
@@ -349,7 +359,8 @@ public class TableServiceImpl implements TableService {
         UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Dining table not found: " + tableId));
-        return new TableAuthority(table.getId(), table.getTenantId(), table.getBranchId(), table.isActive(), table.getStatus().name());
+        return new TableAuthority(table.getId(), table.getTenantId(), table.getBranchId(), table.isActive(),
+                table.getStatus().name());
     }
 
     @Override
@@ -362,7 +373,8 @@ public class TableServiceImpl implements TableService {
         long currentEpoch = table.getClaimEpoch() != null ? table.getClaimEpoch() : 0L;
         int currentVersion = table.getOrderVersion() != null ? table.getOrderVersion() : 0;
 
-        if (request.claimEpoch() > currentEpoch || (request.claimEpoch() == currentEpoch && request.orderVersion() >= currentVersion)) {
+        if (request.claimEpoch() > currentEpoch
+                || (request.claimEpoch() == currentEpoch && request.orderVersion() >= currentVersion)) {
             table.setClaimEpoch(request.claimEpoch());
             table.setOrderVersion(request.orderVersion());
             TableStatus newStatus = TableStatus.valueOf(request.status());
@@ -379,8 +391,10 @@ public class TableServiceImpl implements TableService {
             DiningTable saved = diningTableRepository.save(table);
             tableRealtimePublisher.broadcastTableChange(toEnhancedTableResponse(saved));
         } else {
-            log.warn("[FENCE STALE] Ignored stale TableEvent eventId={} for tableId={}, current epoch={}, version={}, incoming epoch={}, version={}",
-                    request.eventId(), table.getId(), currentEpoch, currentVersion, request.claimEpoch(), request.orderVersion());
+            log.warn("[FENCE STALE] Ignored stale TableEvent eventId={} for tableId={}, "
+                            + "current epoch={}, version={}, incoming epoch={}, version={}",
+                    request.eventId(), table.getId(), currentEpoch, currentVersion,
+                    request.claimEpoch(), request.orderVersion());
         }
 
         return new DurableAck(request.eventId(), true);

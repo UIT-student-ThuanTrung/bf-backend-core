@@ -1,0 +1,203 @@
+import groovy.json.JsonOutput
+
+// Direct regression fixtures for the existing guard/configuration; no application test framework.
+tasks.register('verifyConventionsRegression') {
+    group = 'verification'
+    doLast {
+        List results = []
+        def verify = { String name, Closure assertion ->
+            assertion.call()
+            results.add([name: name, result: 'PASS'])
+        }
+        def reject = { Closure operation ->
+            boolean rejected = false
+            try { operation.call() } catch (GradleException expected) { rejected = true }
+            assert rejected : 'Expected fail-closed rejection'
+        }
+        String path = 'catalog-service/src/main/java/com/bf/catalog/controller/ExampleController.java'
+        String original = '''package com.bf.catalog.controller;
+import com.bf.catalog.repository.ExampleRepository;
+class ExampleController {
+    private final ExampleRepository repository = null;
+    public record Request(String name) {}
+    void existing() { repository.findAll(); }
+}
+'''
+        def scan = { String text -> architectureGuard.scan.call(path, text) }
+        def baseline = scan(original)
+        def compare = { String text -> architectureGuard.compare.call(baseline, scan(text)) }
+        verify('unchanged debt is retained by identity') { assert compare(original).retained.size() == 3 }
+        verify('line/format movement does not change identity') { assert compare('\n\n' + original).retained.size() == 3 }
+        verify('removed violation reduces debt') {
+            def result = compare(original.replace('    public record Request(String name) {}\n', ''))
+            assert result.removed.size() == 1 && !result.added && !result.expanded
+        }
+        verify('new violation fails') { assert compare(original.replace('void existing()', 'record Extra(int value) {}\n    void existing()')).added.size() == 1 }
+        verify('equal count replacement is new debt') {
+            def result = compare(original.replace('record Request', 'record Replacement'))
+            assert result.removed.size() == 1 && result.added.size() == 1
+        }
+        verify('expanded existing record fails') { assert compare(original.replace('String name)', 'String name, int age)')).expanded.size() == 1 }
+        verify('reduced existing record is allowed') {
+            def result = compare(original.replace('String name)', ')'))
+            assert result.reduced.size() == 1 && !result.added && !result.expanded
+        }
+        verify('expanded repository calls fail') { assert compare(original.replace('repository.findAll();', 'repository.findAll(); repository.deleteAll();')).expanded.size() == 1 }
+        verify('new method using an existing dependency fails') { assert compare(original.replace('void existing()', 'void added() { repository.findAll(); }\n    void existing()')).expanded.size() == 1 }
+        verify('changed repository dependency cannot replace retained debt') {
+            def result = compare(original.replace('ExampleRepository', 'AnotherRepository'))
+            assert result.added.size() == 2 && result.removed.size() == 2
+        }
+        verify('field removal cannot hide replacement with repository parameter') {
+            def result = compare(original.replace('    private final ExampleRepository repository = null;\n', '')
+                    .replace('void existing()', 'void existing(ExampleRepository repository)'))
+            assert result.added.any { it.symbol.endsWith('#repository') } && result.expanded
+        }
+        verify('field removal cannot hide repository return dependency') {
+            def result = compare(original.replace('    private final ExampleRepository repository = null;\n', '')
+                    .replace('void existing() { repository.findAll(); }', 'ExampleRepository existing() { return null; }'))
+            assert result.added.any { it.symbol.endsWith('#return') }
+        }
+        verify('wrapping dependency in collection is expanded rather than removed debt') {
+            def result = compare(original.replace('ExampleRepository repository = null', 'java.util.List<ExampleRepository> repository = null'))
+            assert result.expanded && !result.removed
+        }
+        verify('moving violation to another path is not reduction') {
+            def result = architectureGuard.compare.call(baseline, architectureGuard.scan.call(path.replace('ExampleController', 'MovedController'), original))
+            assert result.added.size() == 3 && result.removed.size() == 3
+        }
+        verify('new wildcard import fails') { assert compare(original.replace('package com.bf.catalog.controller;', 'package com.bf.catalog.controller;\nimport java.util.*;')).added.size() == 1 }
+        verify('new transactional controller authority fails') {
+            assert compare(original.replace('void existing()', '@org.springframework.transaction.annotation.Transactional void existing()')).added.any { it.rule == 'ControllerNoTransactional' }
+        }
+        verify('comments and strings do not fabricate dependencies') { assert compare(original.replace('void existing()', '// java.util.UUID ignored\n    void existing()')).retained.size() == 3 }
+        verify('application profile is not changed to universal controller rules') {
+            assert !architectureGuard.scan.call('cashflow-service/src/main/java/com/bf/cashflow/Operation.java', original.replace('ExampleController', 'Operation'))
+        }
+        verify('unparseable source fails closed') { reject { scan('class ExampleController { @') } }
+
+        // IR-GUARD-01/02: preserve all original fixtures above/below and add lexical controls.
+        String local = 'package com.bf.catalog.controller; class ExampleController { void handle() { record Request(String name) {} } }'
+        verify('IR01 new method-local record fails') { assert architectureGuard.scan.call(path, local).count { it.rule == 'ControllerNoInlineDto' } == 1 }
+        verify('IR01 moving member record into method is not deletion') {
+            String before = 'package com.bf.catalog.controller; class ExampleController { record Request(String name) {} void handle() {} }'
+            def result = architectureGuard.compare.call(scan(before), scan(local))
+            assert result.added.size() == 1 && result.removed.size() == 1
+        }
+        verify('IR01 unchanged local record retains identity across line changes') {
+            def result = architectureGuard.compare.call(scan(local), scan('\n' + local))
+            assert result.retained.size() == 1 && !result.added && !result.expanded
+        }
+        verify('IR01 genuine local type deletion is allowed') {
+            def result = architectureGuard.compare.call(scan(local), scan(local.replace('record Request(String name) {}', '')))
+            assert result.removed.size() == 1 && !result.added && !result.expanded
+        }
+        verify('IR01 local class and enum in nested blocks are discovered') {
+            assert scan(local.replace('record Request(String name) {}', '{ class Helper {} enum Choice { ONE } }')).count { it.rule == 'ControllerNoInlineDto' } == 2
+        }
+        verify('IR01 overloads have separate lexical owners') {
+            String text = local.replace('void handle()', 'void handle(int number)').replace('class ExampleController {', 'class ExampleController { void handle(String name) { record Request(String name) {} }')
+            def found = scan(text).findAll { it.rule == 'ControllerNoInlineDto' }
+            assert found.size() == 2 && found*.identity.toSet().size() == 2
+            assert found.any { it.symbol.contains('handle(int)') } && found.any { it.symbol.contains('handle(String)') }
+        }
+        verify('IR01 sibling lexical blocks do not collapse local type identity') {
+            def found = scan(local.replace('record Request(String name) {}', '{ record Request(String name) {} } { record Request(String name) {} }')).findAll { it.rule == 'ControllerNoInlineDto' }
+            assert found.size() == 2 && found*.identity.toSet().size() == 2
+        }
+        verify('IR01 ordinary member type is counted exactly once') { assert scan(original).count { it.rule == 'ControllerNoInlineDto' } == 1 }
+        verify('IR01 lambda and local-class method scopes are traversed') {
+            String text = 'package com.bf.catalog.controller; class ExampleController { void handle() { Runnable r = () -> { class Local { void run() { enum Choice { ONE } } } }; } }'
+            def found = scan(text).findAll { it.rule == 'ControllerNoInlineDto' }
+            assert found.size() == 2 && found*.identity.toSet().size() == 2
+        }
+
+        String qualified = original.replace('repository.findAll();', 'ExampleController.this.repository.findAll();')
+        def repositoryField = { findings -> findings.find { it.rule == 'ControllerNoRepository' && it.symbol.endsWith('#repository') } }
+        verify('IR02 unchanged qualified access retains footprint') {
+            def result = architectureGuard.compare.call(scan(qualified), scan('\n' + qualified))
+            assert result.retained.size() == 3 && !result.expanded
+        }
+        verify('IR02 equivalent unqualified this and qualified-this syntax is unchanged') {
+            [original.replace('repository.findAll();', 'this.repository.findAll();'), qualified].each { text ->
+                def result = compare(text)
+                assert result.retained.size() == 3 && !result.added && !result.expanded
+            }
+        }
+        verify('IR02 exact review qualified-this expansion fails') {
+            def result = compare(original.replace('repository.findAll();', 'repository.findAll(); ExampleController.this.repository.deleteAll();'))
+            assert result.expanded.any { it.symbol.endsWith('#repository') }
+        }
+        verify('IR02 qualified call multiplicity is preserved') {
+            def result = architectureGuard.compare.call(scan(qualified), scan(qualified.replace('ExampleController.this.repository.findAll();', 'ExampleController.this.repository.findAll(); ExampleController.this.repository.findAll();')))
+            assert result.expanded.any { it.symbol.endsWith('#repository') }
+        }
+        verify('IR02 unrelated local shadow is not repository field usage') {
+            String before = original.replace('repository.findAll();', 'Object repository = new Object(); repository.toString();')
+            String after = before.replace('repository.toString();', 'repository.toString(); repository.hashCode();')
+            def result = architectureGuard.compare.call(scan(before), scan(after))
+            assert !result.added && !result.expanded
+        }
+        verify('IR02 parameter shadow is not repository field usage') {
+            String before = original.replace('void existing()', 'void existing(Object repository)').replace('repository.findAll();', 'repository.toString();')
+            String after = before.replace('repository.toString();', 'repository.hashCode();')
+            assert repositoryField(scan(before)).footprint == repositoryField(scan(after)).footprint
+        }
+        verify('IR02 block shadow ends before subsequent actual field access') {
+            String before = original.replace('repository.findAll();', '{ Object repository = new Object(); repository.toString(); } repository.findAll();')
+            def result = architectureGuard.compare.call(scan(before), scan(before.replace('repository.findAll();', 'ExampleController.this.repository.findAll();')))
+            assert !result.added && !result.expanded
+        }
+        verify('IR02 qualified outer instance selects its actual repository field') {
+            String before = original.replace('void existing() { repository.findAll(); }', 'class Inner { Object repository; void run() { ExampleController.this.repository.findAll(); } }')
+            String after = before.replace('ExampleController.this.repository.findAll();', 'ExampleController.this.repository.findAll(); ExampleController.this.repository.deleteAll();')
+            def result = architectureGuard.compare.call(scan(before), scan(after))
+            assert result.expanded.any { it.rule == 'ControllerNoRepository' && it.symbol.endsWith('#repository') }
+        }
+        verify('IR02 unrelated inner field is not the outer dependency') {
+            String before = original.replace('void existing() { repository.findAll(); }', 'class Inner { Object repository; void run() { repository.toString(); } }')
+            String after = before.replace('repository.toString();', 'repository.hashCode();')
+            assert repositoryField(scan(before)).footprint == repositoryField(scan(after)).footprint
+        }
+        verify('IR02 canonical call arguments preserve equivalent field references') {
+            String before = original.replace('repository.findAll();', 'repository.consume(repository);')
+            def result = architectureGuard.compare.call(scan(before), scan(before.replace('repository.consume(repository);', 'this.repository.consume(ExampleController.this.repository);')))
+            assert !result.added && !result.expanded
+        }
+        verify('IR02 lambda parameter shadow survives receiver normalization') {
+            String before = original.replace('repository.findAll();', 'repository.forEach(repository -> repository.toString());')
+            String after = before.replace('repository.forEach(', 'this.repository.forEach(')
+            def result = architectureGuard.compare.call(scan(before), scan(after))
+            assert !result.added && !result.expanded
+        }
+
+        String anchor = '353df31b64fc3a02e0ee64f5f65a60622cf52501'
+        String head = 'a' * 40
+        Map environment = [GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'pull_request', GITHUB_SHA: head]
+        Map event = [pull_request: [base: [ref: 'dev', sha: anchor]]]
+        verify('local baseline is immutable') { assert architectureGuard.baselinePolicy.call([:], [:], head, null) == anchor }
+        verify('caller cannot move local baseline') { reject { architectureGuard.baselinePolicy.call([:], [:], head, 'HEAD') } }
+        verify('PR baseline is pinned to event SHA rather than moving branch') { assert architectureGuard.baselinePolicy.call(environment, event, head, 'origin/dev') == anchor }
+        verify('CI checkout mismatch fails') { reject { architectureGuard.baselinePolicy.call(environment, event, anchor, 'origin/dev') } }
+        verify('arbitrary CI ref fails') { reject { architectureGuard.baselinePolicy.call(environment, event, head, 'origin/other') } }
+        verify('missing event baseline fails') { reject { architectureGuard.baselinePolicy.call(environment, [:], head, null) } }
+        verify('push compares all commits since event before SHA') {
+            assert architectureGuard.baselinePolicy.call([GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_SHA: head], [before: anchor], head, 'HEAD~1') == anchor
+        }
+        verify('zero event baseline fails rather than skipping') {
+            reject { architectureGuard.baselinePolicy.call([GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_SHA: head], [before: '0' * 40], head, null) }
+        }
+
+        File expected = layout.buildDirectory.dir('regression/generated-test-sources/contractTest/java').get().asFile
+        List outputs = [expected]
+        verify('only exact declared generated source is excluded') { assert generatedContractSource.call(expected, expected, outputs, new File(expected, 'Generated.java')) }
+        verify('handwritten contract support remains checked') { assert !generatedContractSource.call(expected, expected, outputs, file('catalog-service/src/contractTest/java/Support.java')) }
+        verify('sibling prefix is not a generated source') { assert !generatedContractSource.call(expected, expected, outputs, new File(expected.parentFile, 'java-handwritten/Support.java')) }
+        verify('generator output cannot be redirected to handwritten source') { reject { generatedContractSource.call(file('catalog-service/src/contractTest/java'), expected, outputs, new File(expected, 'Generated.java')) } }
+        verify('undeclared generated boundary fails closed') { reject { generatedContractSource.call(expected, expected, [], new File(expected, 'Generated.java')) } }
+        File report = layout.buildDirectory.file('reports/conventions-regression/results.json').get().asFile
+        report.parentFile.mkdirs()
+        report.text = JsonOutput.prettyPrint(JsonOutput.toJson([tests: results.size(), failures: 0, cases: results]))
+        logger.lifecycle('[verifyConventionsRegression] ' + results.size() + ' fixtures PASS')
+    }
+}

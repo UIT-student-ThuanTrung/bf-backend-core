@@ -7,6 +7,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.UUID;
 
@@ -41,6 +43,19 @@ public class KitchenEventPublisher {
             @Autowired(required = false) StringRedisTemplate stringRedisTemplate) {
         this.messagingTemplate = messagingTemplate;
         this.stringRedisTemplate = stringRedisTemplate;
+    }
+
+    public static void afterCommit(Runnable publication) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            publication.run();
+            return;
+        }
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                publication.run();
+            }
+        });
     }
 
     public void publishEvent(KitchenRealtimeEvent event) {

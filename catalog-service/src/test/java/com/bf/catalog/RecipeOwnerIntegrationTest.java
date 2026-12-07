@@ -36,8 +36,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.WebApplicationContext;
 
-import static com.bf.catalog.controller.RecipeOwnerController.OwnerType.OPTION_ITEM;
-import static com.bf.catalog.controller.RecipeOwnerController.OwnerType.PRODUCT_VARIANT;
+import static com.bf.catalog.entity.enums.RecipeOwnerType.OPTION_ITEM;
+import static com.bf.catalog.entity.enums.RecipeOwnerType.PRODUCT_VARIANT;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -53,8 +53,14 @@ class RecipeOwnerIntegrationTest {
     @Autowired OptionItemRepository options;
     @Autowired ProductOptionGroupRepository links;
     @Autowired WebApplicationContext context;
-    @AfterEach void clear() { TenantContextHolder.clear(); }
-    @Test @Transactional
+
+    @AfterEach
+    void clear() {
+        TenantContextHolder.clear();
+    }
+
+    @Test
+    @Transactional
     void returnsOnlyActiveLinkedToppingsAndRejectsForeignOwners() throws Exception {
         UUID tenant = UUID.randomUUID();
         TenantContextHolder.setTenantId(tenant);
@@ -66,12 +72,13 @@ class RecipeOwnerIntegrationTest {
         var group = groups.save(OptionGroup.builder().groupCode("TOP").groupName("Toppings").build());
         var topping = options.save(OptionItem.builder().optionGroup(group).itemCode("PEARL").itemName("Pearl").isTopping(true).build());
         var ice = options.save(OptionItem.builder().optionGroup(group).itemCode("ICE").itemName("Ice").build());
-        var hidden = options.save(OptionItem.builder().optionGroup(group).itemCode("OLD").itemName("Old").isTopping(true).isActive(false).build());
+        var hidden = options.save(OptionItem.builder().optionGroup(group).itemCode("OLD")
+                .itemName("Old").isTopping(true).isActive(false).build());
         group.getItems().add(topping);
         group.getItems().add(ice);
         group.getItems().add(hidden);
         links.save(ProductOptionGroup.builder().product(product).optionGroup(group).build());
-        var result = controller.get(PRODUCT_VARIANT,variant.getId()).data();
+        var result = controller.get(PRODUCT_VARIANT, variant.getId()).getBody().data();
         assertThat(result.allowedOptionItemIds()).containsExactly(topping.getId());
         var referenceContext = referenceOwners.get(variant.getId(), List.of(ice.getId()));
         assertThat(referenceContext.ownerId()).isEqualTo(variant.getId());
@@ -84,23 +91,24 @@ class RecipeOwnerIntegrationTest {
                 .containsExactlyInAnyOrder(topping.getId(), ice.getId()).doesNotContain(hidden.getId());
         assertThat(result.optionGroups().getFirst().selectionType()).isEqualTo("SINGLE");
         assertThat(result.optionGroups().getFirst().maxSelect()).isEqualTo(1);
-        assertThat(controller.get(OPTION_ITEM,topping.getId()).data().active()).isTrue();
-        assertThatThrownBy(() -> controller.get(OPTION_ITEM,ice.getId()))
+        assertThat(controller.get(OPTION_ITEM, topping.getId()).getBody().data().active()).isTrue();
+        assertThatThrownBy(() -> controller.get(OPTION_ITEM, ice.getId()))
                 .isInstanceOf(ResourceNotFoundException.class);
         var mvc = MockMvcBuilders.webAppContextSetup(context)
                 .apply(SecurityMockMvcConfigurers.springSecurity()).build();
         mvc.perform(MockMvcRequestBuilders.get(
-                "/api/v1/products/recipe-owners/PRODUCT_VARIANT/"+variant.getId())
+                "/api/v1/products/recipe-owners/PRODUCT_VARIANT/" + variant.getId())
                 .header("X-Tenant-Id", tenant.toString()).header("X-User-Id", UUID.randomUUID().toString())
                 .header("X-Internal-Secret", "test-recipe-owner-only"))
                 .andExpect(MockMvcResultMatchers.status().isOk())
                 .andExpect(MockMvcResultMatchers.jsonPath("$.data.ownerId").value(variant.getId().toString()));
         TenantContextHolder.setTenantId(UUID.randomUUID());
-        assertThatThrownBy(() -> controller.get(PRODUCT_VARIANT,variant.getId()))
+        assertThatThrownBy(() -> controller.get(PRODUCT_VARIANT, variant.getId()))
                 .isInstanceOf(ResourceNotFoundException.class);
-        assertThatThrownBy(() -> controller.get(OPTION_ITEM,topping.getId()))
+        assertThatThrownBy(() -> controller.get(OPTION_ITEM, topping.getId()))
                 .isInstanceOf(ResourceNotFoundException.class);
     }
+
     @Autowired RecipeOwnerQueryService query;
     @Autowired PlatformTransactionManager transactionManager;
 

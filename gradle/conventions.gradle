@@ -1,5 +1,4 @@
 import java.nio.file.Path
-import java.util.regex.Pattern
 
 // =============================================================================
 // BF Backend Core - Automated Convention & Layered Architecture Guard
@@ -79,6 +78,15 @@ def resolveChangedJavaFiles = { ->
 
 Set<File> changedJavaFiles = checkAll ? Collections.emptySet() : resolveChangedJavaFiles()
 
+// Exact SCC-generated Java boundary; handwritten contract support is never excluded.
+ext.generatedContractSource = { File actual, File expected, Collection<File> outputs, File source ->
+    File root = actual.canonicalFile
+    if (root != expected.canonicalFile || !outputs.collect { it.canonicalFile }.contains(root)) {
+        throw new GradleException('Unverified contract generator source boundary; refusing style exclusion.')
+    }
+    source.canonicalFile.toPath().startsWith(root.toPath())
+}
+
 subprojects {
     apply plugin: 'checkstyle'
 
@@ -91,6 +99,15 @@ subprojects {
     }
 
     tasks.withType(Checkstyle).configureEach { Checkstyle task ->
+        if (task.name == 'checkstyleContractTest' && project.plugins.hasPlugin('org.springframework.cloud.contract')) {
+            def generation = project.tasks.named('generateContractTests')
+            def expectedRoot = project.layout.buildDirectory.dir('generated-test-sources/contractTest/java')
+            task.dependsOn generation
+            task.exclude { element ->
+                rootProject.generatedContractSource.call(generation.get().generatedTestSourcesDir.get().asFile,
+                        expectedRoot.get().asFile, generation.get().outputs.files.files, element.file)
+            }
+        }
         if (!checkAll) {
             Path projectPath = project.projectDir.toPath().toRealPath()
             Set<File> moduleTargets = changedJavaFiles.findAll { File file ->
@@ -120,161 +137,82 @@ subprojects {
     }
 }
 
-def stripCommentsAndStrings = { String line, boolean[] inBlockComment ->
-    StringBuilder out = new StringBuilder()
-    int i = 0
-    int n = line.length()
-    boolean inString = false
-    boolean inChar = false
-
-    while (i < n) {
-        char c = line.charAt(i)
-        char next = (i + 1 < n) ? line.charAt(i + 1) : '\0'
-
-        if (inBlockComment[0]) {
-            if (c == '*' && next == '/') {
-                inBlockComment[0] = false
-                i += 2
-            } else {
-                i++
-            }
-            continue
-        }
-
-        if (inString) {
-            if (c == '\\' && i + 1 < n) {
-                i += 2
-            } else if (c == '"') {
-                inString = false
-                out.append('"')
-                i++
-            } else {
-                i++
-            }
-            continue
-        }
-
-        if (inChar) {
-            if (c == '\\' && i + 1 < n) {
-                i += 2
-            } else if (c == '\'') {
-                inChar = false
-                out.append('\'')
-                i++
-            } else {
-                i++
-            }
-            continue
-        }
-
-        if (c == '/' && next == '*') {
-            inBlockComment[0] = true
-            i += 2
-            continue
-        }
-        if (c == '/' && next == '/') {
-            break
-        }
-        if (c == '"') {
-            inString = true
-            out.append('"')
-            i++
-            continue
-        }
-        if (c == '\'') {
-            inChar = true
-            out.append('\'')
-            i++
-            continue
-        }
-
-        out.append(c)
-        i++
-    }
-    return out.toString()
-}
+apply from: 'gradle/architecture-guard.gradle'
+apply from: 'gradle/tests/conventions-regression.gradle'
 
 tasks.register('checkArchitecture') {
     group = 'verification'
-    description = 'Kiểm tra quy tắc phân tầng (Controller/Service/Repository/DTO) và import trên các file Java thay đổi.'
-
+    description = 'Reject new/expanded architecture violations; report retained reviewed baseline debt by identity.'
+    dependsOn 'verifyConventionsRegression'
     doLast {
-        List<File> targets = []
+        def gitChecked = { List<String> args ->
+            def result = runGit(args)
+            if (result.exitCode != 0) throw new GradleException('Architecture Git verification failed; cannot skip enforcement.')
+            result.output.trim()
+        }
+        String head = gitChecked(['rev-parse', 'HEAD'])
+        Map event = [:]
+        Map environment = System.getenv()
+        if (environment.GITHUB_ACTIONS == 'true') {
+            File eventFile = environment.GITHUB_EVENT_PATH ? new File(environment.GITHUB_EVENT_PATH) : null
+            if (eventFile == null || !eventFile.isFile()) throw new GradleException('Trusted architecture CI event metadata is missing.')
+            event = new groovy.json.JsonSlurper().parse(eventFile) as Map
+        }
+        String anchor = architectureGuard.baselinePolicy.call(environment, event, head, baseRef)
+        gitChecked(['cat-file', '-e', anchor + '^{commit}'])
+        gitChecked(['merge-base', '--is-ancestor', anchor, 'HEAD'])
+        if (environment.GITHUB_ACTIONS == 'true') {
+            if (environment.GITHUB_EVENT_NAME == 'pull_request') {
+                String reviewedSource = event.pull_request?.head?.sha
+                if (!(reviewedSource ==~ /[a-f0-9]{40}/)) throw new GradleException('Reviewed PR source SHA is missing.')
+                gitChecked(['merge-base', '--is-ancestor', reviewedSource, 'HEAD'])
+            }
+            gitChecked(['diff', '--exit-code', 'HEAD', '--', '*.java', '*.gradle', '*.gradle.kts'])
+            if (gitChecked(['ls-files', '--others', '--exclude-standard', '--', '*.java', '*.gradle', '*.gradle.kts'])) {
+                throw new GradleException('CI contains unreviewed Java/Gradle source; refusing architecture acceptance.')
+            }
+        }
+        Set<String> paths = new LinkedHashSet<>()
         if (checkAll) {
-            rootProject.subprojects.each { sub ->
-                def mainDir = sub.file('src/main/java')
-                if (mainDir.exists()) {
-                    targets.addAll(sub.fileTree(dir: mainDir, include: '**/*.java').files)
+            paths.addAll(gitChecked(['ls-tree', '-r', '--name-only', anchor]).readLines())
+            subprojects.each { sub ->
+                sub.fileTree(dir: 'src/main/java', include: '**/*.java').files.each { source ->
+                    paths.add(rootDir.toPath().relativize(source.toPath()).toString().replace('\\', '/'))
                 }
             }
         } else {
-            targets.addAll(changedJavaFiles.findAll { File f ->
-                String normalized = f.absolutePath.replace('\\', '/')
-                normalized.contains('/src/main/java/')
-            })
+            paths.addAll(gitChecked(['diff', '--name-only', '--no-renames', '--diff-filter=ACMRD', anchor, '--']).readLines())
+            paths.addAll(gitChecked(['ls-files', '--others', '--exclude-standard']).readLines())
         }
-
-        if (targets.isEmpty()) {
-            logger.lifecycle('[checkArchitecture] Không có file Java nào trong src/main/java cần kiểm tra.')
-            return
-        }
-
-        Pattern wildcardImportPattern = Pattern.compile('^\\s*import\\s+(?:static\\s+)?[\\w.]+\\.\\*\\s*;')
-        Pattern inlineFqcnPattern = Pattern.compile('^(?!\\s*import\\b).*\\b(?:com\\.bf|java\\.[a-z]+|jakarta\\.[a-z]+|org\\.springframework)(?:\\.[a-z0-9_]+)*\\.[A-Z][A-Za-z0-9_]*\\b')
-        Pattern repoImportPattern = Pattern.compile('^\\s*import\\s+(?:static\\s+)?com\\.bf\\.[\\w.]+\\.repository\\.[\\w.*]+\\s*;')
-        Pattern repoFieldPattern = Pattern.compile('\\b(?:private|protected|public)?\\s*(?:final\\s+)?[A-Z][A-Za-z0-9_]*Repository\\b')
-        Pattern transactionalPattern = Pattern.compile('@Transactional\\b|^\\s*import\\s+(?:org\\.springframework\\.transaction\\.annotation|jakarta\\.transaction)\\.Transactional\\s*;')
-        Pattern nestedTypeInControllerPattern = Pattern.compile('^\\s+(?:public|protected|private)?\\s*(?:static\\s+)?(?:final\\s+)?(?:record|class|enum)\\s+[A-Z][A-Za-z0-9_]*\\b')
-
-        List<String> violations = []
-
-        targets.sort { it.absolutePath }.each { File file ->
-            String relativePath = rootProject.projectDir.toPath().relativize(file.toPath()).toString().replace('\\', '/')
-            boolean isController = relativePath.contains('/controller/') || file.name.endsWith('Controller.java')
-
-            boolean[] inBlockComment = [false] as boolean[]
-            List<String> lines = file.readLines('UTF-8')
-
-            lines.eachWithIndex { String rawLine, int idx ->
-                int lineNo = idx + 1
-                String code = stripCommentsAndStrings(rawLine, inBlockComment)
-                if (code.trim().isEmpty()) {
-                    return
-                }
-
-                if (wildcardImportPattern.matcher(code).find()) {
-                    violations.add("${relativePath}:${lineNo} [NoWildcardImport] Không dùng wildcard import ('*'); hãy import tường minh từng class.")
-                }
-
-                if (inlineFqcnPattern.matcher(code).find()) {
-                    violations.add("${relativePath}:${lineNo} [NoInlineFqcn] Không gọi FQCN inline; hãy import class ở đầu file.")
-                }
-
-                if (isController) {
-                    if (repoImportPattern.matcher(code).find() || repoFieldPattern.matcher(code).find()) {
-                        violations.add("${relativePath}:${lineNo} [ControllerNoRepository] Controller không được import hoặc inject Repository; hãy tách qua tầng Service.")
-                    }
-                    if (transactionalPattern.matcher(code).find()) {
-                        violations.add("${relativePath}:${lineNo} [ControllerNoTransactional] Không đặt @Transactional trong Controller; hãy quản lý transaction ở tầng Service.")
-                    }
-                    if (nestedTypeInControllerPattern.matcher(code).find()) {
-                        violations.add("${relativePath}:${lineNo} [ControllerNoInlineDto] Không khai báo DTO/record/class/enum lồng trong Controller; hãy tách thành file riêng trong dto/request, dto/response hoặc entity/enums.")
-                    }
-                }
+        paths = paths.findAll { it.contains('/src/main/java/') && it.endsWith('.java') } as Set<String>
+        List baseline = [], candidate = []
+        Map sourceHashes = [:]
+        paths.sort().each { String path ->
+            if (gitChecked(['ls-tree', '--name-only', anchor, '--', path])) {
+                baseline.addAll(architectureGuard.scan.call(path, gitChecked(['show', anchor + ':' + path])))
+            }
+            File source = rootProject.file(path)
+            if (source.isFile()) {
+                candidate.addAll(architectureGuard.scan.call(path, source.getText('UTF-8')))
+                sourceHashes[path] = java.security.MessageDigest.getInstance('SHA-256').digest(source.bytes).encodeHex().toString()
             }
         }
-
-        if (!violations.isEmpty()) {
-            StringBuilder report = new StringBuilder()
-            report.append("\nPhát hiện ${violations.size()} lỗi vi phạm coding convention / kiến trúc:\n")
-            violations.each { String v ->
-                report.append("  - ${v}\n")
-            }
-            report.append("\nXem chi tiết quy ước tại AGENTS.md.\n")
-            throw new GradleException(report.toString())
+        Map result = architectureGuard.compare.call(baseline, candidate)
+        File report = layout.buildDirectory.file('reports/architecture/verification.json').get().asFile
+        report.parentFile.mkdirs()
+        report.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(
+                [baseline: anchor, reviewedHead: head, targetPaths: paths.sort(), sourceSha256: sourceHashes,
+                 debtClassification: 'RETAINED_DEBT_NOT_APPROVED_EXCEPTION', results: result]))
+        result.retained.each { logger.lifecycle('[RETAINED_DEBT_NOT_APPROVED_EXCEPTION] ' + it.identity) }
+        result.reduced.each { logger.lifecycle('[REDUCED_DEBT] ' + it.identity) }
+        result.removed.each { logger.lifecycle('[REMOVED_DEBT] ' + it.identity) }
+        List rejected = result.added + result.expanded
+        if (rejected) {
+            rejected.each { logger.error('[NEW_OR_EXPANDED] ' + it.identity + ' line=' + it.line) }
+            throw new GradleException('Architecture rejected ' + rejected.size() + ' new/expanded identities; see ' + report)
         }
-
-        logger.lifecycle("[checkArchitecture] Đã kiểm tra ${targets.size()} file Java — PASS.")
+        logger.lifecycle('[checkArchitecture] PASS: targets=' + paths.size() + ', retained=' + result.retained.size()
+                + ', reduced=' + result.reduced.size() + ', removed=' + result.removed.size() + '; debt is not architectural acceptance.')
     }
 }
 

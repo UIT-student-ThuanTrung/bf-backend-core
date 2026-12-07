@@ -15,6 +15,25 @@ spring:
       server:
         webflux:
           routes:
+            # Single route authority. Keep URL properties independent of route definitions.
+            - id: inventory-service-docs
+              uri: ${INVENTORY_SERVICE_URL:http://localhost:8089}
+              predicates:
+                - Path=/v3/api-docs/inventory-service
+              filters:
+                - RewritePath=/v3/api-docs/inventory-service, /v3/api-docs
+
+            - id: inventory-service-api
+              uri: ${INVENTORY_SERVICE_URL:http://localhost:8089}
+              predicates:
+                - Path=/api/v1/ingredients,/api/v1/ingredients/**,/api/v1/stock-balances,/api/v1/stock-balances/**,/api/v1/stock-movements,/api/v1/stock-movements/**,/api/v1/stock-receipts,/api/v1/stock-receipts/**,/api/v1/suppliers,/api/v1/suppliers/**,/api/v1/inventory/**
+
+            - id: ai-service-bill-ocr
+              uri: ${AI_SERVICE_URL:http://localhost:8093}
+              predicates:
+                - Path=/api/v1/ai/bill-ocr,/api/v1/ai/bill-ocr/review
+                - Method=POST
+
             # Route 1: Chuyển tiếp OpenAPI Docs của Catalog Service
             - id: catalog-service-docs
               uri: ${CATALOG_SERVICE_URL:http://localhost:8081}
@@ -49,13 +68,13 @@ spring:
             - id: order-service-api
               uri: ${ORDER_SERVICE_URL:http://localhost:8082}
               predicates:
-                - Path=/api/v1/orders/**
+                - Path=/api/v1/orders,/api/v1/orders/**
 
             # Route 6: Chuyển tiếp các request nghiệp vụ Auth Service & Platform Admin
             - id: auth-service-api
               uri: ${AUTH_SERVICE_URL:http://localhost:8083}
               predicates:
-                - Path=/api/v1/auth/**, /api/v1/platform/**
+                - Path=/api/v1/auth,/api/v1/auth/**,/api/v1/platform,/api/v1/platform/**
 
             # Route 7: Chuyển tiếp OpenAPI Docs của Recipe Service
             - id: recipe-service-docs
@@ -69,7 +88,7 @@ spring:
             - id: recipe-service-api
               uri: ${RECIPE_SERVICE_URL:http://localhost:8084}
               predicates:
-                - Path=/api/v1/recipes/**
+                - Path=/api/v1/recipes,/api/v1/recipes/**
 
             # Route 9: Chuyển tiếp OpenAPI Docs của Table Service
             - id: table-service-docs
@@ -112,11 +131,10 @@ spring:
                 - Path=/ws/kitchen/**
 
           globalcors:
+            add-to-simple-url-handler-mapping: true
             cors-configurations:
               '[/**]':
-                allowedOrigins:
-                  - "http://localhost:3000"
-                  - "http://127.0.0.1:3000"
+                allowedOrigins: "${GATEWAY_CORS_ALLOWED_ORIGINS:http://localhost:3000,http://127.0.0.1:3000}"
                 allowedMethods:
                   - GET
                   - POST
@@ -125,6 +143,9 @@ spring:
                   - PATCH
                   - OPTIONS
                 allowedHeaders: "*"
+                exposedHeaders:
+                  - ETag
+                  - Location
                 allowCredentials: true
                 maxAge: 3600
 

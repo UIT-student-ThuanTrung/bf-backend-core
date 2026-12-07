@@ -1,0 +1,4 @@
+ai:
+  ocr:
+    rollout:
+      allow-all-tenants: false
