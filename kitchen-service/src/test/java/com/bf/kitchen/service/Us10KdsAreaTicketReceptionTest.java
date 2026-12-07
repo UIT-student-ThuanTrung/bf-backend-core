@@ -4,7 +4,13 @@ import com.bf.common.exception.ForbiddenException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.common.security.InternalAuthFilter;
 import com.bf.kitchen.dto.request.AssignStaffRequest;
+import com.bf.kitchen.dto.request.CancelKitchenItemDto;
 import com.bf.kitchen.dto.request.CreatePrepAreaRequest;
+import com.bf.kitchen.dto.request.ItemDto;
+import com.bf.kitchen.dto.request.KitchenEventDto;
+import com.bf.kitchen.dto.request.ModifyKitchenItemDto;
+import com.bf.kitchen.dto.request.MoveTableKitchenDto;
+import com.bf.kitchen.dto.request.PartDto;
 import com.bf.kitchen.dto.response.KdsStationHealthResponse;
 import com.bf.kitchen.dto.response.KdsStationSyncResponse;
 import com.bf.kitchen.dto.response.KitchenTicketResponse;
@@ -14,6 +20,7 @@ import com.bf.kitchen.entity.enums.KitchenTicketStatus;
 import com.bf.kitchen.internal.controller.InternalKitchenReceiverController;
 import com.bf.kitchen.internal.dto.KitchenReceiveItemDto;
 import com.bf.kitchen.internal.dto.KitchenReceiveRequest;
+import com.bf.kitchen.repository.KitchenInboxRepository;
 import com.bf.kitchen.repository.StaffPrepAreaAssignmentRepository;
 import com.bf.kitchen.websocket.KitchenEventPublisher;
 import com.bf.kitchen.websocket.KitchenRealtimeEvent;
@@ -36,6 +43,7 @@ import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -45,9 +53,10 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -76,6 +85,9 @@ class Us10KdsAreaTicketReceptionTest {
     @MockitoBean
     private KitchenEventPublisher eventPublisher;
 
+    @MockitoSpyBean
+    private KitchenInboxRepository inboxRepository;
+
     private final UUID tenantId = UUID.randomUUID();
     private final UUID branchId = UUID.randomUUID();
     private UUID kitchenAreaId;
@@ -83,6 +95,7 @@ class Us10KdsAreaTicketReceptionTest {
 
     @BeforeEach
     void setUp() {
+        doReturn(1).when(inboxRepository).acquireReceiptLock(anyLong());
         TenantContextHolder.setTenantId(tenantId);
         TenantContextHolder.setBranchId(branchId);
         InternalAuthFilter.setAuthenticationContext(UUID.randomUUID().toString(), "OWNER");
@@ -109,7 +122,8 @@ class Us10KdsAreaTicketReceptionTest {
     }
 
     @Test
-    @DisplayName("TC-US10-01: Đơn đa khu vực tách riêng Bếp (1 Phở bò) và Bar (2 Trà sữa Tắc); mỗi KDS chỉ thấy phần mình, Thu ngân thấy toàn bộ")
+    @DisplayName("TC-US10-01: Đơn đa khu vực tách riêng Bếp (1 Phở bò) và Bar (2 Trà sữa Tắc); "
+            + "mỗi KDS chỉ thấy phần mình, Thu ngân thấy toàn bộ")
     void shouldRouteMultiAreaOrderAndEnforceStationVisibility() {
         UUID orderId = UUID.randomUUID();
         UUID batchId = UUID.randomUUID();
@@ -132,10 +146,11 @@ class Us10KdsAreaTicketReceptionTest {
                 "kitchen-internal-secret",
                 tenantId,
                 branchId,
-                new InternalKitchenReceiverController.KitchenEventDto(
+                new KitchenEventDto(
                         UUID.randomUUID(), orderId, batchId, phoTicketId, kitchenAreaId, Instant.now(),
-                        List.of(new InternalKitchenReceiverController.PartDto(UUID.randomUUID(), phoItemId, phoTicketId, 1, null, Instant.now())),
-                        List.of(new InternalKitchenReceiverController.ItemDto(phoItemId, phoQuote, 1, "Ít béo", "QUEUED", Instant.now())),
+                        List.of(new PartDto(
+                                UUID.randomUUID(), phoItemId, phoTicketId, 1, null, Instant.now(), null)),
+                        List.of(new ItemDto(phoItemId, phoQuote, 1, "Ít béo", "QUEUED", Instant.now(), null, null, null)),
                         tableId, "Bàn 05", "ORD-0001"
                 )
         );
@@ -156,10 +171,11 @@ class Us10KdsAreaTicketReceptionTest {
                 "kitchen-internal-secret",
                 tenantId,
                 branchId,
-                new InternalKitchenReceiverController.KitchenEventDto(
+                new KitchenEventDto(
                         UUID.randomUUID(), orderId, batchId, teaTicketId, barAreaId, Instant.now(),
-                        List.of(new InternalKitchenReceiverController.PartDto(UUID.randomUUID(), teaItemId, teaTicketId, 2, null, Instant.now())),
-                        List.of(new InternalKitchenReceiverController.ItemDto(teaItemId, teaQuote, 2, "Ít đá", "QUEUED", Instant.now())),
+                        List.of(new PartDto(
+                                UUID.randomUUID(), teaItemId, teaTicketId, 2, null, Instant.now(), null)),
+                        List.of(new ItemDto(teaItemId, teaQuote, 2, "Ít đá", "QUEUED", Instant.now(), null, null, null)),
                         tableId, "Bàn 05", "ORD-0001"
                 )
         );
@@ -250,7 +266,8 @@ class Us10KdsAreaTicketReceptionTest {
     }
 
     @Test
-    @DisplayName("TC-US10-03: Mất kết nối KDS và kết nối lại (Reconnect Resync) tải đủ phiếu chưa hoàn tất theo FIFO, loại trừ phiếu đã SERVED")
+    @DisplayName("TC-US10-03: Mất kết nối KDS và kết nối lại (Reconnect Resync) tải đủ phiếu "
+            + "chưa hoàn tất theo FIFO, loại trừ phiếu đã SERVED")
     void shouldResyncOnlyUnfinishedTicketsInFifoOrder() {
         Instant t1 = Instant.now().minusSeconds(120);
         Instant t2 = Instant.now().minusSeconds(60);
@@ -279,7 +296,8 @@ class Us10KdsAreaTicketReceptionTest {
     }
 
     @Test
-    @DisplayName("TC-US10-04: Món bị hủy/sửa (US-29) & chuyển bàn bắn WebSocket nổi bật, cập nhật đúng CANCELLED và hỗ trợ xác nhận cảnh báo")
+    @DisplayName("TC-US10-04: Món bị hủy/sửa (US-29) & chuyển bàn bắn WebSocket nổi bật, "
+            + "cập nhật đúng CANCELLED và hỗ trợ xác nhận cảnh báo")
     void shouldHighlightCancelledModifiedItemsAndTableMoveOnKds() {
         UUID orderId = UUID.randomUUID();
         UUID ticketId = UUID.randomUUID();
@@ -291,10 +309,17 @@ class Us10KdsAreaTicketReceptionTest {
                 "kitchen-internal-secret",
                 tenantId,
                 branchId,
-                new InternalKitchenReceiverController.KitchenEventDto(
+                new KitchenEventDto(
                         UUID.randomUUID(), orderId, UUID.randomUUID(), ticketId, kitchenAreaId, Instant.now(),
-                        List.of(new InternalKitchenReceiverController.PartDto(UUID.randomUUID(), orderItemId, ticketId, 1, null, Instant.now())),
-                        List.of(new InternalKitchenReceiverController.ItemDto(orderItemId, Map.of("productName", "Bún bò Huế", "variantId", UUID.randomUUID().toString()), 1, "Ít cay", "QUEUED", Instant.now())),
+                        List.of(new PartDto(
+                                UUID.randomUUID(), orderItemId, ticketId, 1, null, Instant.now(), null)),
+                        List.of(new ItemDto(
+                                orderItemId,
+                                Map.of("productName", "Bún bò Huế", "variantId", UUID.randomUUID().toString()),
+                                1,
+                                "Ít cay",
+                                "QUEUED",
+                                Instant.now(), null, null, null)),
                         UUID.randomUUID(), "Bàn 02", "ORD-US29"
                 )
         );
@@ -305,7 +330,7 @@ class Us10KdsAreaTicketReceptionTest {
                 "kitchen-internal-secret",
                 tenantId,
                 branchId,
-                new InternalKitchenReceiverController.ModifyKitchenItemDto(
+                new ModifyKitchenItemDto(
                         UUID.randomUUID(), orderId, orderItemId, 2, "Không hành, thêm chanh", "Size lớn", "Tăng SL lên 2, không hành"
                 )
         );
@@ -321,7 +346,7 @@ class Us10KdsAreaTicketReceptionTest {
                 "kitchen-internal-secret",
                 tenantId,
                 branchId,
-                new InternalKitchenReceiverController.MoveTableKitchenDto(
+                new MoveTableKitchenDto(
                         UUID.randomUUID(), orderId, afterMod.getTableId(), newTableId, "Bàn VIP 09"
                 )
         );
@@ -334,7 +359,7 @@ class Us10KdsAreaTicketReceptionTest {
                 "kitchen-internal-secret",
                 tenantId,
                 branchId,
-                new InternalKitchenReceiverController.CancelKitchenItemDto(
+                new CancelKitchenItemDto(
                         UUID.randomUUID(), orderId, orderItemId, "Khách đổi ý"
                 )
         );

@@ -2,7 +2,9 @@ package com.bf.kitchen.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
@@ -13,12 +15,15 @@ import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.common.security.InternalAuthFilter;
 import com.bf.kitchen.client.CatalogIntegrationClient;
 import com.bf.kitchen.client.OrderIntegrationClient;
+import com.bf.kitchen.dto.request.MoveTableKitchenDto;
 import com.bf.kitchen.entity.KitchenTicket;
 import com.bf.kitchen.entity.PrepArea;
 import com.bf.kitchen.internal.controller.InternalKitchenReceiverController;
 import com.bf.kitchen.mapper.KitchenTicketMapper;
+import com.bf.kitchen.repository.KitchenInboxRepository;
 import com.bf.kitchen.service.KdsStationHealthService;
 import com.bf.kitchen.service.KitchenTicketReceiveService;
+import com.bf.kitchen.service.KitchenTicketUpdateService;
 import com.bf.kitchen.websocket.KitchenEventPublisher;
 import com.bf.kitchen.websocket.KitchenRealtimeEvent;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -55,6 +60,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.context.WebApplicationContext;
 
 import java.nio.charset.StandardCharsets;
@@ -99,7 +105,11 @@ class KitchenReceiveTransactionIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired PlatformTransactionManager transactionManager;
     @Autowired KitchenTicketReceiveService receiveService;
+    @Autowired
+    KitchenTicketUpdateService updateService;
     @MockitoSpyBean KitchenTicketMapper mapper;
+    @MockitoSpyBean
+    KitchenInboxRepository inboxRepository;
     @MockitoBean KitchenEventPublisher publisher;
     @MockitoBean KdsStationHealthService health;
     @MockitoBean CatalogIntegrationClient catalog;
@@ -129,6 +139,8 @@ class KitchenReceiveTransactionIntegrationTest {
     @BeforeEach
     void prepareOwnedFixture() throws Exception {
         writeRegistry();
+        // H2 verifies the transaction boundary. The PostgreSQL provider suite exercises the real lock.
+        doReturn(1).when(inboxRepository).acquireReceiptLock(anyLong());
         pauseCommit = false;
         abortCommit = false;
         commitEntered = new CountDownLatch(1);
@@ -248,6 +260,7 @@ class KitchenReceiveTransactionIntegrationTest {
     @Test
     void proxyOwnsSinglePhysicalCommitBeforeAckAndPublication() throws Exception {
         assertThat(AopUtils.isAopProxy(receiveService)).isTrue();
+        assertThat(AopUtils.isAopProxy(updateService)).isTrue();
         assertThat(
                         KitchenTicketReceiveService.class
                                 .getMethod(
@@ -256,7 +269,7 @@ class KitchenReceiveTransactionIntegrationTest {
                                 .propagation())
                 .isEqualTo(Propagation.REQUIRED);
         Arrays.stream(InternalKitchenReceiverController.class.getDeclaredMethods())
-                .filter(method -> List.of("receive", "receiveTakeaway").contains(method.getName()))
+                .filter(method -> method.isAnnotationPresent(PostMapping.class))
                 .forEach(method -> assertThat(method.getAnnotation(Transactional.class)).isNull());
         ObjectNode body = body(false);
         UUID id = UUID.fromString(body.path("eventId").asText());
@@ -293,6 +306,40 @@ class KitchenReceiveTransactionIntegrationTest {
         assertThat(freshCount("kitchen_inbox", id)).isZero();
         assertThat(events).isEmpty();
         assertThat(sameConnections).containsExactly(true);
+    }
+
+    @Test
+    void rolledBackTableMoveCanRetryAndPublishesOnlyOnce() throws Exception {
+        ObjectNode body = body(false);
+        UUID firstEventId = UUID.fromString(body.path("eventId").asText());
+        UUID orderId = UUID.fromString(body.path("orderId").asText());
+        assertAck(mvc.perform(request(body, TOKEN)).andReturn(), firstEventId);
+        events.clear();
+        doAnswer(invocation -> {
+            events.add(invocation.getArgument(0));
+            return null;
+        }).when(publisher).publishEvent(any());
+
+        UUID moveId = UUID.randomUUID();
+        var move = new MoveTableKitchenDto(moveId, orderId, null, UUID.randomUUID(), "Table B");
+        new TransactionTemplate(transactionManager).executeWithoutResult(transaction -> {
+            updateService.moveTable(TENANT, BRANCH, move);
+            assertThat(events).isEmpty();
+            transaction.setRollbackOnly();
+        });
+
+        assertThat(freshCount("kitchen_inbox", moveId)).isZero();
+        assertThat(jdbc.queryForObject("select table_name from kitchen_tickets where event_id = ?",
+                String.class, firstEventId)).isEqualTo("Table A");
+        assertThat(events).isEmpty();
+
+        updateService.moveTable(TENANT, BRANCH, move);
+        updateService.moveTable(TENANT, BRANCH, move);
+
+        assertThat(freshCount("kitchen_inbox", moveId)).isOne();
+        assertThat(jdbc.queryForObject("select table_name from kitchen_tickets where event_id = ?",
+                String.class, firstEventId)).isEqualTo("Table B");
+        assertThat(events).extracting(KitchenRealtimeEvent::getEventType).containsExactly("TABLE_MOVED");
     }
 
     @ParameterizedTest

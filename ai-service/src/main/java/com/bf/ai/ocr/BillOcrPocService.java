@@ -1,11 +1,12 @@
 package com.bf.ai.ocr;
 
-import com.bf.ai.ocr.OcrModels.GeminiHealth;
-import com.bf.ai.ocr.OcrModels.OcrPocResult;
+import com.bf.ai.dto.response.GeminiHealth;
+import com.bf.ai.dto.response.OcrPocResult;
 import com.bf.ai.ocr.OcrModels.ProcessedImage;
 import com.bf.ai.ocr.OcrModels.ProviderRawResult;
 import com.bf.ai.ocr.OcrModels.ValidationSummary;
 import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
 
 @Service
 public class BillOcrPocService {
@@ -25,6 +26,13 @@ public class BillOcrPocService {
 
     public GeminiHealth checkGeminiHealth() {
         return geminiProvider.checkGeminiHealth();
+    }
+
+    public OcrPocResult extractUpload(MultipartFile file, String model) {
+        if (file == null || file.isEmpty()) {
+            throw new OcrException(400, "Bill image file is required");
+        }
+        return extractBill(BillImageUpload.read(file), model);
     }
 
     public OcrPocResult extractBill(byte[] imageBytes, String modelOverride) {

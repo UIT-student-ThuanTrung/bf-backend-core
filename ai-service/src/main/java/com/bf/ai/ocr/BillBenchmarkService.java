@@ -2,12 +2,12 @@ package com.bf.ai.ocr;
 
 import com.bf.ai.config.GeminiProperties;
 import com.bf.ai.ocr.OcrModels.BenchmarkCaseResult;
-import com.bf.ai.ocr.OcrModels.BenchmarkReport;
+import com.bf.ai.dto.response.BenchmarkReport;
 import com.bf.ai.ocr.OcrModels.ExpectedBillGroundTruth;
 import com.bf.ai.ocr.OcrModels.ExpectedBillLine;
 import com.bf.ai.ocr.OcrModels.GroundTruthComparison;
 import com.bf.ai.ocr.OcrModels.IssueSeverity;
-import com.bf.ai.ocr.OcrModels.OcrPocResult;
+import com.bf.ai.dto.response.OcrPocResult;
 import com.bf.ai.ocr.OcrModels.ValidatedLine;
 import java.io.IOException;
 import java.math.BigDecimal;

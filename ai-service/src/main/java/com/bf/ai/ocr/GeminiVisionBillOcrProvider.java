@@ -1,7 +1,7 @@
 package com.bf.ai.ocr;
 
 import com.bf.ai.config.GeminiProperties;
-import com.bf.ai.ocr.OcrModels.GeminiHealth;
+import com.bf.ai.dto.response.GeminiHealth;
 import com.bf.ai.ocr.OcrModels.ProcessedImage;
 import com.bf.ai.ocr.OcrModels.ProviderRawResult;
 import com.bf.ai.ocr.OcrModels.RawBillExtraction;

@@ -1,7 +1,7 @@
 package com.bf.ai.ocr;
 
+import com.bf.ai.dto.response.OcrPocResult;
 import java.math.BigDecimal;
-import java.time.Instant;
 import java.util.List;
 
 public final class OcrModels {
@@ -92,31 +92,6 @@ public final class OcrModels {
             RawBillExtraction extraction
     ) {}
 
-    public record OcrPocResult(
-            String model,
-            String pipelineMode,
-            String imageSha256,
-            int originalBytes,
-            int processedBytes,
-            int originalWidth,
-            int originalHeight,
-            int processedWidth,
-            int processedHeight,
-            boolean resized,
-            long latencyMs,
-            long llmLatencyMs,
-            RawBillExtraction extraction,
-            ValidationSummary validation,
-            String rawModelContent
-    ) {}
-
-    public record GeminiHealth(
-            boolean apiKeyConfigured,
-            String baseUrl,
-            String model,
-            String error
-    ) {}
-
     public record ExpectedBillLine(
             String rawName,
             BigDecimal quantity,
@@ -153,23 +128,4 @@ public final class OcrModels {
             OcrPocResult detail
     ) {}
 
-    public record BenchmarkReport(
-            Instant generatedAt,
-            String folderPath,
-            String model,
-            int totalFiles,
-            int succeededFiles,
-            int failedFiles,
-            int mathValidFiles,
-            double successRatePercent,
-            double mathValidRatePercent,
-            long avgLatencyMs,
-            long p50LatencyMs,
-            long p95LatencyMs,
-            long maxLatencyMs,
-            Integer groundTruthFiles,
-            Double totalAmountAccuracyPercent,
-            Double lineCountAccuracyPercent,
-            List<BenchmarkCaseResult> cases
-    ) {}
 }

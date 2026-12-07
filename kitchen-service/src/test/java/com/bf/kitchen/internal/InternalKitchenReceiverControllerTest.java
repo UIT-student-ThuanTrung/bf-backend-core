@@ -21,6 +21,7 @@ import com.bf.kitchen.repository.KitchenTicketRepository;
 import com.bf.kitchen.repository.PrepAreaRepository;
 import com.bf.kitchen.security.OrderRoutingSecurityConfig;
 import com.bf.kitchen.service.KitchenTicketReceiveService;
+import com.bf.kitchen.service.impl.KitchenTicketUpdateServiceImpl;
 import com.bf.kitchen.websocket.KitchenEventPublisher;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -29,7 +30,6 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.util.ReflectionTestUtils;
@@ -78,18 +78,15 @@ class InternalKitchenReceiverControllerTest {
 
         var controller =
                 new InternalKitchenReceiverController(
-                        ticketRepo,
-                        inboxRepo,
-                        eventPublisher,
                         new KitchenTicketReceiveService(
                                 ticketRepo,
                                 inboxRepo,
                                 prepAreaRepo,
                                 eventPublisher,
-                                mock(JdbcTemplate.class),
                                 new KitchenTicketMapper(),
                                 null,
-                                null));
+                                null),
+                        new KitchenTicketUpdateServiceImpl(ticketRepo, inboxRepo, eventPublisher));
         ReflectionTestUtils.setField(controller, "orderSecret", secret);
         var mvc = MockMvcBuilders.standaloneSetup(controller).build();
 
@@ -145,18 +142,15 @@ class InternalKitchenReceiverControllerTest {
 
         var controller =
                 new InternalKitchenReceiverController(
-                        ticketRepo,
-                        inboxRepo,
-                        eventPublisher,
                         new KitchenTicketReceiveService(
                                 ticketRepo,
                                 inboxRepo,
                                 prepAreaRepo,
                                 eventPublisher,
-                                mock(JdbcTemplate.class),
                                 new KitchenTicketMapper(),
                                 null,
-                                null));
+                                null),
+                        new KitchenTicketUpdateServiceImpl(ticketRepo, inboxRepo, eventPublisher));
         ReflectionTestUtils.setField(controller, "orderSecret", secret);
         var mvc = MockMvcBuilders.standaloneSetup(controller).build();
 
@@ -466,18 +460,15 @@ class InternalKitchenReceiverControllerTest {
                                             .build()));
             var controller =
                     new InternalKitchenReceiverController(
-                            tickets,
-                            inboxes,
-                            publisher,
                             new KitchenTicketReceiveService(
                                     tickets,
                                     inboxes,
                                     areas,
                                     publisher,
-                                    mock(JdbcTemplate.class),
                                     new KitchenTicketMapper(),
                                     null,
-                                    null));
+                                    null),
+                            new KitchenTicketUpdateServiceImpl(tickets, inboxes, publisher));
             mvc = MockMvcBuilders.standaloneSetup(controller).build();
         }
 

@@ -2,7 +2,7 @@ package com.bf.ai;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.bf.ai.api.OcrPocController;
+import com.bf.ai.controller.OcrPocController;
 import com.bf.ai.controller.BillOcrController;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;

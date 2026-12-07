@@ -20,10 +20,8 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
@@ -119,7 +117,6 @@ public class KitchenTicketReceiveService {
     private final KitchenTicketMapper ticketMapper;
     private final KdsStationHealthService stationHealthService;
     private final PrepAreaMappingService prepAreaMappingService;
-    private final JdbcTemplate receiptJdbc;
     private final ObjectMapper objectMapper =
             new ObjectMapper()
                     .findAndRegisterModules()
@@ -131,7 +128,6 @@ public class KitchenTicketReceiveService {
             KitchenInboxRepository inboxRepository,
             PrepAreaRepository prepAreaRepository,
             KitchenEventPublisher eventPublisher,
-            @Autowired(required = false) JdbcTemplate receiptJdbc,
             @Autowired(required = false) KitchenTicketMapper ticketMapper,
             @Autowired(required = false) KdsStationHealthService stationHealthService,
             @Autowired(required = false) PrepAreaMappingService prepAreaMappingService) {
@@ -139,7 +135,6 @@ public class KitchenTicketReceiveService {
         this.inboxRepository = inboxRepository;
         this.prepAreaRepository = prepAreaRepository;
         this.eventPublisher = eventPublisher;
-        this.receiptJdbc = receiptJdbc;
         this.ticketMapper = ticketMapper != null ? ticketMapper : new KitchenTicketMapper();
         this.stationHealthService = stationHealthService;
         this.prepAreaMappingService = prepAreaMappingService;
@@ -147,7 +142,11 @@ public class KitchenTicketReceiveService {
 
     @Transactional
     public Receipt receive(ReceiveCommand command) {
-        var eventId = command.eventId();
+        UUID eventId = command.eventId();
+        long lockKey = eventId.getMostSignificantBits() ^ eventId.getLeastSignificantBits();
+        // The inbox row might not exist yet when two deliveries arrive together.
+        inboxRepository.acquireReceiptLock(lockKey);
+
         var orderId = command.orderId();
         var batchId = command.batchId();
         var ticketId = command.ticketId();
@@ -165,18 +164,6 @@ public class KitchenTicketReceiveService {
         var committedAt = command.committedAt();
         var schemaVersion = command.schemaVersion();
         var advertisedOrderType = command.advertisedOrderType();
-
-        if (receiptJdbc != null) {
-            // Serialize the absent-row race in this PostgreSQL transaction without changing schema.
-            try {
-                receiptJdbc.queryForObject(
-                        "select pg_advisory_xact_lock(?)",
-                        Object.class,
-                        eventId.getMostSignificantBits() ^ eventId.getLeastSignificantBits());
-            } catch (Exception ignored) {
-                // Non-PostgreSQL database fallback in test environments (e.g. H2)
-            }
-        }
 
         var envelope = new TreeMap<String, Object>();
         envelope.put("domain", "BF_KITCHEN_RECEIPT_V2");
@@ -536,13 +523,7 @@ public class KitchenTicketReceiveService {
                     };
 
             if (TransactionSynchronizationManager.isSynchronizationActive()) {
-                TransactionSynchronizationManager.registerSynchronization(
-                        new TransactionSynchronization() {
-                            @Override
-                            public void afterCommit() {
-                                publishAction.run();
-                            }
-                        });
+                KitchenEventPublisher.afterCommit(publishAction);
             }
         }
 

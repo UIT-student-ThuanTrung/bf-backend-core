@@ -1,10 +1,9 @@
 package com.bf.table.api;
 
 import com.bf.table.internal.controller.InternalTableSyncController;
-import com.bf.table.internal.controller.InternalTableSyncController.VerifyTableRequest;
 import com.bf.table.service.TableService;
-import com.bf.table.service.TableService.DurableAck;
-import com.bf.table.service.TableService.TableAuthority;
+import com.bf.table.dto.response.DurableAck;
+import com.bf.table.dto.response.TableAuthority;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -64,7 +63,8 @@ class InternalTableSyncControllerTest {
                 .thenReturn(new DurableAck(eventId, true));
 
         String body = String.format(
-                "{\"eventId\":\"%s\",\"tableId\":\"%s\",\"orderId\":\"%s\",\"claimEpoch\":1,\"orderVersion\":1,\"status\":\"OCCUPIED\",\"occurredAt\":\"%s\"}",
+                "{\"eventId\":\"%s\",\"tableId\":\"%s\",\"orderId\":\"%s\",\"claimEpoch\":1,"
+                        + "\"orderVersion\":1,\"status\":\"OCCUPIED\",\"occurredAt\":\"%s\"}",
                 eventId, tableId, orderId, Instant.now()
         );
 

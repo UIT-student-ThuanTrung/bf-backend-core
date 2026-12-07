@@ -25,6 +25,7 @@ import com.bf.kitchen.repository.KitchenInboxRepository;
 import com.bf.kitchen.repository.KitchenTicketRepository;
 import com.bf.kitchen.repository.PrepAreaRepository;
 import com.bf.kitchen.service.KitchenTicketReceiveService;
+import com.bf.kitchen.service.impl.KitchenTicketUpdateServiceImpl;
 import com.bf.kitchen.websocket.KitchenEventPublisher;
 
 import org.junit.jupiter.api.AfterEach;
@@ -301,6 +302,7 @@ class OrderLegacyServiceSecurityTest {
     @Import({
         SecurityConfig.class,
         InternalKitchenReceiverController.class,
+        KitchenTicketUpdateServiceImpl.class,
         GlobalExceptionHandler.class
     })
     static class Receiver {

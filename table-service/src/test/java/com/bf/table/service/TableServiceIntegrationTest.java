@@ -1,5 +1,8 @@
 package com.bf.table.service;
 
+import org.springframework.data.redis.core.ValueOperations;
+import tools.jackson.databind.json.JsonMapper;
+import com.bf.table.dto.request.TableEventRequest;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.table.dto.request.CreateAreaRequest;
@@ -35,6 +38,8 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @SpringBootTest
 @ActiveProfiles("test")
@@ -44,25 +49,26 @@ class TableServiceIntegrationTest {
     void paymentProjectionStaysOccupiedUntilReleaseAndOldEventsCannotFreeNewClaim() {
         var area = areaService.createArea(new CreateAreaRequest("AR50", "Lifecycle", 1), branchId);
         var table = tableService.createTable(new CreateTableRequest(area.id(), "AR50", "Lifecycle", 4, 0, 0), branchId);
-        UUID firstOrder = UUID.randomUUID(), nextOrder = UUID.randomUUID();
+        UUID firstOrder = UUID.randomUUID();
+        UUID nextOrder = UUID.randomUUID();
         Instant now = Instant.parse("2026-11-28T00:00:00Z");
-        var occupied = new TableService.TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
+        var occupied = new TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
                 1, 1, "OCCUPIED", now);
-        var paid = new TableService.TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
+        var paid = new TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
                 1, 2, "OCCUPIED", now);
-        var released = new TableService.TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
+        var released = new TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
                 2, 3, "AVAILABLE", now);
         assertThat(tableService.receiveTableEvent(occupied, tenantId, branchId).durable()).isTrue();
         tableService.receiveTableEvent(paid, tenantId, branchId);
         assertThat(tableService.verifyTable(table.id(), tenantId, branchId).status()).isEqualTo("OCCUPIED");
         tableService.receiveTableEvent(released, tenantId, branchId);
         assertThat(tableService.verifyTable(table.id(), tenantId, branchId).status()).isEqualTo("AVAILABLE");
-        tableService.receiveTableEvent(new TableService.TableEventRequest(UUID.randomUUID(), table.id(), nextOrder,
+        tableService.receiveTableEvent(new TableEventRequest(UUID.randomUUID(), table.id(), nextOrder,
                 3, 2, "OCCUPIED", now), tenantId, branchId);
         tableService.receiveTableEvent(released, tenantId, branchId);
         tableService.receiveTableEvent(paid, tenantId, branchId);
         // Same-epoch lower-version AVAILABLE must also be ignored.
-        tableService.receiveTableEvent(new TableService.TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
+        tableService.receiveTableEvent(new TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
                 3, 1, "AVAILABLE", now), tenantId, branchId);
         var current = tableService.getTableById(table.id(), branchId);
         assertThat(current.status()).isEqualTo(TableStatus.OCCUPIED);
@@ -137,20 +143,22 @@ class TableServiceIntegrationTest {
         assertThat(overview.occupiedCount()).isEqualTo(0L);
     }
 
-    @Test void lockedTableCopiesAndJsonRetainTenantAndBranch() throws Exception {
+    @Test
+    void lockedTableCopiesAndJsonRetainTenantAndBranch() throws Exception {
         var area = areaService.createArea(new CreateAreaRequest("LOCK-SCOPE", "Lock scope", 3), branchId);
         var table = tableService.createTable(new CreateTableRequest(area.id(), "LOCK-SCOPE", "Lock scope", 2, 0, 0), branchId);
         @SuppressWarnings("unchecked")
-        var values = (org.springframework.data.redis.core.ValueOperations<String,String>) org.mockito.Mockito.mock(org.springframework.data.redis.core.ValueOperations.class);
-        org.mockito.Mockito.when(stringRedisTemplate.opsForValue()).thenReturn(values);
-        org.mockito.Mockito.when(values.get("table:lock:" + tenantId + ":" + branchId + ":" + table.id())).thenReturn("holder");
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(stringRedisTemplate.opsForValue()).thenReturn(values);
+        when(values.get("table:lock:" + tenantId + ":" + branchId + ":" + table.id())).thenReturn("holder");
         var detail = tableService.getTableById(table.id(), branchId);
-        var nested = areaService.getAreas(branchId).stream().filter(a -> a.id().equals(area.id())).findFirst().orElseThrow().tables().getFirst();
-        for (var response : java.util.List.of(detail, nested)) {
+        var nested = areaService.getAreas(branchId).stream()
+                .filter(a -> a.id().equals(area.id())).findFirst().orElseThrow().tables().getFirst();
+        for (var response : List.of(detail, nested)) {
             assertThat(response.isLocked()).isTrue();
             assertThat(response.tenantId()).isEqualTo(tenantId);
             assertThat(response.branchId()).isEqualTo(branchId);
-            var mapper = tools.jackson.databind.json.JsonMapper.builder().findAndAddModules().build();
+            var mapper = JsonMapper.builder().findAndAddModules().build();
             var json = mapper.readTree(mapper.writeValueAsString(response));
             assertThat(json.path("tenantId").asText()).isEqualTo(tenantId.toString());
             assertThat(json.path("branchId").asText()).isEqualTo(branchId.toString());

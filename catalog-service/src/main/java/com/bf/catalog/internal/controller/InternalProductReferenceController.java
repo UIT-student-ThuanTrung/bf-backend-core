@@ -1,5 +1,6 @@
-package com.bf.catalog.controller;
+package com.bf.catalog.internal.controller;
 
+import com.bf.catalog.dto.response.ProductReference;
 import com.bf.catalog.dto.response.ProductResponse;
 import com.bf.catalog.security.RecipeProductReferenceSecurityConfig;
 import com.bf.catalog.service.ProductService;
@@ -28,8 +29,6 @@ public class InternalProductReferenceController {
     public InternalProductReferenceController(ProductService productService) {
         this.productService = productService;
     }
-
-    public record ProductReference(UUID id, String productCode, String productName, String unit) {}
 
     @GetMapping(value = "/{productId}", produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(summary = "Read minimal product reference for Recipe",

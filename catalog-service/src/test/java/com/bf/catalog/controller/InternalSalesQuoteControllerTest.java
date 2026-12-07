@@ -1,5 +1,7 @@
 package com.bf.catalog.controller;
 
+import com.bf.catalog.internal.controller.InternalSalesQuoteController;
+import com.bf.catalog.dto.request.SalesQuoteRequest;
 import com.bf.catalog.entity.OptionGroup;
 import com.bf.catalog.entity.OptionItem;
 import com.bf.catalog.entity.Product;
@@ -14,7 +16,7 @@ import com.bf.catalog.repository.ProductBranchSettingRepository;
 import com.bf.catalog.repository.ProductOptionGroupRepository;
 import com.bf.catalog.repository.ProductVariantRepository;
 import com.bf.catalog.service.SalesQuoteSelectionService;
-import com.bf.catalog.service.SalesQuotePreparationService;
+import com.bf.catalog.service.impl.SalesQuotePreparationService;
 import com.bf.catalog.config.OrderRoutingSecurityConfig.ServicePrincipal;
 import com.bf.common.exception.BadRequestException;
 import java.math.BigDecimal;
@@ -47,10 +49,10 @@ class InternalSalesQuoteControllerTest {
         UUID tenant = UUID.randomUUID(), variant = UUID.randomUUID();
         when(service.select(tenant, variant, List.of())).thenReturn(new SalesQuoteSelectionService.Selection(
                 variant, UUID.randomUUID(), UUID.randomUUID(), BigDecimal.TEN, new BigDecimal("8"), null, Instant.EPOCH, List.of()));
-        var controller = new InternalSalesQuoteController(service, branch, new SalesQuotePreparationService(service, branch));
+        var controller = new InternalSalesQuoteController(new SalesQuotePreparationService(service, branch));
         ReflectionTestUtils.setField(controller, "orderSecret", "QA-route-reproduction");
         assertThatThrownBy(() -> controller.getSalesQuote("QA-route-reproduction", tenant, UUID.randomUUID(),
-                new InternalSalesQuoteController.SalesQuoteRequest(variant, 1, List.of(), null)))
+                new SalesQuoteRequest(variant, 1, List.of(), null)))
                 .isInstanceOf(RuntimeException.class);
     }
 
@@ -61,7 +63,7 @@ class InternalSalesQuoteControllerTest {
     private final ProductBranchSettingRepository branches = mock(ProductBranchSettingRepository.class);
 
     private InternalSalesQuoteController controller(SalesQuoteSelectionService service) {
-        var controller = new InternalSalesQuoteController(service, branches, new SalesQuotePreparationService(service, branches));
+        var controller = new InternalSalesQuoteController(new SalesQuotePreparationService(service, branches));
         ReflectionTestUtils.setField(controller, "orderSecret", secret);
         return controller;
     }
@@ -104,7 +106,7 @@ class InternalSalesQuoteControllerTest {
                 .unavailableReason(UnavailableReason.OUT_OF_STOCK).build();
         when(branches.findByTenantIdAndBranchIdAndProductId(tenantId, branchId, productId)).thenReturn(Optional.of(setting));
         assertThatThrownBy(() -> controller(selections).getSalesQuote(secret, tenantId, branchId,
-                new InternalSalesQuoteController.SalesQuoteRequest(variantId, 1, List.of(), null)))
+                new SalesQuoteRequest(variantId, 1, List.of(), null)))
                 .isInstanceOf(BadRequestException.class).hasMessageContaining("out of stock");
     }
 
@@ -127,7 +129,7 @@ class InternalSalesQuoteControllerTest {
     void quoteRejectsSameTenantUnlinkedOption() {
         var selected = List.of(optionId);
         assertThatThrownBy(() -> realSelectionController(selected, false).getSalesQuote(secret, tenantId, branchId,
-                new InternalSalesQuoteController.SalesQuoteRequest(variantId, 1, selected, null)))
+                new SalesQuoteRequest(variantId, 1, selected, null)))
                 .isInstanceOf(BadRequestException.class);
     }
 
@@ -135,7 +137,7 @@ class InternalSalesQuoteControllerTest {
     void quoteRejectsTwoItemsFromSingleGroup() {
         var selected = List.of(optionId, UUID.randomUUID());
         assertThatThrownBy(() -> realSelectionController(selected, true).getSalesQuote(secret, tenantId, branchId,
-                new InternalSalesQuoteController.SalesQuoteRequest(variantId, 1, selected, null)))
+                new SalesQuoteRequest(variantId, 1, selected, null)))
                 .isInstanceOf(BadRequestException.class);
     }
 
