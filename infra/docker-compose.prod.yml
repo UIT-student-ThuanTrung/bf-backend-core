@@ -35,6 +35,8 @@ services:
       - SPRING_PROFILES_ACTIVE=prod
       - INTERNAL_SECRET=${INTERNAL_SECRET:-bf-production-internal-secret-2026}
       - AUTH_SERVICE_URL=http://auth-service:8083
+      - VIETQR_AUTH_INTERNAL_SECRET=${VIETQR_AUTH_INTERNAL_SECRET:-}
+      - VIETQR_CALLBACK_FORWARD_SECRET=${VIETQR_CALLBACK_FORWARD_SECRET:-}
       - ORDER_SERVICE_URL=http://order-service:8085
       - KITCHEN_SERVICE_URL=http://kitchen-service:8086
       - CATALOG_SERVICE_URL=http://catalog-service:8084
@@ -65,6 +67,12 @@ services:
       - SPRING_DATASOURCE_URL=jdbc:postgresql://bf-postgres:5432/bf_auth
       - SPRING_DATA_REDIS_HOST=bf-redis
       - AUTH_PAYMENT_WEBHOOK_KEY=${AUTH_PAYMENT_WEBHOOK_KEY:-}
+      - VIETQR_AUTH_INTERNAL_SECRET=${VIETQR_AUTH_INTERNAL_SECRET:-}
+      - AUTH_VIETQR_URL=${AUTH_VIETQR_URL:-https://dev.vietqr.org/vqr}
+      - AUTH_VIETQR_USERNAME=${AUTH_VIETQR_USERNAME:-}
+      - AUTH_VIETQR_PASSWORD=${AUTH_VIETQR_PASSWORD:-}
+      - AUTH_VIETQR_BANK_CODES
+      - AUTH_VIETQR_CALLBACK_PASSWORDS
     depends_on:
       - bf-postgres
       - bf-redis
@@ -81,6 +89,9 @@ services:
       - SPRING_PROFILES_ACTIVE=prod
       - INTERNAL_SECRET=${INTERNAL_SECRET:-bf-production-internal-secret-2026}
       - SPRING_DATASOURCE_URL=jdbc:postgresql://bf-postgres:5432/bf_order
+      - AUTH_SERVICE_URL=http://auth-service:8083
+      - VIETQR_AUTH_INTERNAL_SECRET=${VIETQR_AUTH_INTERNAL_SECRET:-}
+      - VIETQR_CALLBACK_FORWARD_SECRET=${VIETQR_CALLBACK_FORWARD_SECRET:-}
       - SPRING_DATA_REDIS_HOST=bf-redis
       - SPRING_RABBITMQ_HOST=bf-rabbitmq
     depends_on:

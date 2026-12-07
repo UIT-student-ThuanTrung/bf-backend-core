@@ -6,6 +6,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
 import javax.crypto.Cipher;
+import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
@@ -42,6 +43,21 @@ public class PaymentWebhookSecretProtection {
             Base64.Encoder encoder = Base64.getUrlEncoder().withoutPadding();
             return "v1." + encoder.encodeToString(nonce) + "."
                     + encoder.encodeToString(cipher.doFinal(secret.getBytes(StandardCharsets.UTF_8)));
+        } catch (IllegalArgumentException | GeneralSecurityException ex) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Webhook secret protection unavailable");
+        }
+    }
+
+    public String signCallback(UUID tenantId, UUID branchId, String ciphertext, String claims) {
+        try {
+            byte[] key = Base64.getDecoder().decode(encodedKey);
+            if (key.length != 32) {
+                throw new GeneralSecurityException();
+            }
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            String input = "vietqr-callback:v1:" + tenantId + ":" + branchId + ":" + ciphertext + ":" + claims;
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(mac.doFinal(input.getBytes(StandardCharsets.UTF_8)));
         } catch (IllegalArgumentException | GeneralSecurityException ex) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Webhook secret protection unavailable");
         }

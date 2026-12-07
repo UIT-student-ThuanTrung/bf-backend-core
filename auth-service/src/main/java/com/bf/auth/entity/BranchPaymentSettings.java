@@ -59,6 +59,21 @@ public class BranchPaymentSettings extends BaseTenantEntity {
     @Column(name = "viet_qr_verified_at")
     private Instant vietQrVerifiedAt;
 
+    @Column(name = "viet_qr_verification_reference", length = 13)
+    private String vietQrVerificationReference;
+
+    @Column(name = "viet_qr_verification_started_at")
+    private Instant vietQrVerificationStartedAt;
+
+    @Column(name = "viet_qr_verification_account", length = 34)
+    private String vietQrVerificationAccount;
+
+    @Column(name = "viet_qr_verification_actor")
+    private UUID vietQrVerificationActor;
+
+    @Column(name = "viet_qr_verification_transaction", length = 128)
+    private String vietQrVerificationTransaction;
+
     @Column(nullable = false)
     private Instant updatedAt;
 

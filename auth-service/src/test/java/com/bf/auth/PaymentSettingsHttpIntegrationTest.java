@@ -1,5 +1,18 @@
 package com.bf.auth;
 
+import com.bf.auth.client.VietQrClient;
+import com.bf.auth.config.VietQrCallbackPasswords;
+import com.bf.auth.service.VietQrMerchantService;
+import com.bf.common.dto.request.VietQrGenerationRequest;
+import com.bf.common.dto.request.VietQrTransfer;
+import com.bf.common.dto.response.VietQrCode;
+import com.bf.common.security.VietQrCredentials;
+import java.nio.charset.StandardCharsets;
+import org.springframework.web.server.ResponseStatusException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+
 import com.bf.auth.config.JwtProperties;
 import com.bf.auth.config.RsaKeyProvider;
 import com.bf.auth.entity.Branch;
@@ -42,7 +55,8 @@ import static org.mockito.Mockito.when;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
     "server.address=127.0.0.1",
-    "spring.datasource.url=jdbc:h2:mem:paymentsettings;DB_CLOSE_DELAY=-1;MODE=PostgreSQL"
+    "spring.datasource.url=jdbc:h2:mem:paymentsettings;DB_CLOSE_DELAY=-1;MODE=PostgreSQL",
+    "VIETQR_AUTH_INTERNAL_SECRET=fixture-internal-vietqr"
 })
 @ActiveProfiles("test")
 class PaymentSettingsHttpIntegrationTest {
@@ -69,6 +83,15 @@ class PaymentSettingsHttpIntegrationTest {
     @MockitoBean
     private AccessVerificationService verification;
 
+    @MockitoBean
+    private VietQrClient provider;
+
+    @MockitoBean
+    private VietQrCallbackPasswords callbackPasswords;
+
+    @Autowired
+    private VietQrMerchantService vietQr;
+
     private final HttpClient client = HttpClient.newHttpClient();
 
     @DynamicPropertySource
@@ -81,7 +104,9 @@ class PaymentSettingsHttpIntegrationTest {
     @BeforeAll
     static void installMigration(@Autowired JdbcTemplate jdbc, @Autowired DataSource dataSource) {
         jdbc.execute("DROP TABLE branch_payment_settings");
-        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V15__branch_payment_settings.sql"))
+        new ResourceDatabasePopulator(
+                new ClassPathResource("db/migration/V15__branch_payment_settings.sql"),
+                new ClassPathResource("db/migration/V16__vietqr_verification.sql"))
                 .execute(dataSource);
     }
 
@@ -155,6 +180,44 @@ class PaymentSettingsHttpIntegrationTest {
         String branchCode = UUID.randomUUID().toString().substring(0, 12);
         return branches.save(Branch.builder().tenantId(tenantId).branchCode(branchCode).name("Test branch")
                 .build()).getId();
+    }
+
+    @Test
+    void verifiesReceivingAccountAndInvalidatesBearerWhenCredentialChanges() throws Exception {
+        UUID tenant = UUID.randomUUID();
+        UUID branch = createBranch(tenant);
+        UUID owner = UUID.randomUUID();
+        String jwt = token(owner, tenant, "OWNER");
+        assertThat(call(branch, jwt, settings(ACCOUNT, false, TEST_SECRET)).statusCode()).isEqualTo(200);
+        when(provider.generate(anyString(), eq(ACCOUNT), anyString(), any(VietQrGenerationRequest.class)))
+                .thenReturn(new VietQrCode("simulated-qr", ACCOUNT, null));
+        String callbackPassword = "deploy-only-credential-fixture";
+        when(callbackPasswords.require(tenant, branch)).thenReturn(callbackPassword);
+
+        var session = vietQr.startVerification(tenant, branch, owner);
+        String basic = "Basic " + Base64.getEncoder().encodeToString(
+                (branch + ":" + callbackPassword).getBytes(StandardCharsets.UTF_8));
+        String bearer = "Bearer " + vietQr.issueToken(tenant, branch, basic).accessToken();
+        String path = "http://127.0.0.1:" + port + "/internal/v1/vietqr/" + tenant + "/" + branch + "/validate";
+        var unauthenticated = HttpRequest.newBuilder(URI.create(path)).header("Authorization", bearer)
+                .POST(HttpRequest.BodyPublishers.noBody()).timeout(Duration.ofSeconds(5)).build();
+        assertThat(client.send(unauthenticated, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(401);
+        var authenticated = HttpRequest.newBuilder(URI.create(path)).header("Authorization", bearer)
+                .header(VietQrCredentials.AUTH_INTERNAL, "fixture-internal-vietqr")
+                .POST(HttpRequest.BodyPublishers.noBody()).timeout(Duration.ofSeconds(5)).build();
+        assertThat(client.send(authenticated, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(200);
+        assertThatThrownBy(() -> vietQr.verifyToken(tenant, createBranch(tenant), bearer))
+                .isInstanceOf(ResponseStatusException.class);
+        long now = Instant.now().toEpochMilli();
+        assertThatThrownBy(() -> vietQr.confirmVerification(tenant, branch,
+                new VietQrTransfer(session.reference(), ACCOUNT, session.amount() - 1, "C", "VT1", "B1", now)))
+                .isInstanceOf(ResponseStatusException.class);
+        var transfer = new VietQrTransfer(session.reference(), ACCOUNT, session.amount(), "C", "VT1", "B1", now);
+        vietQr.confirmVerification(tenant, branch, transfer);
+        vietQr.confirmVerification(tenant, branch, transfer);
+        assertThat(call(branch, jwt, settings(ACCOUNT, true, null)).statusCode()).isEqualTo(200);
+        assertThat(call(branch, jwt, settings(ACCOUNT, false, "rotated-for-test")).statusCode()).isEqualTo(200);
+        assertThatThrownBy(() -> vietQr.verifyToken(tenant, branch, bearer)).isInstanceOf(ResponseStatusException.class);
     }
 
     private String ciphertext(UUID tenantId, UUID branchId) {
