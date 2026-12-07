@@ -38,7 +38,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         }
 )
 @AutoConfigureStubRunner
-@Import(GatewayJwtAuthenticationIntegrationTest.TestSecurityConfig.class)
+@Import({GatewayJwtAuthenticationIntegrationTest.TestSecurityConfig.class, UnavailableRedisTestConfiguration.class})
 public class GatewayJwtAuthenticationIntegrationTest {
     @MockitoBean
     private AccessVerificationClient verification;
@@ -150,7 +150,7 @@ public class GatewayJwtAuthenticationIntegrationTest {
                 .header("X-User-Role", "SUPER_ADMIN")
                 .accept(MediaType.APPLICATION_JSON)
                 .exchange()
-                .expectStatus().isOk() // Stub catalog chỉ chấp nhận tenant 'e27bb998-...', chứng minh maliciousTenantId đã bị Gateway ghi đè
+                .expectStatus().isOk() // Catalog stub chỉ chấp nhận tenant từ JWT.
                 .expectBody()
                 .jsonPath("$.success").isEqualTo(true)
                 .jsonPath("$.data.tenantId").isEqualTo("e27bb998-7c2b-4c71-a7a3-e857f2a35349");

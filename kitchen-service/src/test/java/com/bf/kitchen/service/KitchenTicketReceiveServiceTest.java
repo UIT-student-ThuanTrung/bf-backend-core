@@ -35,7 +35,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.lang.reflect.RecordComponent;
@@ -136,13 +135,10 @@ class KitchenTicketReceiveServiceTest {
         var fixture = new Fixture();
         ReceiveCommand command = fixture.command();
         var receipt = fixture.service.receive(command);
-        var calls = inOrder(fixture.jdbc, fixture.inboxes, fixture.areas, fixture.tickets);
-        calls.verify(fixture.jdbc)
-                .queryForObject(
-                        "select pg_advisory_xact_lock(?)",
-                        Object.class,
-                        command.eventId().getMostSignificantBits()
-                                ^ command.eventId().getLeastSignificantBits());
+        var calls = inOrder(fixture.inboxes, fixture.areas, fixture.tickets);
+        long expectedLockKey = command.eventId().getMostSignificantBits()
+                ^ command.eventId().getLeastSignificantBits();
+        calls.verify(fixture.inboxes).acquireReceiptLock(expectedLockKey);
         calls.verify(fixture.inboxes).findByEventId(command.eventId());
         calls.verify(fixture.areas).findByIdAndBranchId(command.prepAreaId(), command.branchId());
         calls.verify(fixture.tickets).save(any());
@@ -335,7 +331,6 @@ class KitchenTicketReceiveServiceTest {
         final KitchenInboxRepository inboxes = mock(KitchenInboxRepository.class);
         final PrepAreaRepository areas = mock(PrepAreaRepository.class);
         final KitchenEventPublisher publisher = mock(KitchenEventPublisher.class);
-        final JdbcTemplate jdbc = mock(JdbcTemplate.class);
         final KdsStationHealthService health = mock(KdsStationHealthService.class);
         final AtomicReference<KitchenInbox> stored = new AtomicReference<>();
         final KitchenTicketReceiveService service;
@@ -373,7 +368,6 @@ class KitchenTicketReceiveServiceTest {
                             inboxes,
                             areas,
                             publisher,
-                            jdbc,
                             new KitchenTicketMapper(),
                             health,
                             null);

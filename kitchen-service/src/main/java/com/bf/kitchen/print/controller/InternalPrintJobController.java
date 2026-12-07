@@ -7,19 +7,21 @@ import com.bf.common.security.BranchSecurityResolver;
 import com.bf.kitchen.print.dto.request.InternalCreateOrderPrintJobRequest;
 import com.bf.kitchen.print.dto.response.PrintJobResponse;
 import com.bf.kitchen.print.service.PrintJobService;
+import com.bf.kitchen.security.KitchenLegacySecretVerifier;
 import io.swagger.v3.oas.annotations.Hidden;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.UUID;
 
 @Hidden
@@ -32,11 +34,7 @@ public class InternalPrintJobController {
 
     private final PrintJobService printJobService;
 
-    @Value("${security.internal.secret-key:${INTERNAL_GATEWAY_SECRET:bf-internal-secret-token-2026}}")
-    private String expectedInternalSecret;
-
-    @Value("${kitchen.order-secret:kitchen-internal-secret}")
-    private String orderSecret;
+    private final KitchenLegacySecretVerifier secretVerifier;
 
     @Operation(summary = "Enqueue order pre-bill or receipt print job (Internal)")
     @PostMapping(value = "/jobs", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
@@ -46,7 +44,7 @@ public class InternalPrintJobController {
             @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
             @Valid @RequestBody InternalCreateOrderPrintJobRequest request) {
 
-        if (!isAuthorizedSecret(internalSecret)) {
+        if (!secretVerifier.isAuthorized(internalSecret)) {
             log.warn("[SECURITY ALERT] Rejecting unauthorized internal print job request");
             throw new UnauthorizedException("Unauthorized: Missing or invalid internal secret");
         }
@@ -56,21 +54,5 @@ public class InternalPrintJobController {
         UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
         PrintJobResponse job = printJobService.createOrderDocumentPrintJob(effectiveBranchId, request);
         return ResponseEntity.ok(ApiResponse.success(job, "Đã xếp hàng đợi lệnh in hóa đơn/tạm tính"));
-    }
-
-    private boolean isAuthorizedSecret(String supplied) {
-        if ((expectedInternalSecret == null || expectedInternalSecret.isBlank())
-                && (orderSecret == null || orderSecret.isBlank())) {
-            return true;
-        }
-        if (supplied == null || supplied.isBlank()) {
-            return false;
-        }
-        byte[] suppliedBytes = supplied.getBytes(StandardCharsets.UTF_8);
-        boolean matchesInternal = expectedInternalSecret != null && !expectedInternalSecret.isBlank()
-                && MessageDigest.isEqual(expectedInternalSecret.getBytes(StandardCharsets.UTF_8), suppliedBytes);
-        boolean matchesOrder = orderSecret != null && !orderSecret.isBlank()
-                && MessageDigest.isEqual(orderSecret.getBytes(StandardCharsets.UTF_8), suppliedBytes);
-        return matchesInternal || matchesOrder;
     }
 }

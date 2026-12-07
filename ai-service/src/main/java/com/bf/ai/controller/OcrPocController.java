@@ -1,16 +1,14 @@
-package com.bf.ai.api;
+package com.bf.ai.controller;
 
 import com.bf.ai.dto.request.BenchmarkRequest;
 import com.bf.ai.ocr.BillBenchmarkService;
 import com.bf.ai.ocr.BillOcrPocService;
-import com.bf.ai.ocr.OcrException;
-import com.bf.ai.ocr.OcrModels.BenchmarkReport;
-import com.bf.ai.ocr.OcrModels.GeminiHealth;
-import com.bf.ai.ocr.OcrModels.OcrPocResult;
+import com.bf.ai.dto.response.BenchmarkReport;
+import com.bf.ai.dto.response.GeminiHealth;
+import com.bf.ai.dto.response.OcrPocResult;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
-import java.io.IOException;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -50,14 +48,7 @@ public class OcrPocController {
             @RequestParam("file") MultipartFile file,
             @RequestParam(value = "model", required = false) String model
     ) {
-        if (file == null || file.isEmpty()) {
-            throw new OcrException(400, "Bill image file is required");
-        }
-        try {
-            return pocService.extractBill(file.getBytes(), model);
-        } catch (IOException e) {
-            throw new OcrException(400, "Failed to read uploaded bill image", e);
-        }
+        return pocService.extractUpload(file, model);
     }
 
     @Operation(summary = "Run Phase 0 batch benchmark on a local folder of bill images (optional *.expected.json ground truth)")

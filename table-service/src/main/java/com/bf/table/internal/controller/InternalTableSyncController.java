@@ -1,5 +1,9 @@
 package com.bf.table.internal.controller;
 
+import com.bf.table.dto.response.DurableAck;
+import com.bf.table.dto.response.TableAuthority;
+import com.bf.table.dto.request.TableEventRequest;
+import com.bf.table.dto.request.VerifyTableRequest;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.UnauthorizedException;
 import com.bf.table.dto.response.DiningTableResponse;
@@ -60,45 +64,41 @@ public class InternalTableSyncController {
         return ResponseEntity.ok(ApiResponse.success(response, "Table status synchronized successfully"));
     }
 
-    public record VerifyTableRequest(@jakarta.validation.constraints.NotNull UUID tableId) {}
-
     @Operation(summary = "Verify table availability (Internal)", description = "Called by order-service before creating order draft")
     @PostMapping(value = "/verify-table", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<TableService.TableAuthority>> verifyTable(
+    public ResponseEntity<ApiResponse<TableAuthority>> verifyTable(
             @RequestHeader(value = "X-Internal-Secret", required = false) String internalSecret,
             @RequestHeader(value = "X-Tenant-Id", required = false) UUID tenantId,
             @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
             @Valid @RequestBody VerifyTableRequest request) {
 
-        validateInternalSecret(internalSecret);
-        if (tenantId == null || branchId == null) {
-            throw new UnauthorizedException("Missing tenant or branch header");
-        }
+        validateOrderRequest(internalSecret, tenantId, branchId);
         var auth = tableService.verifyTable(request.tableId(), tenantId, branchId);
         return ResponseEntity.ok(ApiResponse.success(auth));
     }
 
-    @Operation(summary = "Receive table event with epoch fence (Internal)", description = "Called by order-service outbox to project table status")
+    @Operation(summary = "Receive table event with epoch fence (Internal)",
+            description = "Called by order-service outbox to project table status")
     @PostMapping(value = "/receive", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<ApiResponse<TableService.DurableAck>> receiveTableEvent(
+    public ResponseEntity<ApiResponse<DurableAck>> receiveTableEvent(
             @RequestHeader(value = "X-Internal-Secret", required = false) String internalSecret,
             @RequestHeader(value = "X-Tenant-Id", required = false) UUID tenantId,
             @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
-            @Valid @RequestBody TableService.TableEventRequest request) {
+            @Valid @RequestBody TableEventRequest request) {
 
-        validateInternalSecret(internalSecret);
-        if (tenantId == null || branchId == null) {
-            throw new UnauthorizedException("Missing tenant or branch header");
-        }
+        validateOrderRequest(internalSecret, tenantId, branchId);
         var ack = tableService.receiveTableEvent(request, tenantId, branchId);
         return ResponseEntity.ok(ApiResponse.success(ack));
     }
 
-    private void validateInternalSecret(String internalSecret) {
+    private void validateOrderRequest(String internalSecret, UUID tenantId, UUID branchId) {
         if (!matchesSecret(orderSecret, internalSecret)
                 || matchesSecret(expectedInternalSecret, orderSecret)) {
             log.warn("[SECURITY ALERT] Rejecting unauthorized internal table request");
             throw new UnauthorizedException("Unauthorized: Missing or invalid internal secret");
+        }
+        if (tenantId == null || branchId == null) {
+            throw new UnauthorizedException("Missing tenant or branch header");
         }
     }
 

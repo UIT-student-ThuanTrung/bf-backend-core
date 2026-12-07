@@ -1,5 +1,7 @@
 package com.bf.table.security;
 
+import com.bf.table.dto.response.DurableAck;
+import com.bf.table.dto.response.TableAuthority;
 import com.bf.common.config.CommonAutoConfiguration;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextFilter;
@@ -57,8 +59,12 @@ class OrderServiceTrustIntegrationTest {
                 .withConfiguration(AutoConfigurations.of(PropertyPlaceholderAutoConfiguration.class))
                 .withUserConfiguration(Receiver.class,
                 CommonAutoConfiguration.SecurityInfrastructureConfiguration.class);
-        if (gateway != null) runner = runner.withPropertyValues("security.internal.secret-key=" + gateway);
-        if (order != null) runner = runner.withPropertyValues("table.order-secret=" + order);
+        if (gateway != null) {
+            runner = runner.withPropertyValues("security.internal.secret-key=" + gateway);
+        }
+        if (order != null) {
+            runner = runner.withPropertyValues("table.order-secret=" + order);
+        }
         return runner;
     }
 
@@ -71,7 +77,9 @@ class OrderServiceTrustIntegrationTest {
         var request = post("/internal/v1/tables/verify-table")
                 .header("X-Tenant-Id", TENANT).header("X-Branch-Id", BRANCH)
                 .contentType("application/json").content("{\"tableId\":\"" + TABLE + "\"}");
-        if (secret != null) request.header("X-Internal-Secret", secret);
+        if (secret != null) {
+            request.header("X-Internal-Secret", secret);
+        }
         return request;
     }
 
@@ -105,8 +113,8 @@ class OrderServiceTrustIntegrationTest {
             var service = context.getBean(TableService.class);
             var event = UUID.randomUUID();
             when(service.verifyTable(TABLE, TENANT, BRANCH)).thenReturn(
-                    new TableService.TableAuthority(TABLE, TENANT, BRANCH, true, "AVAILABLE"));
-            when(service.receiveTableEvent(any(), any(), any())).thenReturn(new TableService.DurableAck(event, true));
+                    new TableAuthority(TABLE, TENANT, BRANCH, true, "AVAILABLE"));
+            when(service.receiveTableEvent(any(), any(), any())).thenReturn(new DurableAck(event, true));
             var mvc = mvc(context.getSourceApplicationContext());
             mvc.perform(verifyRequest(ORDER)).andExpect(status().isOk()).andExpect(jsonPath("$.data.tableId").value(TABLE.toString()));
             mvc.perform(post("/internal/v1/tables/receive").header("X-Internal-Secret", ORDER)
@@ -145,11 +153,16 @@ class OrderServiceTrustIntegrationTest {
         receiver(GATEWAY, ORDER).run(context -> {
             var mvc = mvc(context.getSourceApplicationContext());
             for (String header : new String[] {"X-Tenant-Id", "X-Branch-Id"}) {
-                mvc.perform(verifyRequest(ORDER).with(request -> { request.removeHeader(header); return request; }))
+                mvc.perform(verifyRequest(ORDER).with(request -> {
+                    request.removeHeader(header);
+                    return request;
+                }))
                         .andExpect(status().isUnauthorized());
             }
             mvc.perform(verifyRequest(ORDER).with(request -> {
-                request.removeHeader("X-Tenant-Id"); request.addHeader("X-Tenant-Id", "malformed"); return request;
+                request.removeHeader("X-Tenant-Id");
+                request.addHeader("X-Tenant-Id", "malformed");
+                return request;
             })).andExpect(status().isBadRequest());
             var service = context.getBean(TableService.class);
             verifyNoInteractions(service);
@@ -199,6 +212,9 @@ class OrderServiceTrustIntegrationTest {
     @EnableWebMvc
     @Import({SecurityConfig.class, InternalTableSyncController.class, GlobalExceptionHandler.class})
     static class Receiver {
-        @Bean TableService tableService() { return mock(TableService.class); }
+        @Bean
+        TableService tableService() {
+            return mock(TableService.class);
+        }
     }
 }

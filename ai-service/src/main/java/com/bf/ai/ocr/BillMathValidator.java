@@ -149,8 +149,13 @@ public class BillMathValidator {
                 }
             }
 
-            if (lineTotal != null && lineTotal.signum() >= 0) {
-                computedLinesTotal = computedLinesTotal.add(lineTotal);
+            if (lineTotal != null) {
+                if (lineTotal.signum() < 0) {
+                    lineIssues.add(new MathIssue("NEGATIVE_LINE_TOTAL", IssueSeverity.ERROR, i,
+                            "Line total cannot be negative"));
+                } else {
+                    computedLinesTotal = computedLinesTotal.add(lineTotal);
+                }
             }
 
             allIssues.addAll(lineIssues);

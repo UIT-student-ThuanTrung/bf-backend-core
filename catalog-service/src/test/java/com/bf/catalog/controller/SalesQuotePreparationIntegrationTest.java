@@ -1,5 +1,7 @@
 package com.bf.catalog.controller;
 
+import com.bf.catalog.dto.request.SalesQuoteRequest;
+import com.bf.catalog.dto.request.QuoteV2Request;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -232,7 +234,7 @@ class SalesQuotePreparationIntegrationTest {
 
     @Test
     void legacyPriceRoutingAndSingleAvailabilityReadRemainUnchanged() throws Exception {
-        var request = new InternalSalesQuoteController.SalesQuoteRequest(variant, 2, List.of(option), "fixture");
+        var request = new SalesQuoteRequest(variant, 2, List.of(option), "fixture");
         Instant before = Instant.now();
         var result = mvc.perform(post("/internal/catalog/sales-quote").secure(true)
                 .header("X-Internal-Secret", LEGACY_SECRET).header("X-Tenant-Id", TENANT)
@@ -245,7 +247,7 @@ class SalesQuotePreparationIntegrationTest {
     }
 
     private MockHttpServletRequestBuilder v2(UUID bodyTenant, UUID bodyBranch, String bearer) throws Exception {
-        var request = new InternalSalesQuoteController.QuoteV2Request(2, UUID.randomUUID(), bodyTenant, bodyBranch,
+        var request = new QuoteV2Request(2, UUID.randomUUID(), bodyTenant, bodyBranch,
                 variant, 2, List.of(option), "fixture");
         var builder = post("/internal/catalog/v2/sales-quote").secure(true)
                 .header("X-Tenant-Id", TENANT).header("X-Branch-Id", BRANCH).contentType("application/json")

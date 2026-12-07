@@ -4,11 +4,11 @@ import com.bf.ai.dto.request.BillOcrReviewRequest;
 import com.bf.ai.dto.response.BillOcrResponse;
 import com.bf.ai.exception.OcrRolloutException;
 import com.bf.ai.mapper.BillOcrMapper;
+import com.bf.ai.ocr.BillImageUpload;
 import com.bf.ai.ocr.BillOcrPocService;
 import com.bf.ai.ocr.OcrException;
 import com.bf.ai.service.BillOcrService;
 import com.bf.common.multitenancy.TenantContextHolder;
-import java.io.IOException;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import lombok.extern.slf4j.Slf4j;
@@ -38,12 +38,9 @@ public class BillOcrServiceImpl implements BillOcrService {
             long start = System.nanoTime();
             int status = 500;
             try {
-                var response = mapper.toResponse(pipeline.extractBill(file.getBytes(), null));
+                var response = mapper.toResponse(pipeline.extractBill(BillImageUpload.read(file), null));
                 status = 200;
                 return response;
-            } catch (IOException ex) {
-                status = 400;
-                throw new OcrException(400, "Failed to read uploaded bill image", ex);
             } catch (OcrException ex) {
                 status = ex.status();
                 throw ex;

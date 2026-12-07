@@ -6,6 +6,7 @@ import com.bf.ai.service.BillOcrService;
 import com.bf.common.dto.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -19,13 +20,10 @@ import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @RequestMapping("/api/v1/ai/bill-ocr")
+@RequiredArgsConstructor
 public class BillOcrController {
 
-    private final BillOcrService service;
-
-    public BillOcrController(BillOcrService service) {
-        this.service = service;
-    }
+    private final BillOcrService billOcrService;
 
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @Operation(summary = "Extract and validate fields from a purchase bill image")
@@ -33,7 +31,8 @@ public class BillOcrController {
             @AuthenticationPrincipal Jwt jwt,
             @RequestPart("file") MultipartFile file
     ) {
-        return ResponseEntity.ok(ApiResponse.success(service.extract(jwt, file)));
+        BillOcrResponse response = billOcrService.extract(jwt, file);
+        return ResponseEntity.ok(ApiResponse.success(response));
     }
 
     @PostMapping(value = "/review", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -42,7 +41,7 @@ public class BillOcrController {
             @AuthenticationPrincipal Jwt jwt,
             @Valid @RequestBody BillOcrReviewRequest request
     ) {
-        service.recordReview(jwt, request);
+        billOcrService.recordReview(jwt, request);
         return ResponseEntity.ok(ApiResponse.success(null));
     }
 }

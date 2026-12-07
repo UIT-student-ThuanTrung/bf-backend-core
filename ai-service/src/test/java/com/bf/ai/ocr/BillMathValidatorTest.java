@@ -106,6 +106,19 @@ class BillMathValidatorTest {
     }
 
     @Test
+    void rejectsNegativeLineTotalEvenWithinRoundingTolerance() {
+        var line = new RawBillLine("Ingredient", "kg", BigDecimal.ONE, BigDecimal.ONE,
+                BigDecimal.ONE.negate(), null, null);
+        var extraction = new RawBillExtraction(null, null, null, null, null, "VND",
+                null, null, null, BigDecimal.ZERO, null, null, List.of(line));
+
+        var result = validator.validate(extraction, 128);
+
+        assertThat(result.mathValid()).isFalse();
+        assertThat(result.issues()).extracting("code").containsExactly("NEGATIVE_LINE_TOTAL");
+    }
+
+    @Test
     void detectsLineMathMismatchTotalMismatchAndOversizedOriginalImage() {
         var extraction = new RawBillExtraction(
                 "Chợ đầu mối",

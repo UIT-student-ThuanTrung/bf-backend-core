@@ -3,7 +3,7 @@ package com.bf.ai.mapper;
 import com.bf.ai.dto.response.BillOcrIssueResponse;
 import com.bf.ai.dto.response.BillOcrLineResponse;
 import com.bf.ai.dto.response.BillOcrResponse;
-import com.bf.ai.ocr.OcrModels.OcrPocResult;
+import com.bf.ai.dto.response.OcrPocResult;
 import com.bf.ai.ocr.OcrModels.RawBillLine;
 import com.bf.ai.ocr.OcrModels.ValidatedLine;
 import java.util.ArrayList;
