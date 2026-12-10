@@ -20,14 +20,18 @@ import com.bf.auth.repository.TenantRepository;
 import com.bf.auth.repository.UserRepository;
 import com.bf.auth.repository.UserRoleRepository;
 import com.bf.auth.service.JwtTokenService;
+import com.bf.auth.service.StaffLoginAttemptService;
 import com.bf.auth.service.StaffService;
+import com.bf.auth.service.StaffSessionService;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.exception.UnauthorizedException;
 import com.bf.common.multitenancy.TenantContextHolder;
+
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -35,12 +39,18 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class StaffServiceImpl implements StaffService {
+
+    private static final Set<String> STAFF_LOGIN_ROLES =
+            Set.of("CASHIER", "WAITER", "KITCHEN", "STOREKEEPER", "MANAGER");
 
     private final UserRepository userRepository;
     private final TenantRepository tenantRepository;
@@ -50,17 +60,27 @@ public class StaffServiceImpl implements StaffService {
     private final PasswordEncoder passwordEncoder;
     private final StaffMapper staffMapper;
     private final JwtTokenService jwtTokenService;
+    private final StaffLoginAttemptService loginAttempts;
+    private final StaffSessionService sessions;
 
     @Override
     @Transactional
     public StaffResponse createStaff(CreateStaffRequest request) {
         UUID tenantId = TenantContextHolder.requireTenantId();
-        log.info("Creating staff user '{}' with role '{}' for tenant '{}'",
-                request.username(), request.role(), tenantId);
+        log.info(
+                "Creating staff user '{}' with role '{}' for tenant '{}'",
+                request.username(),
+                request.role(),
+                tenantId);
 
         // 1. Verify tenant exists and is active
-        Tenant tenant = tenantRepository.findById(tenantId)
-                .orElseThrow(() -> new ResourceNotFoundException("Store not found with ID: " + tenantId));
+        Tenant tenant =
+                tenantRepository
+                        .findById(tenantId)
+                        .orElseThrow(
+                                () ->
+                                        new ResourceNotFoundException(
+                                                "Store not found with ID: " + tenantId));
 
         if (tenant.getStatus() != TenantStatus.ACTIVE) {
             throw new BadRequestException("Store is not active. Cannot add staff members.");
@@ -75,31 +95,48 @@ public class StaffServiceImpl implements StaffService {
 
         // 3. Determine caller role and resolve target branch
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        boolean isManager = auth != null && auth.getAuthorities().stream()
-                .anyMatch(a -> a.getAuthority().equals("ROLE_MANAGER") || a.getAuthority().equals("MANAGER"));
+        boolean isManager =
+                auth != null
+                        && auth.getAuthorities().stream()
+                                .anyMatch(
+                                        a ->
+                                                a.getAuthority().equals("ROLE_MANAGER")
+                                                        || a.getAuthority().equals("MANAGER"));
 
         UUID effectiveBranchId;
         if (isManager) {
             if (request.role() == StaffRole.MANAGER) {
-                throw new AccessDeniedException("Managers are not authorized to create other manager accounts");
+                throw new AccessDeniedException(
+                        "Managers are not authorized to create other manager accounts");
             }
 
             UUID managerBranchId = resolveCallerBranchId(auth, tenantId);
             if (managerBranchId == null) {
-                throw new BadRequestException("Current manager is not assigned to any branch. Cannot create staff.");
+                throw new BadRequestException(
+                        "Current manager is not assigned to any branch. Cannot create staff.");
             }
             effectiveBranchId = managerBranchId;
-            log.info("Manager '{}' automatically assigned branch '{}' to new staff '{}'",
-                    auth.getName(), effectiveBranchId, request.username());
+            log.info(
+                    "Manager '{}' automatically assigned branch '{}' to new staff '{}'",
+                    auth.getName(),
+                    effectiveBranchId,
+                    request.username());
         } else {
             // Owner / Admin role
             if (request.role() == StaffRole.MANAGER && request.branchId() == null) {
-                throw new BadRequestException("Branch ID is required when creating a Manager account");
+                throw new BadRequestException(
+                        "Branch ID is required when creating a Manager account");
             }
 
             if (request.branchId() != null && branchRepository != null) {
-                Branch branch = branchRepository.findByIdAndTenantId(request.branchId(), tenantId)
-                        .orElseThrow(() -> new ResourceNotFoundException("Branch not found in this store: " + request.branchId()));
+                Branch branch =
+                        branchRepository
+                                .findByIdAndTenantId(request.branchId(), tenantId)
+                                .orElseThrow(
+                                        () ->
+                                                new ResourceNotFoundException(
+                                                        "Branch not found in this store: "
+                                                                + request.branchId()));
                 effectiveBranchId = branch.getId();
             } else {
                 effectiveBranchId = null;
@@ -110,36 +147,49 @@ public class StaffServiceImpl implements StaffService {
         String passwordHash = passwordEncoder.encode(request.pin());
 
         // 5. Save User entity
-        User staff = User.builder()
-                .tenantId(tenantId)
-                .branchId(effectiveBranchId)
-                .username(normalizedUsername)
-                .passwordHash(passwordHash)
-                .fullName(request.fullName().trim())
-                .roleCode(request.role().name())
-                .status(UserStatus.ACTIVE)
-                .build();
+        User staff =
+                User.builder()
+                        .tenantId(tenantId)
+                        .branchId(effectiveBranchId)
+                        .username(normalizedUsername)
+                        .passwordHash(passwordHash)
+                        .fullName(request.fullName().trim())
+                        .roleCode(request.role().name())
+                        .status(UserStatus.ACTIVE)
+                        .build();
 
         User savedStaff = userRepository.save(staff);
 
         // 6. Assign role in user_roles table with tenant_id (v5 architecture)
-        Role role = roleRepository.findByRoleCode(request.role().name())
-                .orElseGet(() -> roleRepository.save(Role.builder()
-                        .roleCode(request.role().name())
-                        .roleName(request.role().name())
-                        .description("Staff role: " + request.role().name())
-                        .build()));
+        Role role =
+                roleRepository
+                        .findByRoleCode(request.role().name())
+                        .orElseGet(
+                                () ->
+                                        roleRepository.save(
+                                                Role.builder()
+                                                        .roleCode(request.role().name())
+                                                        .roleName(request.role().name())
+                                                        .description(
+                                                                "Staff role: "
+                                                                        + request.role().name())
+                                                        .build()));
 
         if (!userRoleRepository.existsByUserIdAndRoleId(savedStaff.getId(), role.getId())) {
-            userRoleRepository.save(UserRole.builder()
-                    .tenantId(tenantId)
-                    .userId(savedStaff.getId())
-                    .roleId(role.getId())
-                    .build());
+            userRoleRepository.save(
+                    UserRole.builder()
+                            .tenantId(tenantId)
+                            .userId(savedStaff.getId())
+                            .roleId(role.getId())
+                            .build());
         }
 
-        log.info("Staff user '{}' (ID: {}) created successfully for tenant '{}' with branch '{}'",
-                savedStaff.getUsername(), savedStaff.getId(), tenantId, effectiveBranchId);
+        log.info(
+                "Staff user '{}' (ID: {}) created successfully for tenant '{}' with branch '{}'",
+                savedStaff.getUsername(),
+                savedStaff.getId(),
+                tenantId,
+                effectiveBranchId);
 
         // 7. Map to StaffResponse DTO
         return staffMapper.toStaffResponse(savedStaff);
@@ -149,13 +199,23 @@ public class StaffServiceImpl implements StaffService {
     @Transactional
     public StaffResponse assignBranch(UUID staffId, AssignStaffBranchRequest request) {
         UUID tenantId = TenantContextHolder.requireTenantId();
-        User staff = userRepository.findById(staffId)
-                .filter(u -> tenantId.equals(u.getTenantId()))
-                .orElseThrow(() -> new ResourceNotFoundException("Staff member not found with ID: " + staffId));
+        User staff =
+                userRepository
+                        .findById(staffId)
+                        .filter(u -> tenantId.equals(u.getTenantId()))
+                        .orElseThrow(
+                                () ->
+                                        new ResourceNotFoundException(
+                                                "Staff member not found with ID: " + staffId));
 
         Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        boolean isManager = auth != null && auth.getAuthorities().stream()
-                .anyMatch(a -> a.getAuthority().equals("ROLE_MANAGER") || a.getAuthority().equals("MANAGER"));
+        boolean isManager =
+                auth != null
+                        && auth.getAuthorities().stream()
+                                .anyMatch(
+                                        a ->
+                                                a.getAuthority().equals("ROLE_MANAGER")
+                                                        || a.getAuthority().equals("MANAGER"));
 
         UUID targetBranchId;
         if (isManager) {
@@ -169,8 +229,14 @@ public class StaffServiceImpl implements StaffService {
                 throw new BadRequestException("Branch ID is required for branch assignment");
             }
             if (branchRepository != null) {
-                Branch branch = branchRepository.findByIdAndTenantId(request.branchId(), tenantId)
-                        .orElseThrow(() -> new ResourceNotFoundException("Branch not found in this store: " + request.branchId()));
+                Branch branch =
+                        branchRepository
+                                .findByIdAndTenantId(request.branchId(), tenantId)
+                                .orElseThrow(
+                                        () ->
+                                                new ResourceNotFoundException(
+                                                        "Branch not found in this store: "
+                                                                + request.branchId()));
                 targetBranchId = branch.getId();
             } else {
                 targetBranchId = request.branchId();
@@ -179,52 +245,132 @@ public class StaffServiceImpl implements StaffService {
 
         staff.setBranchId(targetBranchId);
         User updatedStaff = userRepository.save(staff);
-        log.info("Assigned staff '{}' (ID: {}) to branch '{}'", updatedStaff.getUsername(), staffId, targetBranchId);
+        log.info(
+                "Assigned staff '{}' (ID: {}) to branch '{}'",
+                updatedStaff.getUsername(),
+                staffId,
+                targetBranchId);
 
         return staffMapper.toStaffResponse(updatedStaff);
     }
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional(noRollbackFor = UnauthorizedException.class)
     public StaffLoginResponse loginStaff(StaffLoginRequest request) {
         UUID tenantId = TenantContextHolder.requireTenantId();
-        log.info("Staff login attempt for username '{}' in tenant '{}'", request.username(), tenantId);
+        log.info(
+                "Staff login attempt for username '{}' in tenant '{}'",
+                request.username(),
+                tenantId);
 
         // 1. Verify tenant exists and is active
-        Tenant tenant = tenantRepository.findById(tenantId)
-                .orElseThrow(() -> new ResourceNotFoundException("Store not found with ID: " + tenantId));
+        Tenant tenant =
+                tenantRepository
+                        .findById(tenantId)
+                        .orElseThrow(
+                                () ->
+                                        new ResourceNotFoundException(
+                                                "Store not found with ID: " + tenantId));
 
         if (tenant.getStatus() != TenantStatus.ACTIVE) {
-            throw new BadRequestException("Store is not active. Cannot authenticate staff members.");
+            throw new BadRequestException(
+                    "Store is not active. Cannot authenticate staff members.");
         }
 
         // 2. Query staff user by tenantId and normalized username
-        String normalizedUsername = request.username().toLowerCase().trim();
-        User staff = userRepository.findByTenantIdAndUsernameIgnoreCase(tenantId, normalizedUsername)
-                .orElseThrow(() -> new UnauthorizedException("Invalid username or PIN"));
+        String normalizedUsername = request.username().toLowerCase(Locale.ROOT).trim();
+        if (loginAttempts.lockAndCheck(tenantId, normalizedUsername)) {
+            throw new UnauthorizedException("Invalid username or PIN");
+        }
+        User staff = userRepository.lockStaffLogin(tenantId, normalizedUsername).orElse(null);
 
         // 3. Check staff status and verify 4-digit PIN hash
-        if (staff.getStatus() != UserStatus.ACTIVE || !passwordEncoder.matches(request.pin(), staff.getPasswordHash())) {
-            log.warn("Failed staff login attempt for username '{}' in tenant '{}'", normalizedUsername, tenantId);
+        if (staff == null
+                || staff.getStatus() != UserStatus.ACTIVE
+                || !hasStaffLoginRole(staff, request.pin())
+                || !passwordEncoder.matches(request.pin(), staff.getPasswordHash())) {
+            loginAttempts.failure(tenantId, normalizedUsername);
+            log.warn(
+                    "Failed staff login attempt for username '{}' in tenant '{}'",
+                    normalizedUsername,
+                    tenantId);
             throw new UnauthorizedException("Invalid username or PIN");
         }
 
         // 4. Branch restriction check:
-        // If staff is assigned to a specific branch, and login terminal has a specific branch context, verify matching
+        // If staff is assigned to a specific branch, and login terminal has a specific branch
+        // context, verify matching
         UUID contextBranchId = TenantContextHolder.getBranchId();
-        if (staff.getBranchId() != null && contextBranchId != null && !staff.getBranchId().equals(contextBranchId)) {
-            log.warn("Staff '{}' belongs to branch '{}' but attempted to log in at branch '{}'",
-                    staff.getUsername(), staff.getBranchId(), contextBranchId);
-            throw new AccessDeniedException("Access denied: You are assigned to a different branch");
+        if (staff.getBranchId() != null
+                && contextBranchId != null
+                && !staff.getBranchId().equals(contextBranchId)) {
+            log.warn(
+                    "Staff '{}' belongs to branch '{}' but attempted to log in at branch '{}'",
+                    staff.getUsername(),
+                    staff.getBranchId(),
+                    contextBranchId);
+            throw new AccessDeniedException(
+                    "Access denied: You are assigned to a different branch");
         }
 
-        log.info("Staff user '{}' (ID: {}) authenticated successfully for tenant '{}'",
-                staff.getUsername(), staff.getId(), tenantId);
+        log.info(
+                "Staff user '{}' (ID: {}) authenticated successfully for tenant '{}'",
+                staff.getUsername(),
+                staff.getId(),
+                tenantId);
 
-        String token = jwtTokenService.generateStaffToken(staff, tenantId);
-        long expiresIn = jwtTokenService.getExpirationSeconds();
+        StaffLoginResponse response = sessions.issue(staff, tenantId);
+        loginAttempts.clear(tenantId, normalizedUsername);
 
-        return staffMapper.toStaffLoginResponse(staff, token, "Bearer", expiresIn);
+        return response;
+    }
+
+    @Override
+    @Transactional
+    public void unlockLogin(UUID staffId) {
+        UUID tenantId = TenantContextHolder.requireTenantId();
+        User staff =
+                userRepository
+                        .findById(staffId)
+                        .filter(user -> tenantId.equals(user.getTenantId()))
+                        .orElseThrow(() -> new ResourceNotFoundException("Staff not found"));
+        Authentication caller = SecurityContextHolder.getContext().getAuthentication();
+        boolean owner =
+                caller != null
+                        && caller.getAuthorities().stream()
+                                .anyMatch(
+                                        authority -> "ROLE_OWNER".equals(authority.getAuthority()));
+        boolean manager =
+                caller != null
+                        && caller.getAuthorities().stream()
+                                .anyMatch(
+                                        authority ->
+                                                "ROLE_MANAGER".equals(authority.getAuthority()));
+        UUID callerBranch = TenantContextHolder.getBranchId();
+        if (!owner
+                && (!manager
+                        || callerBranch == null
+                        || !callerBranch.equals(staff.getBranchId()))) {
+            throw new AccessDeniedException("Cannot unlock staff outside your branch");
+        }
+        String username = staff.getUsername().toLowerCase(Locale.ROOT).trim();
+        loginAttempts.lockAndCheck(tenantId, username);
+        loginAttempts.clear(tenantId, username);
+    }
+
+    private boolean hasStaffLoginRole(User staff, String pin) {
+        if (staff.getRoleCode() == null || !STAFF_LOGIN_ROLES.contains(staff.getRoleCode())) {
+            return false;
+        }
+        List<String> roles = userRoleRepository.findRoleCodesByUserId(staff.getId());
+        for (String role : roles) {
+            if (!STAFF_LOGIN_ROLES.contains(role)) {
+                return false;
+            }
+        }
+        // Match the role source used by JWT issuance, including a MANAGER membership.
+        boolean manager = "MANAGER".equals(staff.getRoleCode()) || roles.contains("MANAGER");
+        return !manager || pin.length() == 6;
     }
 
     private UUID resolveCallerBranchId(Authentication auth, UUID tenantId) {
@@ -239,11 +385,10 @@ public class StaffServiceImpl implements StaffService {
 
         try {
             UUID userId = UUID.fromString(auth.getName());
-            return userRepository.findById(userId)
-                    .map(User::getBranchId)
-                    .orElse(null);
+            return userRepository.findById(userId).map(User::getBranchId).orElse(null);
         } catch (IllegalArgumentException ignored) {
-            return userRepository.findByTenantIdAndUsernameIgnoreCase(tenantId, auth.getName())
+            return userRepository
+                    .findByTenantIdAndUsernameIgnoreCase(tenantId, auth.getName())
                     .map(User::getBranchId)
                     .orElse(null);
         }

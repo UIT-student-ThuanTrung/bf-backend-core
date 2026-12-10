@@ -1,11 +1,13 @@
 package com.bf.auth.repository;
 
 import com.bf.auth.entity.User;
+
 import jakarta.persistence.LockModeType;
+
+import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
-import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
 
 import java.util.Optional;
@@ -37,6 +39,13 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     boolean existsByTenantIdAndUsernameIgnoreCase(UUID tenantId, String username);
 
     Optional<User> findByTenantIdAndUsernameIgnoreCase(UUID tenantId, String username);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query(
+            "select u from User u where u.tenantId = :tenant and lower(u.username) ="
+                    + " lower(:username)")
+    Optional<User> lockStaffLogin(
+            @Param("tenant") UUID tenantId, @Param("username") String username);
 
     boolean existsByRoleCode(String roleCode);
 
