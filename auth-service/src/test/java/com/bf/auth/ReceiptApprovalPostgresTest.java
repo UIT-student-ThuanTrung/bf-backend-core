@@ -7,64 +7,435 @@ import com.bf.auth.service.ReceiptApprovalService;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import java.nio.charset.StandardCharsets;
+import com.bf.auth.controller.ReceiptApprovalController;
+import com.bf.auth.exception.GlobalExceptionHandler;
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.UUID;
-import org.junit.jupiter.api.*;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
-import org.springframework.core.io.ClassPathResource;
+import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.data.jpa.repository.support.JpaRepositoryFactory;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.orm.jpa.JpaTransactionManager;
+import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
+import org.springframework.orm.jpa.SharedEntityManagerCreator;
+import org.springframework.orm.jpa.vendor.HibernateJpaVendorAdapter;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.transaction.support.TransactionTemplate;
-import static org.assertj.core.api.Assertions.*;
-import static org.mockito.Mockito.*;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.interceptor.TransactionInterceptor;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@EnabledIfEnvironmentVariable(named="INVENTORY_TEST_JDBC_URL",matches=".*[/]inventory_us40_test([?].*)?")
+@EnabledIfEnvironmentVariable(named = "INVENTORY_TEST_JDBC_URL", matches = ".*[/]inventory_us40_test([?].*)?")
 class ReceiptApprovalPostgresTest {
-    static HikariDataSource admin,runtime;static JdbcTemplate jdbc,adminJdbc;static TransactionTemplate tx;static String schema,role;
-    UserRepository users;ReceiptApprovalService service;UUID tenant=UUID.randomUUID(),branch=UUID.randomUUID(),requester=UUID.randomUUID(),manager=UUID.randomUUID();
-    @BeforeAll static void start()throws Exception{
-        var a=new HikariConfig();a.setJdbcUrl(System.getenv("INVENTORY_TEST_JDBC_URL"));a.setUsername(System.getenv("INVENTORY_TEST_DB_USER"));a.setPassword(System.getenv("INVENTORY_TEST_DB_PASSWORD"));admin=new HikariDataSource(a);adminJdbc=new JdbcTemplate(admin);
-        String suffix=UUID.randomUUID().toString().replace("-","");schema="approval_test_"+suffix;role="approval_role_"+suffix;adminJdbc.execute("CREATE SCHEMA "+schema);
-        try(var connection=admin.getConnection();var statement=connection.createStatement()){
-            statement.execute("SET search_path TO "+schema);
-            statement.execute(new ClassPathResource("db/migration/V9__receipt_approvals.sql").getContentAsString(StandardCharsets.UTF_8));
-            statement.execute(new ClassPathResource("db/migration/V10__receipt_approver_pins.sql").getContentAsString(StandardCharsets.UTF_8));
+    private static HikariDataSource admin;
+    private static HikariDataSource runtime;
+    private static JdbcTemplate jdbc;
+    private static JdbcTemplate adminJdbc;
+    private static TransactionTemplate tx;
+    private static String schema;
+    private static String role;
+
+    private final UUID tenant = UUID.randomUUID();
+    private final UUID branch = UUID.randomUUID();
+    private final UUID requester = UUID.randomUUID();
+    private final UUID manager = UUID.randomUUID();
+    private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
+    private UserRepository users;
+    private ReceiptApprovalService service;
+
+    @BeforeAll
+    static void start() {
+        var bootstrapConfig = new HikariConfig();
+        bootstrapConfig.setJdbcUrl(System.getenv("INVENTORY_TEST_JDBC_URL"));
+        bootstrapConfig.setUsername(System.getenv("INVENTORY_TEST_DB_USER"));
+        bootstrapConfig.setPassword(System.getenv("INVENTORY_TEST_DB_PASSWORD"));
+        admin = new HikariDataSource(bootstrapConfig);
+        adminJdbc = new JdbcTemplate(admin);
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        schema = "approval_test_" + suffix;
+        role = "approval_role_" + suffix;
+        Flyway.configure().dataSource(admin).schemas(schema).defaultSchema(schema)
+                .locations("classpath:db/migration").load().migrate();
+
+        String runtimePassword = UUID.randomUUID().toString();
+        adminJdbc.execute("CREATE ROLE " + role + " LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '" + runtimePassword + "'");
+        adminJdbc.execute("GRANT USAGE ON SCHEMA " + schema + " TO " + role);
+        adminJdbc.execute("GRANT SELECT,INSERT,UPDATE ON ALL TABLES IN SCHEMA " + schema + " TO " + role);
+        var runtimeConfig = new HikariConfig();
+        runtimeConfig.setJdbcUrl(System.getenv("INVENTORY_TEST_JDBC_URL"));
+        runtimeConfig.setUsername(role);
+        runtimeConfig.setPassword(runtimePassword);
+        runtimeConfig.setSchema(schema);
+        runtimeConfig.setMaximumPoolSize(8);
+        runtime = new HikariDataSource(runtimeConfig);
+        jdbc = new JdbcTemplate(runtime);
+        tx = new TransactionTemplate(new DataSourceTransactionManager(runtime));
+        assertThat(jdbc.queryForObject("select current_user=session_user", Boolean.class)).isTrue();
+        assertThat(jdbc.queryForObject(
+                "select rolsuper or rolbypassrls from pg_roles where rolname=current_user", Boolean.class)).isFalse();
+    }
+
+    @AfterAll
+    static void stop() {
+        if (runtime != null) {
+            runtime.close();
         }
-        adminJdbc.execute("CREATE ROLE "+role+" NOLOGIN NOSUPERUSER NOBYPASSRLS");adminJdbc.execute("GRANT "+role+" TO "+System.getenv("INVENTORY_TEST_DB_USER"));adminJdbc.execute("GRANT USAGE ON SCHEMA "+schema+" TO "+role);adminJdbc.execute("GRANT SELECT,INSERT,UPDATE ON ALL TABLES IN SCHEMA "+schema+" TO "+role);
-        var r=new HikariConfig();r.setJdbcUrl(System.getenv("INVENTORY_TEST_JDBC_URL"));r.setUsername(System.getenv("INVENTORY_TEST_DB_USER"));r.setPassword(System.getenv("INVENTORY_TEST_DB_PASSWORD"));r.setSchema(schema);r.setConnectionInitSql("SET ROLE "+role);runtime=new HikariDataSource(r);jdbc=new JdbcTemplate(runtime);tx=new TransactionTemplate(new DataSourceTransactionManager(runtime));
+        if (admin != null) {
+            if (schema != null) {
+                adminJdbc.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
+            }
+            if (role != null) {
+                adminJdbc.execute("DROP ROLE IF EXISTS " + role);
+            }
+            admin.close();
+        }
     }
-    @AfterAll static void stop(){if(runtime!=null)runtime.close();if(admin!=null){adminJdbc.execute("DROP SCHEMA IF EXISTS "+schema+" CASCADE");adminJdbc.execute("DROP ROLE IF EXISTS "+role);admin.close();}}
-    @BeforeEach void setup(){
-        TenantContextHolder.setTenantId(tenant);TenantContextHolder.setBranchId(branch);users=mock(UserRepository.class);var encoder=new BCryptPasswordEncoder();
-        var user=User.builder().id(manager).tenantId(tenant).roleCode("MANAGER").status(UserStatus.ACTIVE).passwordHash(encoder.encode("1234")).build();when(users.findById(manager)).thenReturn(Optional.of(user));service=new ReceiptApprovalService(users,encoder,jdbc);
+
+    @BeforeEach
+    void setup() {
+        setScope();
+        users = mock(UserRepository.class);
+        when(users.findById(manager)).thenReturn(Optional.of(manager("MANAGER", tenant, "1234")));
+        service = new ReceiptApprovalService(users, encoder, jdbc);
     }
-    @AfterEach void clear(){TenantContextHolder.clear();}
-    ReceiptApprovalService.Request input(String pin){return new ReceiptApprovalService.Request(manager,pin,UUID.randomUUID(),"RECEIPT_PRICE_VARIANCE","a".repeat(64),"Approve receipt price");}
-    @Test void pinsAreRateLimitedAndFailedAttemptsAreCommitted(){
-        for(int i=0;i<3;i++)assertThat(tx.execute(s->service.approve(requester,input("0000"))).status()).isEqualTo(403);
-        assertThat(tx.execute(s->service.approve(requester,input("1234"))).status()).isEqualTo(429);
+
+    @AfterEach
+    void clear() {
+        TenantContextHolder.clear();
     }
-    @Test void validManagerApprovalIsBoundToRequesterTenantBranchTargetAndFingerprint(){
-        var input=input("1234");var result=tx.execute(s->service.approve(requester,input));assertThat(result.status()).isEqualTo(200);var approval=result.approval();
-        assertThat(approval.targetId()).isEqualTo(input.targetId());assertThat(approval.fingerprint()).isEqualTo(input.fingerprint());assertThat(approval.approvedBy()).isEqualTo(manager);
-        assertThatThrownBy(()->tx.execute(s->service.get(UUID.randomUUID(),approval.requestId()))).hasMessageContaining("outside scope");
-        TenantContextHolder.setBranchId(UUID.randomUUID());assertThatThrownBy(()->tx.execute(s->service.get(requester,approval.requestId()))).hasMessageContaining("outside scope");
-        assertThat(input.toString()).doesNotContain("1234");
+
+    private void setScope() {
+        TenantContextHolder.setTenantId(tenant);
+        TenantContextHolder.setBranchId(branch);
     }
-    @Test void wrongTenantOrRoleCannotApprove(){
-        var user=User.builder().id(manager).tenantId(UUID.randomUUID()).roleCode("MANAGER").status(UserStatus.ACTIVE).passwordHash(new BCryptPasswordEncoder().encode("1234")).build();when(users.findById(manager)).thenReturn(Optional.of(user));
-        assertThat(tx.execute(s->service.approve(requester,input("1234"))).status()).isEqualTo(403);
+
+    private User manager(String roleCode, UUID tenantId, String password) {
+        return User.builder().id(manager).tenantId(tenantId).roleCode(roleCode)
+                .status(UserStatus.ACTIVE).passwordHash(encoder.encode(password)).build();
     }
-    @Test void ownerCanEnrollSeparateApprovalPinWithoutChangingLoginPassword(){
-        var encoder=new BCryptPasswordEncoder();var owner=User.builder().id(manager).tenantId(tenant).roleCode("OWNER").status(UserStatus.ACTIVE).passwordHash(encoder.encode("owner-password-test")).build();when(users.findById(manager)).thenReturn(Optional.of(owner));
-        var enrollment=new ReceiptApprovalService.PinEnrollment("owner-password-test","9876");assertThat(tx.execute(s->service.enroll(manager,enrollment)).status()).isEqualTo(200);
-        var request=new ReceiptApprovalService.Request(manager,"9876",UUID.randomUUID(),"RECEIPT_ADJUST","a".repeat(64),"Receipt correction");assertThat(tx.execute(s->service.approve(requester,request)).status()).isEqualTo(200);
-        assertThat(enrollment.toString()).doesNotContain("9876","owner-password-test");assertThat(encoder.matches("owner-password-test",owner.getPasswordHash())).isTrue();
+
+    private ReceiptApprovalService.Request input(String pin) {
+        return new ReceiptApprovalService.Request(manager, pin, UUID.randomUUID(),
+                "RECEIPT_PRICE_VARIANCE", "a".repeat(64), "Approve receipt price");
     }
-    @Test void disabledApproverInvalidatesPreviouslyIssuedApproval(){
-        var result=tx.execute(s->service.approve(requester,input("1234")));var disabled=User.builder().id(manager).tenantId(tenant).roleCode("CASHIER").status(UserStatus.ACTIVE).passwordHash("unused").build();when(users.findById(manager)).thenReturn(Optional.of(disabled));
-        assertThatThrownBy(()->tx.execute(s->service.get(requester,result.approval().requestId()))).hasMessageContaining("no longer");
+
+    private ReceiptApprovalService.Result enroll(String pin) {
+        return tx.execute(transaction -> service.enroll(manager, new ReceiptApprovalService.PinEnrollment("1234", pin)));
+    }
+
+    @Test
+    void pinsAreRateLimitedAndFailedAttemptsAreCommitted() {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            assertThat(tx.execute(transaction -> service.approve(requester, input("0000"))).status()).isEqualTo(403);
+        }
+        assertThat(tx.execute(transaction -> service.approve(requester, input("1234"))).status()).isEqualTo(429);
+        assertThat(failures()).isEqualTo(3);
+    }
+
+    @Test
+    void validManagerApprovalIsBoundToRequesterTenantBranchTargetAndFingerprint() {
+        var request = input("1234");
+        var result = tx.execute(transaction -> service.approve(requester, request));
+        assertThat(result.status()).isEqualTo(200);
+        var approval = result.approval();
+        assertThat(approval.targetId()).isEqualTo(request.targetId());
+        assertThat(approval.fingerprint()).isEqualTo(request.fingerprint());
+        assertThat(approval.approvedBy()).isEqualTo(manager);
+        assertThatThrownBy(() -> tx.execute(transaction -> service.get(UUID.randomUUID(), approval.requestId())))
+                .hasMessageContaining("outside scope");
+        TenantContextHolder.setBranchId(UUID.randomUUID());
+        assertThatThrownBy(() -> tx.execute(transaction -> service.get(requester, approval.requestId())))
+                .hasMessageContaining("outside scope");
+        setScope();
+        TenantContextHolder.setTenantId(UUID.randomUUID());
+        assertThatThrownBy(() -> tx.execute(transaction -> service.get(requester, approval.requestId())))
+                .hasMessageContaining("outside scope");
+        assertThat(request.toString()).doesNotContain("1234");
+    }
+
+    @Test
+    void wrongTenantOrRoleCannotApprove() {
+        when(users.findById(manager)).thenReturn(Optional.of(manager("MANAGER", UUID.randomUUID(), "1234")));
+        assertThat(tx.execute(transaction -> service.approve(requester, input("1234"))).status()).isEqualTo(403);
+        when(users.findById(manager)).thenReturn(Optional.of(manager("CASHIER", tenant, "1234")));
+        assertThat(tx.execute(transaction -> service.approve(requester, input("1234"))).status()).isEqualTo(403);
+    }
+
+    @Test
+    void ownerCanEnrollSeparateApprovalPinWithoutChangingLoginPassword() {
+        var owner = manager("OWNER", tenant, "owner-password-test");
+        when(users.findById(manager)).thenReturn(Optional.of(owner));
+        var enrollment = new ReceiptApprovalService.PinEnrollment("owner-password-test", "9876");
+        assertThat(tx.execute(transaction -> service.enroll(manager, enrollment)).status()).isEqualTo(200);
+        var request = new ReceiptApprovalService.Request(manager, "9876", UUID.randomUUID(),
+                "RECEIPT_ADJUST", "a".repeat(64), "Receipt correction");
+        assertThat(tx.execute(transaction -> service.approve(requester, request)).status()).isEqualTo(200);
+        assertThat(enrollment.toString()).doesNotContain("9876", "owner-password-test");
+        assertThat(encoder.matches("owner-password-test", owner.getPasswordHash())).isTrue();
+    }
+
+    @Test
+    void disabledApproverInvalidatesPreviouslyIssuedApproval() {
+        var result = tx.execute(transaction -> service.approve(requester, input("1234")));
+        when(users.findById(manager)).thenReturn(Optional.of(manager("CASHIER", tenant, "unused")));
+        assertThatThrownBy(() -> tx.execute(transaction -> service.get(requester, result.approval().requestId())))
+                .hasMessageContaining("no longer");
+    }
+
+    @Test
+    void olderEnrollmentTransactionMustRevokeGrantCommittedBeforePinWrite() throws Exception {
+        var started = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            var enrollment = worker.submit(() -> {
+                TenantContextHolder.setTenantId(tenant);
+                TenantContextHolder.setBranchId(branch);
+                try {
+                    return tx.execute(transaction -> {
+                        jdbc.queryForObject("select CURRENT_TIMESTAMP", Timestamp.class);
+                        started.countDown();
+                        await(resume);
+                        return service.enroll(manager, new ReceiptApprovalService.PinEnrollment("1234", "9876"));
+                    });
+                } finally {
+                    TenantContextHolder.clear();
+                }
+            });
+            try {
+                await(started);
+                var grant = tx.execute(transaction -> service.approve(requester, input("1234"))).approval();
+                resume.countDown();
+                assertThat(enrollment.get(20, TimeUnit.SECONDS).status()).isEqualTo(200);
+                assertThatThrownBy(() -> tx.execute(transaction -> service.get(requester, grant.requestId())))
+                        .hasMessageContaining("expired or outside scope");
+            } finally {
+                resume.countDown();
+            }
+        }
+    }
+
+    @Test
+    void olderApprovalTransactionMustIssueWithPinCommittedBeforeItsLock() throws Exception {
+        var started = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            var approval = worker.submit(() -> {
+                TenantContextHolder.setTenantId(tenant);
+                TenantContextHolder.setBranchId(branch);
+                try {
+                    return tx.execute(transaction -> {
+                        jdbc.queryForObject("select CURRENT_TIMESTAMP", Timestamp.class);
+                        started.countDown();
+                        await(resume);
+                        return service.approve(requester, input("9876"));
+                    });
+                } finally {
+                    TenantContextHolder.clear();
+                }
+            });
+            try {
+                await(started);
+                assertThat(tx.execute(transaction -> service.enroll(manager,
+                        new ReceiptApprovalService.PinEnrollment("1234", "9876"))).status()).isEqualTo(200);
+                resume.countDown();
+                assertThat(approval.get(20, TimeUnit.SECONDS).status()).isEqualTo(200);
+            } finally {
+                resume.countDown();
+            }
+        }
+    }
+
+    @Test
+    void sequentialPinReplacementRevokesOldGrantAndAcceptsNewPin() {
+        assertThat(enroll("1234").status()).isEqualTo(200);
+        var old = tx.execute(transaction -> service.approve(requester, input("1234"))).approval();
+        assertThat(enroll("9876").status()).isEqualTo(200);
+        assertThatThrownBy(() -> tx.execute(transaction -> service.get(requester, old.requestId())))
+                .hasMessageContaining("outside scope");
+        assertThat(tx.execute(transaction -> service.approve(requester, input("1234"))).status()).isEqualTo(403);
+        assertThat(tx.execute(transaction -> service.approve(requester, input("9876"))).status()).isEqualTo(200);
+    }
+
+    @Test
+    void grantExpiresAtReadTimeEvenWhenTransactionStartedBeforeExpiry() {
+        var grant = tx.execute(transaction -> service.approve(requester, input("1234"))).approval();
+        assertThatThrownBy(() -> tx.execute(transaction -> {
+            jdbc.queryForObject("select CURRENT_TIMESTAMP", Timestamp.class);
+            adminJdbc.update("update " + schema + ".receipt_approvals "
+                    + "set expires_at=clock_timestamp()-interval '1 microsecond' where request_id=?", grant.requestId());
+            return service.get(requester, grant.requestId());
+        })).hasMessageContaining("outside scope");
+    }
+
+    @Test
+    void grantKeepsFiveMinuteLifetimeFromIssueTime() {
+        var grant = tx.execute(transaction -> service.approve(requester, input("1234"))).approval();
+        Instant issued = adminJdbc.queryForObject("select created_at from " + schema
+                + ".receipt_approvals where request_id=?", Timestamp.class, grant.requestId()).toInstant();
+        assertThat(Duration.between(issued, grant.expiresAt())).isEqualTo(Duration.ofMinutes(5));
+    }
+
+    @Test
+    void expiredLockoutRestartsCounterInAnOlderTransaction() {
+        assertThat(tx.execute(transaction -> service.approve(requester, input("0000"))).status()).isEqualTo(403);
+        tx.executeWithoutResult(transaction -> {
+            jdbc.queryForObject("select CURRENT_TIMESTAMP", Timestamp.class);
+            adminJdbc.update("update " + schema + ".receipt_pin_attempts "
+                    + "set failures=3,locked_until=clock_timestamp()-interval '1 microsecond' "
+                    + "where tenant_id=? and approver_id=?", tenant, manager);
+            assertThat(service.approve(requester, input("0000")).status()).isEqualTo(403);
+        });
+        assertThat(failures()).isEqualTo(1);
+        assertThat(tx.execute(transaction -> service.approve(requester, input("1234"))).status()).isEqualTo(200);
+    }
+
+    @Test
+    void concurrentFailedAttemptsCommitThreeCountersAndLockFourth() throws Exception {
+        var ready = new CyclicBarrier(4);
+        var results = new ArrayList<Integer>();
+        try (var workers = Executors.newFixedThreadPool(4)) {
+            var attempts = new ArrayList<Future<Integer>>();
+            for (int index = 0; index < 4; index++) {
+                attempts.add(workers.submit(() -> {
+                    setScope();
+                    try {
+                        ready.await(10, TimeUnit.SECONDS);
+                        return tx.execute(transaction -> service.approve(requester, input("0000"))).status();
+                    } finally {
+                        TenantContextHolder.clear();
+                    }
+                }));
+            }
+            for (var attempt : attempts) {
+                results.add(attempt.get(20, TimeUnit.SECONDS));
+            }
+        }
+        assertThat(results).containsExactlyInAnyOrder(403, 403, 403, 429);
+        assertThat(failures()).isEqualTo(3);
+        assertThat(tx.execute(transaction -> service.approve(requester, input("1234"))).status()).isEqualTo(429);
+    }
+
+    @Test
+    void pinChangeRollbackPreservesOldPinAndGrant() {
+        assertThat(enroll("1234").status()).isEqualTo(200);
+        var grant = tx.execute(transaction -> service.approve(requester, input("1234"))).approval();
+        assertThatThrownBy(() -> tx.executeWithoutResult(transaction -> {
+            service.enroll(manager, new ReceiptApprovalService.PinEnrollment("1234", "9876"));
+            throw new IllegalStateException("rollback probe");
+        })).hasMessage("rollback probe");
+        var restored = tx.execute(transaction -> service.get(requester, grant.requestId()));
+        assertThat(restored).isEqualTo(grant);
+        assertThat(tx.execute(transaction -> service.approve(requester, input("1234"))).status()).isEqualTo(200);
+    }
+
+    @Test
+    void approvalRollbackLeavesNoGrantOrAttemptRow() {
+        assertThatThrownBy(() -> tx.executeWithoutResult(transaction -> {
+            service.approve(requester, input("1234"));
+            throw new IllegalStateException("rollback probe");
+        })).hasMessage("rollback probe");
+        assertThat(adminJdbc.queryForObject("select count(*) from " + schema
+                + ".receipt_approvals where tenant_id=?", Integer.class, tenant)).isZero();
+        assertThat(adminJdbc.queryForObject("select count(*) from " + schema
+                + ".receipt_pin_attempts where tenant_id=?", Integer.class, tenant)).isZero();
+        assertThat(jdbc.queryForObject("select nullif(current_setting('app.tenant_id',true),'')", String.class)).isNull();
+    }
+
+    @Test
+    void httpUsesRealJpaUserAndCommitsBeforeReturningApproval() throws Exception {
+        adminJdbc.update("insert into " + schema + ".tenants(id,tenant_code,tenant_name) values (?,?,?)",
+                tenant, "qa-" + tenant, "Owned receipt fixture");
+        adminJdbc.update("""
+                insert into %s.users(id,tenant_id,username,password_hash,full_name,role_code,status)
+                values (?,?,?,?,?,'MANAGER','ACTIVE')
+                """.formatted(schema), manager, tenant, "manager-" + manager, encoder.encode("1234"), "QA manager");
+        var entityManagers = new LocalContainerEntityManagerFactoryBean();
+        entityManagers.setDataSource(runtime);
+        entityManagers.setPackagesToScan("com.bf.auth.entity");
+        entityManagers.setJpaVendorAdapter(new HibernateJpaVendorAdapter());
+        entityManagers.setJpaPropertyMap(Map.of("hibernate.hbm2ddl.auto", "none", "hibernate.show_sql", "false"));
+        entityManagers.afterPropertiesSet();
+        try {
+            var entityManagerFactory = entityManagers.getObject();
+            var actualUsers = new JpaRepositoryFactory(SharedEntityManagerCreator.createSharedEntityManager(entityManagerFactory))
+                    .getRepository(UserRepository.class);
+            var transactionManager = new JpaTransactionManager(entityManagerFactory);
+            var proxy = new ProxyFactory(new ReceiptApprovalService(actualUsers, encoder, jdbc));
+            proxy.setProxyTargetClass(true);
+            proxy.addAdvice(new TransactionInterceptor(transactionManager, new AnnotationTransactionAttributeSource()));
+            var proxiedService = (ReceiptApprovalService) proxy.getProxy();
+            var mvc = MockMvcBuilders.standaloneSetup(new ReceiptApprovalController(proxiedService))
+                    .setControllerAdvice(new GlobalExceptionHandler()).build();
+            var principal = new UsernamePasswordAuthenticationToken(requester.toString(), "unused");
+            String request = """
+                    {"approverId":"%s","pin":"1234","targetId":"%s","actionType":"RECEIPT_PRICE_VARIANCE",
+                     "fingerprint":"%s","reason":"Owned HTTP receipt approval"}
+                    """.formatted(manager, UUID.randomUUID(), "a".repeat(64));
+            mvc.perform(post("/api/v1/auth/receipt-approvals").principal(principal)
+                    .contentType(MediaType.APPLICATION_JSON).content(request))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.data.approvedBy").value(manager.toString()));
+            assertThat(adminJdbc.queryForObject("select count(*) from " + schema
+                    + ".receipt_approvals where tenant_id=?", Integer.class, tenant)).isEqualTo(1);
+
+            var managerPrincipal = new UsernamePasswordAuthenticationToken(manager.toString(), "unused");
+            mvc.perform(put("/api/v1/auth/receipt-approvals/pin").principal(managerPrincipal)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"currentCredential\":\"1234\",\"newPin\":\"9876\"}"))
+                    .andExpect(status().isOk());
+            UUID grantId = adminJdbc.queryForObject("select request_id from " + schema
+                    + ".receipt_approvals where tenant_id=?", UUID.class, tenant);
+            assertThatThrownBy(() -> proxiedService.get(requester, grantId)).hasMessageContaining("outside scope");
+            assertThat(proxiedService.approve(requester, input("9876")).status()).isEqualTo(200);
+
+            var transactions = new TransactionTemplate(transactionManager);
+            assertThatThrownBy(() -> transactions.executeWithoutResult(transaction -> {
+                proxiedService.enroll(manager, new ReceiptApprovalService.PinEnrollment("1234", "5555"));
+                throw new IllegalStateException("JPA transaction rollback probe");
+            })).hasMessage("JPA transaction rollback probe");
+            assertThat(proxiedService.approve(requester, input("9876")).status()).isEqualTo(200);
+        } finally {
+            entityManagers.destroy();
+        }
+    }
+
+    private int failures() {
+        return adminJdbc.queryForObject("select failures from " + schema
+                + ".receipt_pin_attempts where tenant_id=? and approver_id=?", Integer.class, tenant, manager);
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            assertThat(latch.await(15, TimeUnit.SECONDS)).isTrue();
+        } catch (InterruptedException failure) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(failure);
+        }
     }
 }
