@@ -100,11 +100,7 @@ public class OrderService {
                         && (input.tableId() != null || input.source() != Order.Source.POS)) {
             throw new OrderFailure(400, "INVALID_ORDER_TYPE_TABLE");
         }
-        var shift = dependencies.verifyShift(input.shiftId());
-        if (!input.shiftId().equals(shift.shiftId())) {
-            throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
-        }
-        shift.require(scope.tenantId(), scope.branchId());
+        var shift = verifyOpenShift(input.shiftId(), scope.tenantId(), scope.branchId());
         TakeawayPolicy policy;
         if (input.effectiveType() == Order.Type.DINE_IN) {
             dependencies.verifyTable(input.tableId());
@@ -266,11 +262,7 @@ public class OrderService {
             throw new OrderFailure(400, "DUPLICATE_ORDER_ITEM");
         }
         var stored = prepare(id, version);
-        var shift = dependencies.verifyShift(stored.order().shiftId());
-        if (!stored.order().shiftId().equals(shift.shiftId())) {
-            throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
-        }
-        shift.require(stored.order().tenantId(), stored.order().branchId());
+        verifyOpenShift(stored.order().shiftId(), stored.order().tenantId(), stored.order().branchId());
         var quotes = new HashMap<UUID, Order.Quote>();
         var references = new HashMap<UUID, RecipeReferenceSet>();
         var itemsForRouting = new ArrayList<Order.Item>();
@@ -380,11 +372,7 @@ public class OrderService {
             return replay;
         }
         var stored = prepare(id, version);
-        var shift = dependencies.verifyShift(stored.order().shiftId());
-        if (!stored.order().shiftId().equals(shift.shiftId())) {
-            throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
-        }
-        shift.require(stored.order().tenantId(), stored.order().branchId());
+        verifyOpenShift(stored.order().shiftId(), stored.order().tenantId(), stored.order().branchId());
         UUID paymentId = UUID.randomUUID();
         var scope = OrderScopeContext.require();
         var payment =
@@ -480,11 +468,7 @@ public class OrderService {
             return replay;
         }
         var stored = prepare(id, version);
-        var shift = dependencies.verifyShift(stored.order().shiftId());
-        if (!stored.order().shiftId().equals(shift.shiftId())) {
-            throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
-        }
-        shift.require(stored.order().tenantId(), stored.order().branchId());
+        verifyOpenShift(stored.order().shiftId(), stored.order().tenantId(), stored.order().branchId());
         stored.order().refund(input.reason());
 
         var scope = OrderScopeContext.require();
@@ -1313,6 +1297,15 @@ public class OrderService {
         if (OrderScopeContext.require().role() != OrderScope.Role.CASHIER) {
             throw new OrderFailure(403, "FORBIDDEN");
         }
+    }
+
+    private Order.OpenShift verifyOpenShift(UUID shiftId, UUID tenantId, UUID branchId) {
+        var shift = dependencies.verifyShift(shiftId);
+        if (!shiftId.equals(shift.shiftId())) {
+            throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
+        }
+        shift.require(tenantId, branchId);
+        return shift;
     }
 
     private void authorizeMutation(UUID id) {

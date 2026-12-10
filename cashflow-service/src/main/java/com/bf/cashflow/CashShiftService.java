@@ -10,6 +10,8 @@ import java.time.Instant;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 
 @Service
 public class CashShiftService {
@@ -108,51 +110,19 @@ public class CashShiftService {
             String paymentMethod,
             BigDecimal amount,
             String rawPayload) {
-        if (tenantId == null
-                || branchId == null
-                || shiftId == null
-                || orderId == null
-                || eventId == null
-                || !Set.of("CASH", "VIETQR", "CARD", "OTHER")
-                        .contains(paymentMethod == null ? "" : paymentMethod)
-                || amount == null
-                || amount.signum() <= 0
-                || amount.stripTrailingZeros().scale() > 0
-                || amount.compareTo(new BigDecimal("99999999999999")) > 0
-                || rawPayload == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid order payment");
-        }
+        validateOrderMovement(
+                tenantId, branchId, shiftId, orderId, eventId, paymentMethod, amount, rawPayload,
+                "Invalid order payment");
         // A missing paymentId is supported only for the already-published single-payment payload.
         UUID sourceId = paymentId != null ? paymentId : orderId;
-        String fund = "CASH".equals(paymentMethod) ? "CASH" : "BANK";
-        var posting =
-                new OrderPaymentStore.Posting(
-                        tenantId, branchId, shiftId, sourceId, eventId, fund, amount, rawPayload);
-        payments.prepare(posting);
-        var priorEvent = payments.eventReplay(posting);
-        if (priorEvent.present() && !priorEvent.matches()) {
-            throw paymentConflict();
-        }
-        var priorPayment = payments.paymentReplay(posting);
-        if (priorPayment.present() && !priorPayment.matches()) {
-            throw paymentConflict();
-        }
-        // Do not silently repair an orphan inbox or reinterpret another payment's event.
-        if (priorEvent.present() && !priorPayment.present()) {
-            throw paymentConflict();
-        }
-        int received = payments.insertInbox(posting);
-        // An invisible other-scope row or another source type is never a successful replay.
-        if (received == 0 && !priorEvent.present()) {
-            throw paymentConflict();
-        }
-        if (priorPayment.present()) {
-            return;
-        }
-        if (payments.insertCashbook(posting) != 1) {
-            // Rolls back the inbox too; never ACK an unposted receipt.
-            throw paymentConflict();
-        }
+        var posting = buildPosting(
+                tenantId, branchId, shiftId, sourceId, eventId, paymentMethod, amount, rawPayload);
+        postOrderMovement(
+                () -> payments.prepare(posting),
+                () -> payments.eventReplay(posting),
+                () -> payments.paymentReplay(posting),
+                () -> payments.insertInbox(posting),
+                () -> payments.insertCashbook(posting));
     }
 
     @Transactional
@@ -166,11 +136,36 @@ public class CashShiftService {
             String paymentMethod,
             BigDecimal amount,
             String rawPayload) {
+        if (refundId == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid order refund");
+        }
+        validateOrderMovement(
+                tenantId, branchId, shiftId, orderId, eventId, paymentMethod, amount, rawPayload,
+                "Invalid order refund");
+        var posting = buildPosting(
+                tenantId, branchId, shiftId, refundId, eventId, paymentMethod, amount, rawPayload);
+        postOrderMovement(
+                () -> payments.prepareRefund(posting),
+                () -> payments.refundEventReplay(posting),
+                () -> payments.refundReplay(posting),
+                () -> payments.insertRefundInbox(posting),
+                () -> payments.insertRefundCashbook(posting));
+    }
+
+    private void validateOrderMovement(
+            UUID tenantId,
+            UUID branchId,
+            UUID shiftId,
+            UUID orderId,
+            UUID eventId,
+            String paymentMethod,
+            BigDecimal amount,
+            String rawPayload,
+            String errorMessage) {
         if (tenantId == null
                 || branchId == null
                 || shiftId == null
                 || orderId == null
-                || refundId == null
                 || eventId == null
                 || !Set.of("CASH", "VIETQR", "CARD", "OTHER")
                         .contains(paymentMethod == null ? "" : paymentMethod)
@@ -179,32 +174,53 @@ public class CashShiftService {
                 || amount.stripTrailingZeros().scale() > 0
                 || amount.compareTo(new BigDecimal("99999999999999")) > 0
                 || rawPayload == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid order refund");
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, errorMessage);
         }
+    }
+
+    private OrderPaymentStore.Posting buildPosting(
+            UUID tenantId,
+            UUID branchId,
+            UUID shiftId,
+            UUID sourceId,
+            UUID eventId,
+            String paymentMethod,
+            BigDecimal amount,
+            String rawPayload) {
         String fund = "CASH".equals(paymentMethod) ? "CASH" : "BANK";
-        var posting =
-                new OrderPaymentStore.Posting(
-                        tenantId, branchId, shiftId, refundId, eventId, fund, amount, rawPayload);
-        payments.prepareRefund(posting);
-        var priorEvent = payments.refundEventReplay(posting);
+        return new OrderPaymentStore.Posting(
+                tenantId, branchId, shiftId, sourceId, eventId, fund, amount, rawPayload);
+    }
+
+    private void postOrderMovement(
+            Runnable prepare,
+            Supplier<OrderPaymentStore.Replay> eventReplay,
+            Supplier<OrderPaymentStore.Replay> entryReplay,
+            IntSupplier insertInbox,
+            IntSupplier insertCashbook) {
+        prepare.run();
+        var priorEvent = eventReplay.get();
         if (priorEvent.present() && !priorEvent.matches()) {
             throw paymentConflict();
         }
-        var priorRefund = payments.refundReplay(posting);
-        if (priorRefund.present() && !priorRefund.matches()) {
+        var priorEntry = entryReplay.get();
+        if (priorEntry.present() && !priorEntry.matches()) {
             throw paymentConflict();
         }
-        if (priorEvent.present() && !priorRefund.present()) {
+        // Do not silently repair an orphan inbox or reinterpret another payment's event.
+        if (priorEvent.present() && !priorEntry.present()) {
             throw paymentConflict();
         }
-        int received = payments.insertRefundInbox(posting);
+        int received = insertInbox.getAsInt();
+        // An invisible other-scope row or another source type is never a successful replay.
         if (received == 0 && !priorEvent.present()) {
             throw paymentConflict();
         }
-        if (priorRefund.present()) {
+        if (priorEntry.present()) {
             return;
         }
-        if (payments.insertRefundCashbook(posting) != 1) {
+        if (insertCashbook.getAsInt() != 1) {
+            // Rolls back the inbox too; never ACK an unposted receipt.
             throw paymentConflict();
         }
     }
