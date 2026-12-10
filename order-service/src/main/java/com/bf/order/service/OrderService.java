@@ -19,6 +19,7 @@ import com.bf.order.domain.Order;
 import com.bf.order.domain.OrderFailure;
 import com.bf.order.domain.RecipeReferenceSet;
 import com.bf.order.domain.TakeawayPolicy;
+import com.bf.order.dto.request.RefundOrderRequest;
 import com.bf.order.integration.OrderDependencies;
 import com.bf.order.persistence.OrderRepository;
 import com.bf.order.persistence.OrderRepository.Stored;
@@ -33,9 +34,11 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -76,23 +79,31 @@ public class OrderService {
     }
 
     public Result create(String key, Create input) {
-        if (input.effectiveType() == Order.Type.TAKEAWAY) requireTakeawayActor();
+        if (input.effectiveType() == Order.Type.TAKEAWAY) {
+            requireTakeawayActor();
+        }
         return concurrentReplay(key, hash("CREATE", input), () -> createOnce(key, input));
     }
 
     private Result createOnce(String key, Create input) {
         String hash = hash("CREATE", input);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
+        if (replay != null) {
+            return replay;
+        }
         var scope = OrderScopeContext.require();
-        if (input.effectiveType() == Order.Type.TAKEAWAY) requireTakeawayActor();
+        if (input.effectiveType() == Order.Type.TAKEAWAY) {
+            requireTakeawayActor();
+        }
         if (input.effectiveType() == Order.Type.DINE_IN && input.tableId() == null
                 || input.effectiveType() == Order.Type.TAKEAWAY
-                        && (input.tableId() != null || input.source() != Order.Source.POS))
+                        && (input.tableId() != null || input.source() != Order.Source.POS)) {
             throw new OrderFailure(400, "INVALID_ORDER_TYPE_TABLE");
+        }
         var shift = dependencies.verifyShift(input.shiftId());
-        if (!input.shiftId().equals(shift.shiftId()))
+        if (!input.shiftId().equals(shift.shiftId())) {
             throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
+        }
         shift.require(scope.tenantId(), scope.branchId());
         TakeawayPolicy policy;
         if (input.effectiveType() == Order.Type.DINE_IN) {
@@ -117,7 +128,9 @@ public class OrderService {
                 sql -> {
                     lockKey(sql, key);
                     var repeated = replay(sql, key, hash);
-                    if (repeated != null) return repeated;
+                    if (repeated != null) {
+                        return repeated;
+                    }
                     var stored = repository.create(order, policy);
                     tableEvent(sql, stored, null);
                     return remember(sql, key, hash, new Result(View.of(stored), null));
@@ -133,14 +146,18 @@ public class OrderService {
     private Result addOnce(UUID id, int version, String key, ItemInput input) {
         String hash = hash("ADD:" + id, input);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
+        if (replay != null) {
+            return replay;
+        }
         var stored = prepare(id, version);
         // Validate financial mutability before making an external request.
         if (stored.order().status() != Order.Status.DRAFT
-                && stored.order().status() != Order.Status.PENDING)
+                && stored.order().status() != Order.Status.PENDING) {
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED");
-        if (stored.order().hasCompletedPayment())
+        }
+        if (stored.order().hasCompletedPayment()) {
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        }
         validateOptions(input);
         var quote = dependencies.quote(input);
         stored.order()
@@ -167,7 +184,9 @@ public class OrderService {
     private Result replaceOnce(UUID id, UUID itemId, int version, String key, ItemInput input) {
         String hash = hash("REPLACE:" + id + ":" + itemId, input);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
+        if (replay != null) {
+            return replay;
+        }
         var stored = prepare(id, version);
         validateOptions(input);
         var item =
@@ -176,12 +195,15 @@ public class OrderService {
                         .findFirst()
                         .orElseThrow(() -> new OrderFailure(404, "RESOURCE_NOT_FOUND"));
         if (stored.order().status() != Order.Status.DRAFT
-                && stored.order().status() != Order.Status.PENDING)
+                && stored.order().status() != Order.Status.PENDING) {
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED");
-        if (stored.order().hasCompletedPayment())
+        }
+        if (stored.order().hasCompletedPayment()) {
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
-        if (item.status() != Order.Progress.DRAFT)
+        }
+        if (item.status() != Order.Progress.DRAFT) {
             throw OrderFailure.conflict("SENT_ITEM_IMMUTABLE");
+        }
         stored.order()
                 .replace(
                         new Order.Item(
@@ -204,7 +226,9 @@ public class OrderService {
     private Result removeOnce(UUID id, UUID itemId, int version, String key) {
         String hash = hash("REMOVE:" + id, itemId);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
+        if (replay != null) {
+            return replay;
+        }
         var stored = prepare(id, version);
         stored.order().remove(itemId);
         return commit(stored, version, key, hash, null);
@@ -218,7 +242,9 @@ public class OrderService {
     private Result discardOnce(UUID id, int version, String key) {
         String hash = hash("DISCARD", id);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
+        if (replay != null) {
+            return replay;
+        }
         var stored = prepare(id, version);
         stored.order().discardDraft();
         return commit(stored, version, key, hash, null);
@@ -233,25 +259,30 @@ public class OrderService {
     private Result sendOnce(UUID id, int version, String key, Send input) {
         String hash = hash("SEND:" + id, input);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
-        if (new HashSet<>(input.orderItemIds()).size() != input.orderItemIds().size())
+        if (replay != null) {
+            return replay;
+        }
+        if (new HashSet<>(input.orderItemIds()).size() != input.orderItemIds().size()) {
             throw new OrderFailure(400, "DUPLICATE_ORDER_ITEM");
+        }
         var stored = prepare(id, version);
         var shift = dependencies.verifyShift(stored.order().shiftId());
-        if (!stored.order().shiftId().equals(shift.shiftId()))
+        if (!stored.order().shiftId().equals(shift.shiftId())) {
             throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
+        }
         shift.require(stored.order().tenantId(), stored.order().branchId());
         var quotes = new HashMap<UUID, Order.Quote>();
         var references = new HashMap<UUID, RecipeReferenceSet>();
-        var itemsForRouting = new java.util.ArrayList<Order.Item>();
+        var itemsForRouting = new ArrayList<Order.Item>();
         for (UUID itemId : input.orderItemIds()) {
             var item =
                     stored.order().items().stream()
                             .filter(i -> i.orderItemId().equals(itemId))
                             .findFirst()
                             .orElseThrow(() -> new OrderFailure(404, "RESOURCE_NOT_FOUND"));
-            if (item.status() != Order.Progress.DRAFT)
+            if (item.status() != Order.Progress.DRAFT) {
                 throw OrderFailure.conflict("ITEM_ALREADY_SENT");
+            }
             var quote =
                     dependencies.quote(
                             new ItemInput(
@@ -299,7 +330,9 @@ public class OrderService {
     private Result applyDiscountsOnce(UUID id, int version, String key, ApplyDiscountInput input) {
         String hash = hash("DISCOUNT:" + id, input);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
+        if (replay != null) {
+            return replay;
+        }
         var stored = prepare(id, version);
         stored.order()
                 .applyDiscounts(
@@ -320,7 +353,9 @@ public class OrderService {
             UUID id, int version, String key, ApplyServiceFeeInput input) {
         String hash = hash("FEE:" + id, input);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
+        if (replay != null) {
+            return replay;
+        }
         var stored = prepare(id, version);
         stored.order()
                 .applyServiceFee(
@@ -341,11 +376,14 @@ public class OrderService {
     private Result payOnce(UUID id, int version, String key, PaymentInput input) {
         String hash = hash("PAY:" + id, input);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
+        if (replay != null) {
+            return replay;
+        }
         var stored = prepare(id, version);
         var shift = dependencies.verifyShift(stored.order().shiftId());
-        if (!stored.order().shiftId().equals(shift.shiftId()))
+        if (!stored.order().shiftId().equals(shift.shiftId())) {
             throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
+        }
         shift.require(stored.order().tenantId(), stored.order().branchId());
         UUID paymentId = UUID.randomUUID();
         var scope = OrderScopeContext.require();
@@ -359,37 +397,177 @@ public class OrderService {
                                 scope.userId(),
                                 now());
 
-        return transactions.write(
-                sql -> {
-                    lockKey(sql, key);
-                    var repeated = replay(sql, key, hash);
-                    if (repeated != null) return repeated;
-                    var saved = repository.save(sql, stored, version);
-                    tableEvent(sql, saved, paymentId);
+        var result =
+                transactions.write(
+                        sql -> {
+                            lockKey(sql, key);
+                            var repeated = replay(sql, key, hash);
+                            if (repeated != null) {
+                                return repeated;
+                            }
+                            var saved = repository.save(sql, stored, version);
+                            tableEvent(sql, saved, paymentId);
 
-                    // Each committed payment is a cashbook source, including a partial settlement.
-                    // Keep the legacy wire shape; PAID is not the delivery trigger.
-                    UUID eventId = UUID.randomUUID();
-                    var paidEvent =
-                            new OrderPaidEvent(
-                                    eventId,
-                                    scope.tenantId(),
-                                    scope.branchId(),
-                                    saved.order().shiftId(),
+                            // Each committed payment is a cashbook source, including a partial settlement.
+                            // Keep the legacy wire shape; PAID is not the delivery trigger.
+                            UUID eventId = UUID.randomUUID();
+                            var paidEvent =
+                                    new OrderPaidEvent(
+                                            eventId,
+                                            scope.tenantId(),
+                                            scope.branchId(),
+                                            saved.order().shiftId(),
+                                            saved.order().orderId(),
+                                            payment.paymentId(),
+                                            payment.paymentMethod(),
+                                            payment.amount(),
+                                            payment.paidAt());
+                            enqueue(
+                                    sql,
                                     saved.order().orderId(),
-                                    payment.paymentId(),
-                                    payment.paymentMethod(),
-                                    payment.amount(),
-                                    payment.paidAt());
-                    enqueue(
-                            sql,
-                            saved.order().orderId(),
-                            paymentId,
-                            eventId,
-                            "CASHFLOW",
-                            paidEvent);
-                    return remember(sql, key, hash, new Result(View.of(saved), paymentId));
-                });
+                                    paymentId,
+                                    eventId,
+                                    "CASHFLOW",
+                                    paidEvent);
+
+                            // US-18: Deduct inventory atomically via outbox when Order reaches PAID.
+                            if (saved.order().status() == Order.Status.PAID) {
+                                for (var item : saved.order().items()) {
+                                    if (item.status() == Order.Progress.CANCELLED) {
+                                        continue;
+                                    }
+                                    UUID invEventId = UUID.randomUUID();
+                                    var consumeEvent =
+                                            new InventoryConsumeEvent(
+                                                    "CONSUME",
+                                                    invEventId,
+                                                    item.orderItemId(),
+                                                    item.quote().variantId(),
+                                                    BigDecimal.valueOf(item.quantity()),
+                                                    payment.paidAt(),
+                                                    item.quote().options().stream()
+                                                            .map(Order.Option::optionItemId)
+                                                            .toList(),
+                                                    "PAID");
+                                    enqueue(
+                                            sql,
+                                            saved.order().orderId(),
+                                            paymentId,
+                                            invEventId,
+                                            "INVENTORY",
+                                            consumeEvent);
+                                }
+                            }
+                            return remember(sql, key, hash, new Result(View.of(saved), paymentId));
+                        });
+        triggerFastDispatch();
+        return result;
+    }
+
+    public Result refund(UUID id, int version, String key, RefundOrderRequest input) {
+        var scope = OrderScopeContext.require();
+        if (scope.role() != OrderScope.Role.MANAGER && scope.role() != OrderScope.Role.OWNER) {
+            throw new OrderFailure(403, "FORBIDDEN");
+        }
+        return concurrentReplay(
+                key, hash("REFUND:" + id, input), () -> refundOnce(id, version, key, input));
+    }
+
+    private Result refundOnce(UUID id, int version, String key, RefundOrderRequest input) {
+        String hash = hash("REFUND:" + id, input);
+        var replay = replay(key, hash);
+        if (replay != null) {
+            return replay;
+        }
+        var stored = prepare(id, version);
+        var shift = dependencies.verifyShift(stored.order().shiftId());
+        if (!stored.order().shiftId().equals(shift.shiftId())) {
+            throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
+        }
+        shift.require(stored.order().tenantId(), stored.order().branchId());
+        stored.order().refund(input.reason());
+
+        var scope = OrderScopeContext.require();
+        UUID refundOpId = UUID.randomUUID();
+        Instant refundedAt = now();
+        var result =
+                transactions.write(
+                        sql -> {
+                            lockKey(sql, key);
+                            var repeated = replay(sql, key, hash);
+                            if (repeated != null) {
+                                return repeated;
+                            }
+                            var saved = repository.save(sql, stored, version);
+                            tableEvent(sql, saved, refundOpId);
+
+                            for (var payment : saved.order().payments()) {
+                                if (!"COMPLETED".equals(payment.status())) {
+                                    continue;
+                                }
+                                UUID refundId = UUID.randomUUID();
+                                sql.update(
+                                        "INSERT INTO order_refunds"
+                                                + " (refund_id,tenant_id,branch_id,order_id,shift_id,"
+                                                + "payment_method,amount,reason,refunded_by,refunded_at)"
+                                                + " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                        refundId,
+                                        scope.tenantId(),
+                                        scope.branchId(),
+                                        saved.order().orderId(),
+                                        saved.order().shiftId(),
+                                        payment.paymentMethod(),
+                                        payment.amount(),
+                                        input.reason(),
+                                        scope.userId(),
+                                        Timestamp.from(refundedAt));
+                                UUID cfEventId = UUID.randomUUID();
+                                var refundEvent =
+                                        new OrderRefundEvent(
+                                                "ORDER_REFUND",
+                                                cfEventId,
+                                                scope.tenantId(),
+                                                scope.branchId(),
+                                                saved.order().shiftId(),
+                                                saved.order().orderId(),
+                                                refundId,
+                                                payment.paymentMethod(),
+                                                payment.amount(),
+                                                input.reason(),
+                                                refundedAt);
+                                enqueue(
+                                        sql,
+                                        saved.order().orderId(),
+                                        refundOpId,
+                                        cfEventId,
+                                        "CASHFLOW",
+                                        refundEvent);
+                            }
+
+                            for (var item : saved.order().items()) {
+                                if (item.status() == Order.Progress.CANCELLED) {
+                                    continue;
+                                }
+                                UUID invEventId = UUID.randomUUID();
+                                var reverseEvent =
+                                        new InventoryReverseEvent(
+                                                "REVERSE_SALE",
+                                                invEventId,
+                                                invEventId,
+                                                item.orderItemId(),
+                                                input.reason());
+                                enqueue(
+                                        sql,
+                                        saved.order().orderId(),
+                                        refundOpId,
+                                        invEventId,
+                                        "INVENTORY",
+                                        reverseEvent);
+                            }
+                            return remember(sql, key, hash, new Result(View.of(saved), refundOpId));
+                        });
+        triggerFastDispatch();
+        return result;
     }
 
     public Result releaseTable(UUID id, int version, String key) {
@@ -403,7 +581,9 @@ public class OrderService {
     private Result releaseTableOnce(UUID id, int version, String key) {
         String hash = hash("RELEASE_TABLE:" + id, version);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
+        if (replay != null) {
+            return replay;
+        }
         var stored = prepare(id, version);
         stored.order().releaseTable();
         return commit(stored, version, key, hash, null);
@@ -421,7 +601,9 @@ public class OrderService {
             UUID id, UUID itemId, int version, String key, CancelItemInput input) {
         String hash = hash("CANCEL_ITEM:" + id + ":" + itemId, input);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
+        if (replay != null) {
+            return replay;
+        }
         var stored = prepare(id, version);
         var scope = OrderScopeContext.require();
         boolean isManager =
@@ -433,7 +615,9 @@ public class OrderService {
                         sql -> {
                             lockKey(sql, key);
                             var repeated = replay(sql, key, hash);
-                            if (repeated != null) return repeated;
+                            if (repeated != null) {
+                                return repeated;
+                            }
                             var saved = repository.save(sql, stored, version);
 
                             UUID eventId = UUID.randomUUID();
@@ -471,7 +655,9 @@ public class OrderService {
     private Result moveTableOnce(UUID id, int version, String key, MoveTableInput input) {
         String hash = hash("MOVE_TABLE:" + id, input);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
+        if (replay != null) {
+            return replay;
+        }
         var stored = prepare(id, version);
         UUID oldTableId = stored.order().tableId();
         dependencies.verifyTable(input.targetTableId());
@@ -481,7 +667,9 @@ public class OrderService {
                 sql -> {
                     lockKey(sql, key);
                     var repeated = replay(sql, key, hash);
-                    if (repeated != null) return repeated;
+                    if (repeated != null) {
+                        return repeated;
+                    }
                     var scope = OrderScopeContext.require();
 
                     long oldEpoch =
@@ -586,28 +774,36 @@ public class OrderService {
     private Result mergeOnce(UUID sourceOrderId, int version, String key, MergeOrderInput input) {
         String hash = hash("MERGE:" + sourceOrderId, input);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
-        if (sourceOrderId.equals(input.targetOrderId()))
+        if (replay != null) {
+            return replay;
+        }
+        if (sourceOrderId.equals(input.targetOrderId())) {
             throw OrderFailure.conflict("CANNOT_MERGE_SAME_ORDER");
+        }
 
         var sourceStored = prepare(sourceOrderId, version);
         var targetStored = repository.get(input.targetOrderId());
         if (sourceStored.order().hasCompletedPayment()
-                || targetStored.order().hasCompletedPayment())
+                || targetStored.order().hasCompletedPayment()) {
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        }
 
         if (sourceStored.order().status() != Order.Status.DRAFT
-                && sourceStored.order().status() != Order.Status.PENDING)
+                && sourceStored.order().status() != Order.Status.PENDING) {
             throw OrderFailure.conflict("SOURCE_ORDER_NOT_MERGEABLE");
+        }
         if (targetStored.order().status() != Order.Status.DRAFT
-                && targetStored.order().status() != Order.Status.PENDING)
+                && targetStored.order().status() != Order.Status.PENDING) {
             throw OrderFailure.conflict("TARGET_ORDER_NOT_MERGEABLE");
+        }
 
         return transactions.write(
                 sql -> {
                     lockKey(sql, key);
                     var repeated = replay(sql, key, hash);
-                    if (repeated != null) return repeated;
+                    if (repeated != null) {
+                        return repeated;
+                    }
 
                     var scope = OrderScopeContext.require();
                     for (var item : sourceStored.order().items()) {
@@ -646,11 +842,14 @@ public class OrderService {
     private Result splitOnce(UUID sourceOrderId, int version, String key, SplitOrderInput input) {
         String hash = hash("SPLIT:" + sourceOrderId, input);
         var replay = replay(key, hash);
-        if (replay != null) return replay;
+        if (replay != null) {
+            return replay;
+        }
 
         var sourceStored = prepare(sourceOrderId, version);
-        if (sourceStored.order().hasCompletedPayment())
+        if (sourceStored.order().hasCompletedPayment()) {
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        }
         if (sourceStored.order().items().size() <= input.orderItemIds().size()) {
             throw OrderFailure.conflict("CANNOT_SPLIT_ALL_ITEMS");
         }
@@ -660,14 +859,17 @@ public class OrderService {
                 sourceStored.order().items().stream()
                         .filter(i -> splitItemIds.contains(i.orderItemId()))
                         .toList();
-        if (splitItems.size() != input.orderItemIds().size())
+        if (splitItems.size() != input.orderItemIds().size()) {
             throw new OrderFailure(404, "RESOURCE_NOT_FOUND");
+        }
 
         return transactions.write(
                 sql -> {
                     lockKey(sql, key);
                     var repeated = replay(sql, key, hash);
-                    if (repeated != null) return repeated;
+                    if (repeated != null) {
+                        return repeated;
+                    }
 
                     var scope = OrderScopeContext.require();
                     var shift = dependencies.verifyShift(sourceStored.order().shiftId());
@@ -676,7 +878,9 @@ public class OrderService {
                             input.newTableId() != null
                                     ? input.newTableId()
                                     : sourceStored.order().tableId();
-                    if (input.newTableId() != null) dependencies.verifyTable(input.newTableId());
+                    if (input.newTableId() != null) {
+                        dependencies.verifyTable(input.newTableId());
+                    }
 
                     var newOrder =
                             new Order(
@@ -724,12 +928,42 @@ public class OrderService {
             BigDecimal amount,
             Instant occurredAt) {}
 
+    public record OrderRefundEvent(
+            String action,
+            UUID eventId,
+            UUID tenantId,
+            UUID branchId,
+            UUID shiftId,
+            UUID orderId,
+            UUID refundId,
+            String paymentMethod,
+            BigDecimal amount,
+            String reason,
+            Instant occurredAt) {}
+
+    public record InventoryConsumeEvent(
+            String action,
+            UUID eventId,
+            UUID sourcePartId,
+            UUID variantId,
+            BigDecimal quantity,
+            Instant occurredAt,
+            List<UUID> optionItemIds,
+            String trigger) {}
+
+    public record InventoryReverseEvent(
+            String action,
+            UUID eventId,
+            UUID operationKey,
+            UUID sourcePartId,
+            String reason) {}
+
     public Operation operation(UUID id, UUID operationId) {
         return transactions.read(
                 sql -> {
                     repository.load(sql, id, false);
                     var scope = OrderScopeContext.require();
-                    Integer exists =
+                    Integer batchExists =
                             sql.queryForObject(
                                     "SELECT count(*) FROM order_send_batches WHERE tenant_id=? AND"
                                             + " branch_id=? AND order_id=? AND batch_id=?",
@@ -738,8 +972,6 @@ public class OrderService {
                                     scope.branchId(),
                                     id,
                                     operationId);
-                    if (exists == null || exists != 1)
-                        throw new OrderFailure(404, "RESOURCE_NOT_FOUND");
                     var deliveries =
                             sql.query(
                                     "SELECT"
@@ -758,6 +990,9 @@ public class OrderService {
                                     scope.branchId(),
                                     id,
                                     operationId);
+                    if ((batchExists == null || batchExists != 1) && deliveries.isEmpty()) {
+                        throw new OrderFailure(404, "RESOURCE_NOT_FOUND");
+                    }
                     return new Operation(
                             operationId,
                             id,
@@ -773,8 +1008,12 @@ public class OrderService {
 
     private Stored prepare(UUID id, int version) {
         var stored = repository.get(id);
-        if (stored.order().orderType() == Order.Type.TAKEAWAY) requireTakeawayActor();
-        if (stored.version() != version) throw new OrderFailure(412, "STALE_ORDER_VERSION");
+        if (stored.order().orderType() == Order.Type.TAKEAWAY) {
+            requireTakeawayActor();
+        }
+        if (stored.version() != version) {
+            throw new OrderFailure(412, "STALE_ORDER_VERSION");
+        }
         return stored;
     }
 
@@ -784,7 +1023,9 @@ public class OrderService {
                 sql -> {
                     lockKey(sql, key);
                     var repeated = replay(sql, key, hash);
-                    if (repeated != null) return repeated;
+                    if (repeated != null) {
+                        return repeated;
+                    }
                     var saved = repository.save(sql, prepared, expectedVersion);
                     UUID operationId = batch == null ? null : batch.batchId();
                     tableEvent(sql, saved, operationId);
@@ -944,7 +1185,9 @@ public class OrderService {
     }
 
     private void tableEvent(JdbcOperations sql, Stored stored, UUID operationId) {
-        if (stored.order().orderType() == Order.Type.TAKEAWAY) return;
+        if (stored.order().orderType() == Order.Type.TAKEAWAY) {
+            return;
+        }
         UUID event = UUID.randomUUID();
         enqueue(
                 sql,
@@ -986,8 +1229,9 @@ public class OrderService {
     }
 
     private Result replay(String key, String hash) {
-        if (key == null || !key.matches("[!-~]{1,64}"))
+        if (key == null || !key.matches("[!-~]{1,64}")) {
             throw new OrderFailure(400, "INVALID_IDEMPOTENCY_KEY");
+        }
         return transactions.read(sql -> replay(sql, key, hash));
     }
 
@@ -998,8 +1242,9 @@ public class OrderService {
                         "SELECT request_hash,response FROM order_operations WHERE tenant_id=? AND"
                                 + " branch_id=? AND idempotency_key=?",
                         (rs, n) -> {
-                            if (!hash.equals(rs.getString(1)))
+                            if (!hash.equals(rs.getString(1))) {
                                 throw OrderFailure.conflict("IDEMPOTENCY_PAYLOAD_MISMATCH");
+                            }
                             return repository.decode(rs.getString(2), Result.class);
                         },
                         scope.tenantId(),
@@ -1043,8 +1288,9 @@ public class OrderService {
     }
 
     private void validateOptions(ItemInput input) {
-        if (new HashSet<>(input.optionItemIds()).size() != input.optionItemIds().size())
+        if (new HashSet<>(input.optionItemIds()).size() != input.optionItemIds().size()) {
             throw new OrderFailure(400, "DUPLICATE_OPTION");
+        }
     }
 
     private Result concurrentReplay(String key, String hash, Supplier<Result> action) {
@@ -1056,18 +1302,23 @@ public class OrderService {
             // The committed binding wins even if that made this request stale or its owner
             // unavailable.
             var repeated = replay(key, hash);
-            if (repeated != null) return repeated;
+            if (repeated != null) {
+                return repeated;
+            }
             throw failure;
         }
     }
 
     private void requireTakeawayActor() {
-        if (OrderScopeContext.require().role() != OrderScope.Role.CASHIER)
+        if (OrderScopeContext.require().role() != OrderScope.Role.CASHIER) {
             throw new OrderFailure(403, "FORBIDDEN");
+        }
     }
 
     private void authorizeMutation(UUID id) {
-        if (repository.get(id).order().orderType() == Order.Type.TAKEAWAY) requireTakeawayActor();
+        if (repository.get(id).order().orderType() == Order.Type.TAKEAWAY) {
+            requireTakeawayActor();
+        }
     }
 
     private static Instant now() {

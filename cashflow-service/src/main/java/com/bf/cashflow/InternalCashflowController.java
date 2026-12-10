@@ -1,5 +1,6 @@
 package com.bf.cashflow;
 
+import com.bf.cashflow.dto.request.OrderRefundPayload;
 import com.bf.common.dto.ApiResponse;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -142,6 +143,45 @@ public class InternalCashflowController {
                 payload.shiftId(),
                 payload.orderId(),
                 payload.paymentId(),
+                payload.eventId(),
+                payload.paymentMethod(),
+                payload.amount(),
+                rawJson);
+        return ApiResponse.success(new DurableAck(payload.eventId(), true));
+    }
+
+    @PostMapping("/refund")
+    @Operation(
+            summary = "Record one committed Order refund",
+            description =
+                    "Records an OUT cashbook entry for a refunded Order payment. Exact replay"
+                            + " returns a durable ACK without duplicating outflow.")
+    public ApiResponse<DurableAck> refund(
+            @RequestHeader(value = "X-Internal-Secret", required = false) String suppliedSecret,
+            @RequestHeader(value = "X-Tenant-Id", required = false) UUID tenantId,
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
+            @Valid @RequestBody OrderRefundPayload payload) {
+        if (suppliedSecret == null
+                || !MessageDigest.isEqual(
+                        orderSecret.getBytes(StandardCharsets.UTF_8),
+                        suppliedSecret.getBytes(StandardCharsets.UTF_8))) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid internal secret");
+        }
+        if (tenantId == null
+                || branchId == null
+                || !tenantId.equals(payload.tenantId())
+                || !branchId.equals(payload.branchId())) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "Tenant or branch header mismatch");
+        }
+
+        String rawJson = json.writeValueAsString(payload);
+        shiftService.recordOrderRefund(
+                tenantId,
+                branchId,
+                payload.shiftId(),
+                payload.orderId(),
+                payload.refundId(),
                 payload.eventId(),
                 payload.paymentMethod(),
                 payload.amount(),

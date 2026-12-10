@@ -155,6 +155,60 @@ public class CashShiftService {
         }
     }
 
+    @Transactional
+    public void recordOrderRefund(
+            UUID tenantId,
+            UUID branchId,
+            UUID shiftId,
+            UUID orderId,
+            UUID refundId,
+            UUID eventId,
+            String paymentMethod,
+            BigDecimal amount,
+            String rawPayload) {
+        if (tenantId == null
+                || branchId == null
+                || shiftId == null
+                || orderId == null
+                || refundId == null
+                || eventId == null
+                || !Set.of("CASH", "VIETQR", "CARD", "OTHER")
+                        .contains(paymentMethod == null ? "" : paymentMethod)
+                || amount == null
+                || amount.signum() <= 0
+                || amount.stripTrailingZeros().scale() > 0
+                || amount.compareTo(new BigDecimal("99999999999999")) > 0
+                || rawPayload == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid order refund");
+        }
+        String fund = "CASH".equals(paymentMethod) ? "CASH" : "BANK";
+        var posting =
+                new OrderPaymentStore.Posting(
+                        tenantId, branchId, shiftId, refundId, eventId, fund, amount, rawPayload);
+        payments.prepareRefund(posting);
+        var priorEvent = payments.refundEventReplay(posting);
+        if (priorEvent.present() && !priorEvent.matches()) {
+            throw paymentConflict();
+        }
+        var priorRefund = payments.refundReplay(posting);
+        if (priorRefund.present() && !priorRefund.matches()) {
+            throw paymentConflict();
+        }
+        if (priorEvent.present() && !priorRefund.present()) {
+            throw paymentConflict();
+        }
+        int received = payments.insertRefundInbox(posting);
+        if (received == 0 && !priorEvent.present()) {
+            throw paymentConflict();
+        }
+        if (priorRefund.present()) {
+            return;
+        }
+        if (payments.insertRefundCashbook(posting) != 1) {
+            throw paymentConflict();
+        }
+    }
+
     private static ResponseStatusException paymentConflict() {
         return new ResponseStatusException(
                 HttpStatus.CONFLICT, "Order payment identity or payload conflicts");

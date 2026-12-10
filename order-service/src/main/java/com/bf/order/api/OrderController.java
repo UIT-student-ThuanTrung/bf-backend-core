@@ -15,6 +15,7 @@ import com.bf.order.api.OrderApi.Send;
 import com.bf.order.api.OrderApi.SplitOrderInput;
 import com.bf.order.api.OrderApi.View;
 import com.bf.order.domain.OrderFailure;
+import com.bf.order.dto.request.RefundOrderRequest;
 import com.bf.order.print.ReceiptPrintService;
 import com.bf.order.service.OrderService;
 
@@ -129,16 +130,31 @@ public class OrderController {
             summary = "Record one Order payment",
             description =
                     "Commits a payment and its Cashflow outbox event atomically, including partial"
-                        + " settlements. Retry the same Idempotency-Key and content to replay the"
-                        + " original result. After the first completed payment, financial edits are"
-                        + " locked; additional valid payments remain allowed. Cashflow delivery is"
-                        + " asynchronous; this response does not prove cashbook reconciliation.")
+                        + " settlements. When the order reaches PAID, Inventory consumption outbox"
+                        + " events are committed in the same transaction. Retry the same"
+                        + " Idempotency-Key and content to replay the original result. After the"
+                        + " first completed payment, financial edits are locked; additional valid"
+                        + " payments remain allowed. Downstream delivery is asynchronous.")
     public ResponseEntity<ApiResponse<Result>> pay(
             @PathVariable UUID orderId,
             @RequestHeader(value = "If-Match", required = false) String version,
             @RequestHeader("Idempotency-Key") String key,
             @Valid @RequestBody PaymentInput input) {
         return result(200, service.pay(orderId, version(version), key, input));
+    }
+
+    @PostMapping("/{orderId}/refund")
+    @io.swagger.v3.oas.annotations.Operation(
+            summary = "Refund and cancel a paid Order",
+            description =
+                    "Transitions a PAID order to REFUNDED and atomically enqueues Cashflow refund"
+                        + " outflow and Inventory SALE_VOID reversal events via order_outbox.")
+    public ResponseEntity<ApiResponse<Result>> refund(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody RefundOrderRequest input) {
+        return result(200, service.refund(orderId, version(version), key, input));
     }
 
     @PostMapping("/{orderId}/release-table")
@@ -259,8 +275,12 @@ public class OrderController {
     }
 
     static int version(String value) {
-        if (value == null) throw new OrderFailure(428, "IF_MATCH_REQUIRED");
-        if (!value.matches("\"[0-9]+\"")) throw new OrderFailure(400, "INVALID_IF_MATCH");
+        if (value == null) {
+            throw new OrderFailure(428, "IF_MATCH_REQUIRED");
+        }
+        if (!value.matches("\"[0-9]+\"")) {
+            throw new OrderFailure(400, "INVALID_IF_MATCH");
+        }
         try {
             return Integer.parseInt(value.substring(1, value.length() - 1));
         } catch (NumberFormatException ex) {

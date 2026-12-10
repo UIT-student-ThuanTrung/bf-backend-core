@@ -6,9 +6,17 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
@@ -20,54 +28,66 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 import org.springframework.web.filter.OncePerRequestFilter;
 import tools.jackson.databind.json.JsonMapper;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
-import org.slf4j.MDC;
-
 @Configuration
 @EnableMethodSecurity
 public class OrderSecurity {
+
     @Bean
-    SecurityFilterChain orderChain(HttpSecurity http, @Value("${order.gateway-secret}") String secret) throws Exception {
-        if (secret == null || secret.isBlank()) throw new IllegalArgumentException("Order gateway credential required");
-        http.csrf(csrf -> csrf.disable()) // Stateless, authenticated Gateway headers; no cookies/sessions.
-            .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-            .requestCache(c -> c.disable())
-            .authorizeHttpRequests(a -> a
-                .requestMatchers(org.springframework.http.HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**").permitAll()
-                .requestMatchers("/error").permitAll()
-                .requestMatchers("/internal/v1/orders/**").hasRole("INTERNAL")
-                .requestMatchers("/internal", "/internal/**").denyAll()
-                .requestMatchers(org.springframework.http.HttpMethod.GET,"/api/v1/orders/*/contact").hasAnyRole("CASHIER","MANAGER","OWNER")
-                .requestMatchers("/api/v1/orders/*/contact").hasAnyRole("CASHIER","MANAGER")
-                .requestMatchers("/api/v1/orders/*/pay").hasAnyRole("CASHIER","MANAGER","OWNER")
-                .requestMatchers("/api/v1/orders/*/discounts").hasAnyRole("CASHIER","MANAGER","OWNER")
-                .requestMatchers("/api/v1/orders/*/service-fee").hasAnyRole("CASHIER","MANAGER","OWNER")
-                .requestMatchers("/api/v1/orders", "/api/v1/orders/**").hasAnyRole("OWNER", "MANAGER", "CASHIER", "WAITER")
-                .anyRequest().denyAll())
-            .exceptionHandling(e -> e.authenticationEntryPoint((q, r, x) -> error(r, 401))
-                .accessDeniedHandler((q, r, x) -> error(r, 403)))
-            .addFilterBefore(new IdentityFilter(secret), UsernamePasswordAuthenticationFilter.class);
+    SecurityFilterChain orderChain(
+            HttpSecurity http, @Value("${order.gateway-secret}") String secret) throws Exception {
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalArgumentException("Order gateway credential required");
+        }
+        http.csrf(csrf -> csrf.disable())
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .requestCache(c -> c.disable())
+                .authorizeHttpRequests(a -> a
+                        .requestMatchers(HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**").permitAll()
+                        .requestMatchers("/error").permitAll()
+                        .requestMatchers("/internal/v1/orders/**").hasRole("INTERNAL")
+                        .requestMatchers("/internal", "/internal/**").denyAll()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/orders/*/contact")
+                                .hasAnyRole("CASHIER", "MANAGER", "OWNER")
+                        .requestMatchers("/api/v1/orders/*/contact").hasAnyRole("CASHIER", "MANAGER")
+                        .requestMatchers("/api/v1/orders/*/pay").hasAnyRole("CASHIER", "MANAGER", "OWNER")
+                        .requestMatchers("/api/v1/orders/*/refund").hasAnyRole("MANAGER", "OWNER")
+                        .requestMatchers("/api/v1/orders/*/discounts").hasAnyRole("CASHIER", "MANAGER", "OWNER")
+                        .requestMatchers("/api/v1/orders/*/service-fee").hasAnyRole("CASHIER", "MANAGER", "OWNER")
+                        .requestMatchers("/api/v1/orders", "/api/v1/orders/**")
+                                .hasAnyRole("OWNER", "MANAGER", "CASHIER", "WAITER")
+                        .anyRequest().denyAll())
+                .exceptionHandling(e -> e
+                        .authenticationEntryPoint((q, r, x) -> error(r, 401))
+                        .accessDeniedHandler((q, r, x) -> error(r, 403)))
+                .addFilterBefore(new IdentityFilter(secret), UsernamePasswordAuthenticationFilter.class);
         return http.build();
     }
 
     static void error(HttpServletResponse response, int status) throws IOException {
         response.setStatus(status);
         response.setContentType("application/json");
-        JsonMapper.builder().findAndAddModules().build().writeValue(response.getOutputStream(),
-            ApiResponse.error(status, "Access denied", Map.of("errorCode", status == 401 ? "UNAUTHENTICATED" : "FORBIDDEN")));
+        JsonMapper.builder()
+                .findAndAddModules()
+                .build()
+                .writeValue(
+                        response.getOutputStream(),
+                        ApiResponse.error(
+                                status,
+                                "Access denied",
+                                Map.of("errorCode", status == 401 ? "UNAUTHENTICATED" : "FORBIDDEN")));
     }
 
     /** Exists only inside the SecurityFilterChain, never double-registered as a servlet filter. */
     static final class IdentityFilter extends OncePerRequestFilter {
         private final byte[] secret;
-        IdentityFilter(String secret) { this.secret = secret.getBytes(StandardCharsets.UTF_8); }
 
-        @Override protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
+        IdentityFilter(String secret) {
+            this.secret = secret.getBytes(StandardCharsets.UTF_8);
+        }
+
+        @Override
+        protected void doFilterInternal(
+                HttpServletRequest request, HttpServletResponse response, FilterChain chain)
                 throws ServletException, IOException {
             OrderScopeContext.clear();
             SecurityContextHolder.clearContext();
@@ -75,13 +95,17 @@ public class OrderSecurity {
             MDC.put("requestId", requestId);
             response.setHeader("X-Request-Id", requestId);
             try {
-                if (request.getMethod().equals("GET") && (request.getRequestURI().equals("/v3/api-docs")
+                if (request.getMethod().equals("GET")
+                        && (request.getRequestURI().equals("/v3/api-docs")
                         || request.getRequestURI().startsWith("/v3/api-docs/"))) {
-                    chain.doFilter(request, response); return;
+                    chain.doFilter(request, response);
+                    return;
                 }
                 String supplied = request.getHeader("X-Internal-Secret");
-                if (supplied == null || !MessageDigest.isEqual(secret, supplied.getBytes(StandardCharsets.UTF_8))) {
-                    error(response, 401); return;
+                if (supplied == null
+                        || !MessageDigest.isEqual(secret, supplied.getBytes(StandardCharsets.UTF_8))) {
+                    error(response, 401);
+                    return;
                 }
 
                 String path = request.getServletPath();
@@ -93,27 +117,34 @@ public class OrderSecurity {
                             : uri;
                 }
 
-                if (path.equals("/internal/v1/orders")
-                        || path.startsWith("/internal/v1/orders/")) {
+                if (path.equals("/internal/v1/orders") || path.startsWith("/internal/v1/orders/")) {
                     TenantBranchScope internalScope;
                     try {
                         internalScope = new TenantBranchScope(
                                 OrderScope.uuid(request.getHeader("X-Tenant-Id")),
                                 OrderScope.uuid(request.getHeader("X-Branch-Id")));
                     } catch (IllegalArgumentException | NullPointerException ex) {
-                        error(response, 401); return;
+                        error(response, 401);
+                        return;
                     }
                     try {
                         OrderScopeContext.callInternal(internalScope, () -> {
-                            var auth = new UsernamePasswordAuthenticationToken(internalScope, null,
+                            var auth = new UsernamePasswordAuthenticationToken(
+                                    internalScope,
+                                    null,
                                     List.of(new SimpleGrantedAuthority("ROLE_INTERNAL")));
                             SecurityContextHolder.getContext().setAuthentication(auth);
-                            try { chain.doFilter(request, response); }
-                            catch (IOException | ServletException ex) { throw new FilterFailure(ex); }
+                            try {
+                                chain.doFilter(request, response);
+                            } catch (IOException | ServletException ex) {
+                                throw new FilterFailure(ex);
+                            }
                             return null;
                         });
                     } catch (FilterFailure ex) {
-                        if (ex.getCause() instanceof IOException io) throw io;
+                        if (ex.getCause() instanceof IOException io) {
+                            throw io;
+                        }
                         throw (ServletException) ex.getCause();
                     }
                     return;
@@ -121,27 +152,37 @@ public class OrderSecurity {
 
                 OrderScope scope;
                 try {
-                    scope = new OrderScope(OrderScope.uuid(request.getHeader("X-Tenant-Id")),
-                        OrderScope.uuid(request.getHeader("X-Branch-Id")), OrderScope.uuid(request.getHeader("X-User-Id")),
-                        OrderScope.Role.valueOf(request.getHeader("X-User-Role")));
+                    scope = new OrderScope(
+                            OrderScope.uuid(request.getHeader("X-Tenant-Id")),
+                            OrderScope.uuid(request.getHeader("X-Branch-Id")),
+                            OrderScope.uuid(request.getHeader("X-User-Id")),
+                            OrderScope.Role.valueOf(request.getHeader("X-User-Role")));
                 } catch (IllegalArgumentException | NullPointerException ex) {
-                    error(response, 401); return;
+                    error(response, 401);
+                    return;
                 }
-                // Internal callers have no approved route/credential yet, including the Gateway.
                 if (path.equals("/internal") || path.startsWith("/internal/")) {
-                    error(response, 403); return;
+                    error(response, 403);
+                    return;
                 }
                 try {
                     OrderScopeContext.call(scope, () -> {
-                        var auth = new UsernamePasswordAuthenticationToken(scope, null,
-                            List.of(new SimpleGrantedAuthority("ROLE_" + scope.role().name())));
+                        var auth = new UsernamePasswordAuthenticationToken(
+                                scope,
+                                null,
+                                List.of(new SimpleGrantedAuthority("ROLE_" + scope.role().name())));
                         SecurityContextHolder.getContext().setAuthentication(auth);
-                        try { chain.doFilter(request, response); }
-                        catch (IOException | ServletException ex) { throw new FilterFailure(ex); }
+                        try {
+                            chain.doFilter(request, response);
+                        } catch (IOException | ServletException ex) {
+                            throw new FilterFailure(ex);
+                        }
                         return null;
                     });
                 } catch (FilterFailure ex) {
-                    if (ex.getCause() instanceof IOException io) throw io;
+                    if (ex.getCause() instanceof IOException io) {
+                        throw io;
+                    }
                     throw (ServletException) ex.getCause();
                 }
             } finally {
@@ -153,6 +194,8 @@ public class OrderSecurity {
     }
 
     private static final class FilterFailure extends RuntimeException {
-        FilterFailure(Exception cause) { super(cause); }
+        FilterFailure(Exception cause) {
+            super(cause);
+        }
     }
 }
