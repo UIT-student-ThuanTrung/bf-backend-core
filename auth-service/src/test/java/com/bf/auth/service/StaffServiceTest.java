@@ -1,11 +1,21 @@
 package com.bf.auth.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
 import com.bf.auth.dto.request.AssignStaffBranchRequest;
 import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.request.StaffLoginRequest;
 import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
-import com.bf.auth.entity.Branch;
 import com.bf.auth.entity.Role;
 import com.bf.auth.entity.Tenant;
 import com.bf.auth.entity.User;
@@ -25,6 +35,7 @@ import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.exception.UnauthorizedException;
 import com.bf.common.multitenancy.TenantContextHolder;
+
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -42,45 +53,34 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class StaffServiceTest {
 
-    @Mock
-    private UserRepository userRepository;
+    @Mock private UserRepository userRepository;
 
-    @Mock
-    private TenantRepository tenantRepository;
+    @Mock private TenantRepository tenantRepository;
 
-    @Mock
-    private RoleRepository roleRepository;
+    @Mock private RoleRepository roleRepository;
 
-    @Mock
-    private UserRoleRepository userRoleRepository;
+    @Mock private UserRoleRepository userRoleRepository;
 
-    @Mock
-    private BranchRepository branchRepository;
+    @Mock private BranchRepository branchRepository;
 
-    @Mock
-    private PasswordEncoder passwordEncoder;
+    @Mock private PasswordEncoder passwordEncoder;
 
-    @Mock
-    private JwtTokenService jwtTokenService;
+    @Mock private JwtTokenService jwtTokenService;
 
-    @Spy
-    private StaffMapper staffMapper = Mappers.getMapper(StaffMapper.class);
+    @Mock private StaffLoginAttemptService loginAttempts;
 
-    @InjectMocks
-    private StaffServiceImpl staffService;
+    @Mock private StaffSessionService sessions;
 
+    @Spy private StaffMapper staffMapper = Mappers.getMapper(StaffMapper.class);
+
+    @InjectMocks private StaffServiceImpl staffService;
 
     private UUID sampleTenantId;
     private UUID sampleUserId;
@@ -95,19 +95,16 @@ class StaffServiceTest {
         sampleUserId = UUID.randomUUID();
         sampleRoleId = UUID.randomUUID();
 
-        createStaffRequest = new CreateStaffRequest(
-                "thuong",
-                "1234",
-                "Nguyễn Thị Thương",
-                StaffRole.CASHIER
-        );
+        createStaffRequest =
+                new CreateStaffRequest("thuong", "1234", "Nguyễn Thị Thương", StaffRole.CASHIER);
 
-        activeTenant = Tenant.builder()
-                .id(sampleTenantId)
-                .tenantCode("trasuatac")
-                .tenantName("Trà Sữa Tắc 1986")
-                .status(TenantStatus.ACTIVE)
-                .build();
+        activeTenant =
+                Tenant.builder()
+                        .id(sampleTenantId)
+                        .tenantCode("trasuatac")
+                        .tenantName("Trà Sữa Tắc 1986")
+                        .status(TenantStatus.ACTIVE)
+                        .build();
     }
 
     @AfterEach
@@ -119,28 +116,28 @@ class StaffServiceTest {
     @DisplayName("Should create staff member successfully with BCrypt hashed PIN")
     void createStaff_Success() {
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
-        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(eq(sampleTenantId), eq("thuong"))).thenReturn(false);
+        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(eq(sampleTenantId), eq("thuong")))
+                .thenReturn(false);
         when(passwordEncoder.encode("1234")).thenReturn("hashed_pin_bcrypt_1234");
 
-        User savedUser = User.builder()
-                .id(sampleUserId)
-                .tenantId(sampleTenantId)
-                .username("thuong")
-                .passwordHash("hashed_pin_bcrypt_1234")
-                .fullName("Nguyễn Thị Thương")
-                .roleCode("CASHIER")
-                .status(UserStatus.ACTIVE)
-                .createdAt(Instant.now())
-                .build();
+        User savedUser =
+                User.builder()
+                        .id(sampleUserId)
+                        .tenantId(sampleTenantId)
+                        .username("thuong")
+                        .passwordHash("hashed_pin_bcrypt_1234")
+                        .fullName("Nguyễn Thị Thương")
+                        .roleCode("CASHIER")
+                        .status(UserStatus.ACTIVE)
+                        .createdAt(Instant.now())
+                        .build();
         when(userRepository.save(any(User.class))).thenReturn(savedUser);
 
-        Role cashierRole = Role.builder()
-                .id(sampleRoleId)
-                .roleCode("CASHIER")
-                .roleName("CASHIER")
-                .build();
+        Role cashierRole =
+                Role.builder().id(sampleRoleId).roleCode("CASHIER").roleName("CASHIER").build();
         when(roleRepository.findByRoleCode("CASHIER")).thenReturn(Optional.of(cashierRole));
-        when(userRoleRepository.existsByUserIdAndRoleId(sampleUserId, sampleRoleId)).thenReturn(false);
+        when(userRoleRepository.existsByUserIdAndRoleId(sampleUserId, sampleRoleId))
+                .thenReturn(false);
 
         StaffResponse response = staffService.createStaff(createStaffRequest);
 
@@ -161,7 +158,8 @@ class StaffServiceTest {
     @DisplayName("Should throw DuplicateResourceException if username already exists in same store")
     void createStaff_DuplicateUsername() {
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
-        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(eq(sampleTenantId), eq("thuong"))).thenReturn(true);
+        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(eq(sampleTenantId), eq("thuong")))
+                .thenReturn(true);
 
         assertThatThrownBy(() -> staffService.createStaff(createStaffRequest))
                 .isInstanceOf(DuplicateResourceException.class)
@@ -186,10 +184,8 @@ class StaffServiceTest {
     @Test
     @DisplayName("Should throw BadRequestException if store is inactive")
     void createStaff_TenantInactive() {
-        Tenant inactiveTenant = Tenant.builder()
-                .id(sampleTenantId)
-                .status(TenantStatus.INACTIVE)
-                .build();
+        Tenant inactiveTenant =
+                Tenant.builder().id(sampleTenantId).status(TenantStatus.INACTIVE).build();
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(inactiveTenant));
 
         assertThatThrownBy(() -> staffService.createStaff(createStaffRequest))
@@ -200,25 +196,31 @@ class StaffServiceTest {
     }
 
     @Test
-    @DisplayName("US-02 [Staff Login]: Should authenticate successfully with correct username and PIN")
+    @DisplayName(
+            "US-02 [Staff Login]: Should authenticate successfully with correct username and PIN")
     void loginStaff_Success() {
         StaffLoginRequest loginRequest = new StaffLoginRequest("thuong", "1234");
-        User staff = User.builder()
-                .id(sampleUserId)
-                .tenantId(sampleTenantId)
-                .username("thuong")
-                .passwordHash("$2a$10$hashedPin1234")
-                .fullName("Nguyễn Thị Thương")
-                .roleCode("CASHIER")
-                .status(UserStatus.ACTIVE)
-                .createdAt(Instant.now())
-                .build();
+        User staff =
+                User.builder()
+                        .id(sampleUserId)
+                        .tenantId(sampleTenantId)
+                        .username("thuong")
+                        .passwordHash("$2a$10$hashedPin1234")
+                        .fullName("Nguyễn Thị Thương")
+                        .roleCode("CASHIER")
+                        .status(UserStatus.ACTIVE)
+                        .createdAt(Instant.now())
+                        .build();
 
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
-        when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "thuong")).thenReturn(Optional.of(staff));
+        when(userRepository.lockStaffLogin(sampleTenantId, "thuong"))
+                .thenReturn(Optional.of(staff));
         when(passwordEncoder.matches("1234", "$2a$10$hashedPin1234")).thenReturn(true);
-        when(jwtTokenService.generateStaffToken(staff, sampleTenantId)).thenReturn("mock.rsa256.jwt.token");
-        when(jwtTokenService.getExpirationSeconds()).thenReturn(28800L);
+        StaffLoginResponse issued =
+                staffMapper
+                        .toStaffLoginResponse(staff, "mock.rsa256.jwt.token", "Bearer", 900L)
+                        .withRefresh("test-refresh", Instant.now().plusSeconds(28800));
+        when(sessions.issue(staff, sampleTenantId)).thenReturn(issued);
 
         StaffLoginResponse response = staffService.loginStaff(loginRequest);
 
@@ -232,12 +234,14 @@ class StaffServiceTest {
         assertThat(response.authenticatedAt()).isNotNull();
         assertThat(response.accessToken()).isEqualTo("mock.rsa256.jwt.token");
         assertThat(response.tokenType()).isEqualTo("Bearer");
-        assertThat(response.expiresIn()).isEqualTo(28800L);
+        assertThat(response.expiresIn()).isEqualTo(900L);
+        assertThat(response.refreshToken()).isEqualTo("test-refresh");
     }
 
-
     @Test
-    @DisplayName("US-02 [Staff Login]: Should throw ResourceNotFoundException when tenant does not exist")
+    @DisplayName(
+            "US-02 [Staff Login]: Should throw ResourceNotFoundException when tenant does not"
+                    + " exist")
     void loginStaff_TenantNotFound() {
         StaffLoginRequest loginRequest = new StaffLoginRequest("thuong", "1234");
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.empty());
@@ -251,10 +255,8 @@ class StaffServiceTest {
     @DisplayName("US-02 [Staff Login]: Should throw BadRequestException when tenant is inactive")
     void loginStaff_TenantInactive() {
         StaffLoginRequest loginRequest = new StaffLoginRequest("thuong", "1234");
-        Tenant inactiveTenant = Tenant.builder()
-                .id(sampleTenantId)
-                .status(TenantStatus.INACTIVE)
-                .build();
+        Tenant inactiveTenant =
+                Tenant.builder().id(sampleTenantId).status(TenantStatus.INACTIVE).build();
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(inactiveTenant));
 
         assertThatThrownBy(() -> staffService.loginStaff(loginRequest))
@@ -263,11 +265,13 @@ class StaffServiceTest {
     }
 
     @Test
-    @DisplayName("US-02 [Staff Login]: Should throw UnauthorizedException when username does not exist")
+    @DisplayName(
+            "US-02 [Staff Login]: Should throw UnauthorizedException when username does not exist")
     void loginStaff_UserNotFound() {
         StaffLoginRequest loginRequest = new StaffLoginRequest("nonexistent", "1234");
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
-        when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "nonexistent")).thenReturn(Optional.empty());
+        when(userRepository.lockStaffLogin(sampleTenantId, "nonexistent"))
+                .thenReturn(Optional.empty());
 
         assertThatThrownBy(() -> staffService.loginStaff(loginRequest))
                 .isInstanceOf(UnauthorizedException.class)
@@ -278,16 +282,18 @@ class StaffServiceTest {
     @DisplayName("US-02 [Staff Login]: Should throw UnauthorizedException when staff is inactive")
     void loginStaff_UserInactive() {
         StaffLoginRequest loginRequest = new StaffLoginRequest("thuong", "1234");
-        User inactiveStaff = User.builder()
-                .id(sampleUserId)
-                .tenantId(sampleTenantId)
-                .username("thuong")
-                .passwordHash("$2a$10$hashedPin1234")
-                .status(UserStatus.INACTIVE)
-                .build();
+        User inactiveStaff =
+                User.builder()
+                        .id(sampleUserId)
+                        .tenantId(sampleTenantId)
+                        .username("thuong")
+                        .passwordHash("$2a$10$hashedPin1234")
+                        .status(UserStatus.INACTIVE)
+                        .build();
 
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
-        when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "thuong")).thenReturn(Optional.of(inactiveStaff));
+        when(userRepository.lockStaffLogin(sampleTenantId, "thuong"))
+                .thenReturn(Optional.of(inactiveStaff));
 
         assertThatThrownBy(() -> staffService.loginStaff(loginRequest))
                 .isInstanceOf(UnauthorizedException.class)
@@ -300,29 +306,36 @@ class StaffServiceTest {
     @DisplayName("US-02 [Staff Login]: Should throw UnauthorizedException when PIN does not match")
     void loginStaff_WrongPin() {
         StaffLoginRequest loginRequest = new StaffLoginRequest("thuong", "9999");
-        User staff = User.builder()
-                .id(sampleUserId)
-                .tenantId(sampleTenantId)
-                .username("thuong")
-                .passwordHash("$2a$10$hashedPin1234")
-                .status(UserStatus.ACTIVE)
-                .build();
+        User staff =
+                User.builder()
+                        .id(sampleUserId)
+                        .tenantId(sampleTenantId)
+                        .username("thuong")
+                        .passwordHash("$2a$10$hashedPin1234")
+                        .status(UserStatus.ACTIVE)
+                        .build();
 
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
-        when(userRepository.findByTenantIdAndUsernameIgnoreCase(sampleTenantId, "thuong")).thenReturn(Optional.of(staff));
+        when(userRepository.lockStaffLogin(sampleTenantId, "thuong"))
+                .thenReturn(Optional.of(staff));
         assertThatThrownBy(() -> staffService.loginStaff(loginRequest))
                 .isInstanceOf(UnauthorizedException.class)
                 .hasMessage("Invalid username or PIN");
     }
 
     @Test
-    @DisplayName("US-02 [Branch Assignment]: Owner creating Manager without branchId must throw BadRequestException")
+    @DisplayName(
+            "US-02 [Branch Assignment]: Owner creating Manager without branchId must throw"
+                    + " BadRequestException")
     void createStaff_OwnerCreatesManagerWithoutBranch_ThrowsBadRequest() {
         setAuthentication("ROLE_OWNER");
-        CreateStaffRequest managerRequest = new CreateStaffRequest("manager1", "1234", "Trưởng Chi Nhánh", StaffRole.MANAGER, null);
+        CreateStaffRequest managerRequest =
+                new CreateStaffRequest(
+                        "manager1", "1234", "Trưởng Chi Nhánh", StaffRole.MANAGER, null);
 
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
-        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(sampleTenantId, "manager1")).thenReturn(false);
+        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(sampleTenantId, "manager1"))
+                .thenReturn(false);
 
         assertThatThrownBy(() -> staffService.createStaff(managerRequest))
                 .isInstanceOf(BadRequestException.class)
@@ -336,17 +349,23 @@ class StaffServiceTest {
         setAuthentication("ROLE_MANAGER");
         TenantContextHolder.setBranchId(branchId);
 
-        CreateStaffRequest staffReq = new CreateStaffRequest("kitchen1", "1234", "Đầu Bếp", StaffRole.KITCHEN);
+        CreateStaffRequest staffReq =
+                new CreateStaffRequest("kitchen1", "1234", "Đầu Bếp", StaffRole.KITCHEN);
 
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
-        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(sampleTenantId, "kitchen1")).thenReturn(false);
+        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(sampleTenantId, "kitchen1"))
+                .thenReturn(false);
         when(passwordEncoder.encode("1234")).thenReturn("hashed1234");
-        when(userRepository.save(any(User.class))).thenAnswer(inv -> {
-            User u = inv.getArgument(0);
-            u.setId(UUID.randomUUID());
-            return u;
-        });
-        when(roleRepository.findByRoleCode("KITCHEN")).thenReturn(Optional.of(Role.builder().id(sampleRoleId).roleCode("KITCHEN").build()));
+        when(userRepository.save(any(User.class)))
+                .thenAnswer(
+                        inv -> {
+                            User u = inv.getArgument(0);
+                            u.setId(UUID.randomUUID());
+                            return u;
+                        });
+        when(roleRepository.findByRoleCode("KITCHEN"))
+                .thenReturn(
+                        Optional.of(Role.builder().id(sampleRoleId).roleCode("KITCHEN").build()));
         when(userRoleRepository.existsByUserIdAndRoleId(any(), eq(sampleRoleId))).thenReturn(false);
 
         StaffResponse res = staffService.createStaff(staffReq);
@@ -356,35 +375,42 @@ class StaffServiceTest {
     }
 
     @Test
-    @DisplayName("US-02 [Branch Assignment]: Manager attempting to create another Manager must throw AccessDeniedException")
+    @DisplayName(
+            "US-02 [Branch Assignment]: Manager attempting to create another Manager must throw"
+                    + " AccessDeniedException")
     void createStaff_ManagerCreatesAnotherManager_ThrowsAccessDenied() {
         setAuthentication("ROLE_MANAGER");
-        CreateStaffRequest managerReq = new CreateStaffRequest("submanager", "1234", "Quản Lý 2", StaffRole.MANAGER);
+        CreateStaffRequest managerReq =
+                new CreateStaffRequest("submanager", "1234", "Quản Lý 2", StaffRole.MANAGER);
 
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
-        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(sampleTenantId, "submanager")).thenReturn(false);
+        when(userRepository.existsByTenantIdAndUsernameIgnoreCase(sampleTenantId, "submanager"))
+                .thenReturn(false);
 
         assertThatThrownBy(() -> staffService.createStaff(managerReq))
                 .isInstanceOf(AccessDeniedException.class)
-                .hasMessageContaining("Managers are not authorized to create other manager accounts");
+                .hasMessageContaining(
+                        "Managers are not authorized to create other manager accounts");
     }
 
     @Test
-    @DisplayName("US-02 [Branch Assignment]: Manager assigns staff to branch auto-uses manager's branch")
+    @DisplayName(
+            "US-02 [Branch Assignment]: Manager assigns staff to branch auto-uses manager's branch")
     void assignBranch_ManagerAssignsToStaff() {
         UUID branchId = UUID.randomUUID();
         UUID staffId = UUID.randomUUID();
         setAuthentication("ROLE_MANAGER");
         TenantContextHolder.setBranchId(branchId);
 
-        User existingStaff = User.builder()
-                .id(staffId)
-                .tenantId(sampleTenantId)
-                .username("waiter1")
-                .fullName("Bồi Bàn")
-                .roleCode("WAITER")
-                .status(UserStatus.ACTIVE)
-                .build();
+        User existingStaff =
+                User.builder()
+                        .id(staffId)
+                        .tenantId(sampleTenantId)
+                        .username("waiter1")
+                        .fullName("Bồi Bàn")
+                        .roleCode("WAITER")
+                        .status(UserStatus.ACTIVE)
+                        .build();
 
         when(userRepository.findById(staffId)).thenReturn(Optional.of(existingStaff));
         when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
@@ -397,12 +423,11 @@ class StaffServiceTest {
 
     private void setAuthentication(String role) {
         String authority = role.startsWith("ROLE_") ? role : "ROLE_" + role;
-        SecurityContextHolder.getContext().setAuthentication(
-                new UsernamePasswordAuthenticationToken(
-                        UUID.randomUUID().toString(),
-                        null,
-                        java.util.List.of(new SimpleGrantedAuthority(authority))
-                )
-        );
+        SecurityContextHolder.getContext()
+                .setAuthentication(
+                        new UsernamePasswordAuthenticationToken(
+                                UUID.randomUUID().toString(),
+                                null,
+                                List.of(new SimpleGrantedAuthority(authority))));
     }
 }

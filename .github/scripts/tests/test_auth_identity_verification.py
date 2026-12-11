@@ -3,6 +3,11 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+import hashlib
+import json
+import os
+from datetime import datetime, timezone
+import xml.etree.ElementTree as ET
 
 p = Path(__file__).resolve().parents[1] / "verify_auth_identity_results.py"
 spec = importlib.util.spec_from_file_location("identity_verifier", p)
@@ -173,3 +178,217 @@ class IdentityXmlVerificationTest(unittest.TestCase):
                 ET.ElementTree(node).write(output / "TEST-missing-regression.xml")
                 with self.assertRaisesRegex(ValueError, "methods missing"):
                     verifier.verify(directory, task, 0, "All", run_id)
+
+
+class StaffLoginCoverageTest(unittest.TestCase):
+    """Synthetic XML/cleanup controls for the verifier, not provider acceptance evidence."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.output = self.root / "build/qip-d02/all/fixture"
+        self.output.mkdir(parents=True)
+        self.run = "c" * 32
+        self.base = round(time.time() - 100, 6)
+
+    @staticmethod
+    def iso(value):
+        return datetime.fromtimestamp(value, timezone.utc).isoformat()
+
+    def emit(self, task, slice_name="All", index=0):
+        cls, methods = verifier.TASKS[task]
+        if task == "auth-service:identityProvidersTest" and slice_name == "All":
+            methods = methods | verifier.MFA_PROVIDERS
+        started = self.base + index * 10
+        ended = started + 5
+        module, name = task.split(":")
+        raw = self.root / module / "build/test-results" / name / ("TEST-" + cls + ".xml")
+        raw.parent.mkdir(parents=True, exist_ok=True)
+        node = ET.Element("testsuite", name=cls, tests=str(len(methods)), errors="0", failures="0", skipped="0")
+        for method in sorted(methods):
+            ET.SubElement(node, "testcase", name=method + "()", classname=cls)
+        ET.ElementTree(node).write(raw)
+        os.utime(raw, (started + 1, started + 1))
+        archive = self.output / "reports" / task.replace(":", "-") / raw.name
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        archive.write_bytes(raw.read_bytes())
+        digest = hashlib.sha256(raw.read_bytes()).hexdigest()
+        result = {"task": task, "startUtc": self.iso(started), "endUtc": self.iso(ended),
+                  "exitCode": 0, "validation": "PASS", "reports": [
+                      {"source": raw.name, "sourceSha256": digest, "archiveSha256": digest}]}
+        evidence = None
+        if task in verifier.PROVIDER_TASKS:
+            result["taskEvidence"] = "evidence/" + task.replace(":", "-") + "/execution.json"
+            evidence = self.output / result["taskEvidence"]
+            evidence.parent.mkdir(parents=True, exist_ok=True)
+            cleanup = evidence.parent / "process-cleanup.json"
+            cleanup.write_text(json.dumps({"runId": self.run, "allStopped": True,
+                                           "processIds": [index * 10 + i for i in range(1, 5)]}))
+            os.utime(cleanup, (started + 2, started + 2))
+            receipt = {"task": task, "runId": self.run, "startUtc": self.iso(started),
+                       "endUtc": self.iso(ended), "cleanupSha256": hashlib.sha256(cleanup.read_bytes()).hexdigest(),
+                       "reportSha256": {raw.name: digest}}
+            evidence.write_text(json.dumps(receipt))
+        return result, raw, evidence, started, ended
+
+    def check(self, fixture, task=verifier.STAFF_TASK):
+        _, _, evidence, started, ended = fixture
+        return verifier.verify(self.root, task, started, "All", self.run, evidence, ended)
+
+    @staticmethod
+    def rewrite_xml(fixture, change):
+        _, raw, evidence, started, _ = fixture
+        node = ET.parse(raw).getroot()
+        change(node)
+        ET.ElementTree(node).write(raw)
+        os.utime(raw, (started + 1, started + 1))
+        if evidence:
+            receipt = json.loads(evidence.read_text())
+            receipt["reportSha256"][raw.name] = hashlib.sha256(raw.read_bytes()).hexdigest()
+            evidence.write_text(json.dumps(receipt))
+
+    def test_complete_staff_report_and_unchanged_java_manifest(self):
+        java = Path(__file__).resolve().parents[3] / "auth-service/src/test/java/com/bf/auth/identity/StaffLoginProvidersPostgresTest.java"
+        import re
+        methods = set(re.findall(r"@Test\s+void\s+(\w+)\(", java.read_text(encoding="utf-8")))
+        self.assertEqual(methods, verifier.STAFF_LOGIN)
+        self.assertEqual(len(methods), 16)
+        self.assertEqual(self.check(self.emit(verifier.STAFF_TASK)), 16)
+
+    def test_each_of_sixteen_methods_is_required(self):
+        for missing in verifier.STAFF_LOGIN:
+            with self.subTest(missing=missing):
+                f = self.emit(verifier.STAFF_TASK)
+                def remove(node):
+                    node.remove(next(x for x in node if x.get("name") == missing + "()"))
+                    node.set("tests", "15")
+                self.rewrite_xml(f, remove)
+                with self.assertRaisesRegex(ValueError, "methods missing"):
+                    self.check(f)
+
+    def test_missing_staff_xml_and_missing_attributed_cleanup_fail(self):
+        f = self.emit(verifier.STAFF_TASK)
+        f[1].unlink()
+        with self.assertRaisesRegex(ValueError, "XML missing"):
+            self.check(f)
+        f = self.emit(verifier.STAFF_TASK)
+        f[2].parent.joinpath("process-cleanup.json").unlink()
+        with self.assertRaises(ValueError):
+            self.check(f)
+        with self.assertRaises(ValueError):
+            verifier.verify(self.root, verifier.STAFF_TASK, f[3], "All", self.run)
+
+    def test_failures_errors_skips_and_wrong_class_fail(self):
+        for marker in ("failure", "error", "skipped"):
+            for level in ("suite", "case"):
+                with self.subTest(marker=marker, level=level):
+                    f = self.emit(verifier.STAFF_TASK)
+                    def mark(node):
+                        if level == "suite":
+                            node.set({"failure": "failures", "error": "errors", "skipped": "skipped"}[marker], "1")
+                        else:
+                            ET.SubElement(node.find("testcase"), marker)
+                    self.rewrite_xml(f, mark)
+                    with self.assertRaises(ValueError):
+                        self.check(f)
+        for level in ("suite", "case"):
+            f = self.emit(verifier.STAFF_TASK)
+            self.rewrite_xml(f, lambda n: n.set("name", "foreign.Class") if level == "suite"
+                             else n.find("testcase").set("classname", "foreign.Class"))
+            with self.assertRaises(ValueError):
+                self.check(f)
+
+    def test_duplicate_cannot_replace_missing_method_or_pad_discovery(self):
+        f = self.emit(verifier.STAFF_TASK)
+        def duplicate(node):
+            cases = node.findall("testcase")
+            cases[-1].set("name", cases[0].get("name"))
+        self.rewrite_xml(f, duplicate)
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            self.check(f)
+
+    def test_stale_xml_and_cleanup_from_previous_provider_fail(self):
+        f = self.emit(verifier.STAFF_TASK, index=1)
+        os.utime(f[1], (self.base, self.base))
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            self.check(f)
+        provider = self.emit("auth-service:identityProvidersTest")
+        staff = self.emit(verifier.STAFF_TASK, index=1)
+        # Same fixture run ID is insufficient: the provider task ended before staff started.
+        borrowed = provider[2].parent / "process-cleanup.json"
+        target = staff[2].parent / "process-cleanup.json"
+        target.write_bytes(borrowed.read_bytes())
+        os.utime(target, (self.base + 2, self.base + 2))
+        with self.assertRaisesRegex(ValueError, "Fresh"):
+            self.check(staff)
+        staff = self.emit(verifier.STAFF_TASK, index=1)
+        staff[2].write_bytes(provider[2].read_bytes())
+        with self.assertRaisesRegex(ValueError, "attribution"):
+            self.check(staff)
+
+    def test_wrong_run_unstopped_duplicate_pids_and_tampered_receipt_fail(self):
+        for field, value in [("runId", "d" * 32), ("allStopped", False),
+                             ("processIds", [1, 2, 3]), ("processIds", [1, 1, 2, 3])]:
+            with self.subTest(field=field, value=value):
+                f = self.emit(verifier.STAFF_TASK)
+                cleanup = f[2].parent / "process-cleanup.json"
+                data = json.loads(cleanup.read_text())
+                data[field] = value
+                cleanup.write_text(json.dumps(data))
+                os.utime(cleanup, (f[3] + 2, f[3] + 2))
+                with self.assertRaises(ValueError):
+                    self.check(f)
+        for field, value in [("task", "auth-service:identityProvidersTest"),
+                             ("runId", "d" * 32), ("startUtc", self.iso(self.base - 5)),
+                             ("cleanupSha256", "0" * 64), ("reportSha256", {})]:
+            f = self.emit(verifier.STAFF_TASK)
+            receipt = json.loads(f[2].read_text())
+            receipt[field] = value
+            f[2].write_text(json.dumps(receipt))
+            with self.assertRaises(ValueError):
+                self.check(f)
+
+    def suite(self, slice_name="All"):
+        tasks = [self.emit(task, slice_name, i)[0]
+                 for i, task in enumerate(verifier.expected_tasks(slice_name))]
+        ledger = {"runId": self.run, "slice": slice_name, "status": "VERIFIED_TASKS", "cleanup": "PASS", "tasks": tasks}
+        path = self.output / "ledger.json"
+        path.write_text(json.dumps(ledger))
+        return path, ledger
+
+    def test_suite_completeness_and_registration_policy(self):
+        for mode, count in [("All", 55), ("Registration", 20)]:
+            path, ledger = self.suite(mode)
+            self.assertEqual(verifier.verify_suite(self.root, path, mode, self.run), count)
+        self.assertNotIn(verifier.STAFF_TASK, verifier.expected_tasks("Registration"))
+        with self.assertRaises(ValueError):
+            verifier.verify(self.root, verifier.STAFF_TASK, self.base, "Registration", self.run)
+
+    def test_suite_rejects_omitted_task_even_when_all_recorded_tasks_pass(self):
+        path, ledger = self.suite()
+        ledger["tasks"].pop()
+        path.write_text(json.dumps(ledger))
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            verifier.verify_suite(self.root, path, "All", self.run)
+        path, ledger = self.suite()
+        ledger["tasks"][-1] = ledger["tasks"][-2]
+        path.write_text(json.dumps(ledger))
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            verifier.verify_suite(self.root, path, "All", self.run)
+
+    def test_suite_rechecks_xml_archives_attribution_and_cleanup(self):
+        for alteration in ("validation", "archive", "cleanup", "taskEvidence"):
+            path, ledger = self.suite()
+            staff = ledger["tasks"][-1]
+            if alteration == "validation":
+                staff["validation"] = "NOT_RUN"
+            elif alteration == "archive":
+                (self.output / "reports" / verifier.STAFF_TASK.replace(":", "-") / staff["reports"][0]["source"]).write_text("tampered")
+            elif alteration == "cleanup":
+                ledger["cleanup"] = "PENDING"
+            else:
+                staff["taskEvidence"] = ledger["tasks"][-2]["taskEvidence"]
+            path.write_text(json.dumps(ledger))
+            with self.assertRaises(ValueError):
+                verifier.verify_suite(self.root, path, "All", self.run)

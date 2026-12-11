@@ -1,6 +1,16 @@
 package com.bf.auth.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import com.bf.auth.exception.RevocationOperationException;
 import com.bf.auth.service.impl.LoginAttemptServiceImpl;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -10,29 +20,20 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import java.time.Duration;
-
-import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import java.util.List;
 
 @ExtendWith(MockitoExtension.class)
 @DisplayName("Unit Test: LoginAttemptService")
 class LoginAttemptServiceTest {
 
-    @Mock
-    private StringRedisTemplate redisTemplate;
+    @Mock private StringRedisTemplate redisTemplate;
 
-    @Mock
-    private ValueOperations<String, String> valueOperations;
+    @Mock private ValueOperations<String, String> valueOperations;
 
-    @InjectMocks
-    private LoginAttemptServiceImpl loginAttemptService;
+    @InjectMocks private LoginAttemptServiceImpl loginAttemptService;
 
     private static final String TEST_EMAIL = "owner@trasuatac.com";
 
@@ -45,32 +46,52 @@ class LoginAttemptServiceTest {
     @Test
     @DisplayName("Redis sẵn sàng: Ghi nhận 1 lần sai -> Tăng counter và đặt TTL")
     void testRecordLoginFailure_FirstAttempt_Redis() {
-        when(redisTemplate.hasKey(LoginAttemptServiceImpl.LOCKOUT_PREFIX + TEST_EMAIL)).thenReturn(false);
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.increment(LoginAttemptServiceImpl.ATTEMPTS_PREFIX + TEST_EMAIL)).thenReturn(1L);
+        when(redisTemplate.hasKey(LoginAttemptServiceImpl.LOCKOUT_PREFIX + TEST_EMAIL))
+                .thenReturn(false);
+        when(redisTemplate.execute(any(DefaultRedisScript.class), anyList(), eq("5"), eq("900")))
+                .thenReturn(1L);
 
         loginAttemptService.recordLoginFailure(TEST_EMAIL);
 
-        verify(redisTemplate).expire(LoginAttemptServiceImpl.ATTEMPTS_PREFIX + TEST_EMAIL, Duration.ofMinutes(15));
+        verify(redisTemplate)
+                .execute(
+                        any(DefaultRedisScript.class),
+                        eq(
+                                List.of(
+                                        LoginAttemptServiceImpl.ATTEMPTS_PREFIX + TEST_EMAIL,
+                                        LoginAttemptServiceImpl.LOCKOUT_PREFIX + TEST_EMAIL)),
+                        eq("5"),
+                        eq("900"));
     }
 
     @Test
     @DisplayName("Redis sẵn sàng: Ghi nhận lần sai thứ 5 -> Khóa tạm thời và xóa counter")
     void testRecordLoginFailure_FifthAttempt_LocksAccount_Redis() {
-        when(redisTemplate.hasKey(LoginAttemptServiceImpl.LOCKOUT_PREFIX + TEST_EMAIL)).thenReturn(false);
-        when(redisTemplate.opsForValue()).thenReturn(valueOperations);
-        when(valueOperations.increment(LoginAttemptServiceImpl.ATTEMPTS_PREFIX + TEST_EMAIL)).thenReturn(5L);
+        when(redisTemplate.hasKey(LoginAttemptServiceImpl.LOCKOUT_PREFIX + TEST_EMAIL))
+                .thenReturn(false);
+        when(redisTemplate.execute(any(DefaultRedisScript.class), anyList(), eq("5"), eq("900")))
+                .thenReturn(5L);
 
         loginAttemptService.recordLoginFailure(TEST_EMAIL);
 
-        verify(valueOperations).set(eq(LoginAttemptServiceImpl.LOCKOUT_PREFIX + TEST_EMAIL), anyString(), eq(Duration.ofSeconds(900)));
-        verify(redisTemplate).delete(LoginAttemptServiceImpl.ATTEMPTS_PREFIX + TEST_EMAIL);
+        verify(redisTemplate).execute(any(DefaultRedisScript.class), anyList(), eq("5"), eq("900"));
+    }
+
+    @Test
+    void redisOutageCannotCreateAFreshLocalBudget() {
+        when(redisTemplate.hasKey(LoginAttemptServiceImpl.LOCKOUT_PREFIX + TEST_EMAIL))
+                .thenThrow(new IllegalStateException("Owned test outage"));
+        assertThatThrownBy(() -> loginAttemptService.isBlocked(TEST_EMAIL))
+                .isInstanceOf(RevocationOperationException.class);
+        assertThatThrownBy(() -> loginAttemptService.recordLoginFailure(TEST_EMAIL))
+                .isInstanceOf(RevocationOperationException.class);
     }
 
     @Test
     @DisplayName("Redis sẵn sàng: Kiểm tra tài khoản bị khóa")
     void testIsBlocked_Redis() {
-        when(redisTemplate.hasKey(LoginAttemptServiceImpl.LOCKOUT_PREFIX + TEST_EMAIL)).thenReturn(true);
+        when(redisTemplate.hasKey(LoginAttemptServiceImpl.LOCKOUT_PREFIX + TEST_EMAIL))
+                .thenReturn(true);
 
         boolean blocked = loginAttemptService.isBlocked(TEST_EMAIL);
 

@@ -26,6 +26,91 @@ function Assert-AuthRedis($Info,$State) {
         throw 'Redis fixture has unexpected mounts.'
     }
 }
+
+function Get-AuthIdentityTasks([string]$Mode) {
+    if ($Mode -eq 'Registration') {
+        return @('auth-service:registrationLifecyclePostgresTest','auth-service:identityProvidersTest')
+    }
+    if ($Mode -eq 'All') {
+        return @('auth-service:registrationLifecyclePostgresTest','auth-service:mfaLifecyclePostgresTest',
+            'auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest')
+    }
+    throw 'Unknown identity slice.'
+}
+
+function Invoke-AuthIdentityVerifier([string[]]$Arguments) {
+    & $PythonPath -B (Join-Path $script:QaRepository '.github/scripts/verify_auth_identity_results.py') @Arguments
+    if ($LASTEXITCODE -ne 0) { throw 'Required identity XML/suite manifest failed.' }
+}
+
+function Save-AuthProviderEvidence($Result,[string]$Run,[string]$Output,[string]$CleanupPath) {
+    if (-not (Test-Path -LiteralPath $CleanupPath -PathType Leaf)) { throw 'Fresh provider cleanup evidence missing.' }
+    $source = Get-Item -LiteralPath $CleanupPath
+    $started = [DateTimeOffset]::Parse($Result.startUtc).UtcDateTime
+    $ended = [DateTimeOffset]::Parse($Result.endUtc).UtcDateTime
+    if ($source.LastWriteTimeUtc -lt $started -or $source.LastWriteTimeUtc -gt $ended) {
+        throw 'Provider cleanup is outside its task interval.'
+    }
+    $relative = 'evidence/'+$Result.task.Replace(':','-')
+    $directory = Join-Path $Output $relative
+    New-Item -ItemType Directory -Path $directory -Force | Out-Null
+    $archive = Join-Path $directory 'process-cleanup.json'
+    Copy-Item -LiteralPath $CleanupPath -Destination $archive
+    (Get-Item -LiteralPath $archive).LastWriteTimeUtc = $source.LastWriteTimeUtc
+    $hashes = @{}
+    foreach ($report in $Result.reports) { $hashes[$report.source] = $report.sourceSha256.ToLowerInvariant() }
+    $receipt = @{task=$Result.task;runId=$Run;startUtc=$Result.startUtc;endUtc=$Result.endUtc;
+        cleanupSha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant();reportSha256=$hashes}
+    $Result.taskEvidence = $relative+'/execution.json'
+    [IO.File]::WriteAllText((Join-Path $Output $Result.taskEvidence),($receipt | ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+}
+
+function Invoke-AuthIdentityTasks($Environment,[string]$Output,[string]$Password,$Ledger) {
+    foreach ($task in @(Get-AuthIdentityTasks $Slice)) {
+        $provider = $task -in @('auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest')
+        $cleanupPath = Join-Path $script:QaRepository ('build/qip-d02/providers/'+$Ledger.runId+'/process-cleanup.json')
+        # Both Java classes use the fixture run ID. Consume the previous task's evidence before
+        # launching the next one, so an old provider report cannot satisfy staff cleanup.
+        if ($provider -and (Test-Path -LiteralPath $cleanupPath)) {
+            $item = Get-Item -LiteralPath $cleanupPath
+            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Refusing non-file provider cleanup evidence.'
+            }
+            Remove-Item -LiteralPath $cleanupPath
+        }
+        $result = Invoke-QaGradle $task $Environment (Join-Path $Output ($task.Replace(':','-')+'.log')) ([bool]$Online)
+        $result.reports = @(Export-QaReports $task $result.startUtc $Output $Password)
+        foreach ($report in $result.reports) {
+            $archive = Join-Path $Output ('reports/'+$task.Replace(':','-')+'/'+$report.source)
+            $report.archiveSha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        $Ledger.tasks += $result
+        if ($result.exitCode -ne 0) { throw ('Required identity task failed: '+$task) }
+        $arguments = @('--root',$script:QaRepository,'--task',$task,'--started',$result.startUtc,
+            '--ended',$result.endUtc,'--slice',$Slice,'--run-id',$Ledger.runId)
+        if ($provider) {
+            Save-AuthProviderEvidence $result $Ledger.runId $Output $cleanupPath
+            $arguments += @('--evidence',(Join-Path $Output $result.taskEvidence))
+        }
+        Invoke-AuthIdentityVerifier $arguments
+        $result.validation = 'PASS'
+    }
+}
+
+function Complete-AuthIdentitySuite($Ledger,[string]$Output) {
+    $path = Join-Path $Output 'ledger.json'
+    [IO.File]::WriteAllText($path,($Ledger | ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
+    try {
+        Invoke-AuthIdentityVerifier @('--root',$script:QaRepository,'--suite-ledger',$path,'--slice',$Slice,'--run-id',$Ledger.runId)
+        $Ledger.status = 'PASS'
+    } catch {
+        $Ledger.status = 'FAILED'
+        throw
+    } finally {
+        [IO.File]::WriteAllText($path,($Ledger | ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
+    }
+}
+
 function Invoke-AuthIdentity {
     if($Online -and $env:GITHUB_ACTIONS -ne 'true'){throw 'Online resolution allowed only on CI.'}
     # Read-only seed of ordinary Maven artifacts; never copy user settings or credentials.
@@ -93,17 +178,8 @@ function Invoke-AuthIdentity {
             AUTH_TEST_PG_CONTAINER_ID=$pg.ContainerId;AUTH_TEST_REDIS_CONTAINER_ID=$redis.Id;
             AUTH_TEST_PG_IMAGE_ID=$pgImage.Id;AUTH_TEST_REDIS_IMAGE_ID=$redisImage.Id;
             GRADLE_OPTS=('-Dmaven.repo.local='+ (Join-Path $script:QaRepository 'build/qip-d02/m2'))}
-        $tasks=@('auth-service:registrationLifecyclePostgresTest','auth-service:identityProvidersTest')
-        if($Slice -eq 'All'){$tasks=@('auth-service:registrationLifecyclePostgresTest','auth-service:mfaLifecyclePostgresTest','auth-service:identityProvidersTest')}
-        foreach($task in $tasks){
-            $result=Invoke-QaGradle $task $envs (Join-Path $output ($task.Replace(':','-')+'.log')) ([bool]$Online)
-            $result.reports=@(Export-QaReports $task $result.startUtc $output $password)
-            $ledger.tasks+= $result
-            if($result.exitCode -ne 0){throw ('Required identity task failed: '+$task)}
-            & $PythonPath -B (Join-Path $script:QaRepository '.github/scripts/verify_auth_identity_results.py') --root $script:QaRepository --task $task --started $result.startUtc --slice $Slice --run-id $run
-            if($LASTEXITCODE -ne 0){throw 'Required identity XML manifest failed.'}
-        }
-        $ledger.status='PASS'
+        Invoke-AuthIdentityTasks $envs $output $password $ledger
+        $ledger.status='VERIFIED_TASKS'
     } catch {
         $ledger.error=Get-QaSafeLog $_.Exception.Message $password
     } finally {
@@ -119,7 +195,10 @@ function Invoke-AuthIdentity {
         } catch {$ledger.cleanup='FAILED_OR_REFUSED';$ledger.status='FAILED'}
         [IO.File]::WriteAllText((Join-Path $output 'ledger.json'),($ledger | ConvertTo-Json -Depth 12),[Text.UTF8Encoding]::new($false))
     }
-    if($ledger.status -ne 'PASS' -or $ledger.cleanup -ne 'PASS'){throw ('Identity QA failed; redacted evidence: '+$output)}
+    if($ledger.status -ne 'VERIFIED_TASKS' -or $ledger.cleanup -ne 'PASS'){throw ('Identity QA failed; redacted evidence: '+$output)}
+    # Independently re-discover the exact slice/task set after fixture cleanup. A missing
+    # task must fail even if every task that did run returned green.
+    Complete-AuthIdentitySuite $ledger $output
     Write-Output ('Identity QA PASS: '+$output)
 }
 if($MyInvocation.InvocationName -ne '.'){Invoke-AuthIdentity}

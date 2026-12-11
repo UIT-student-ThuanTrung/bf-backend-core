@@ -15,4 +15,6 @@ public interface StaffService {
     StaffResponse assignBranch(UUID staffId, AssignStaffBranchRequest request);
 
     StaffLoginResponse loginStaff(StaffLoginRequest request);
+
+    void unlockLogin(UUID staffId);
 }

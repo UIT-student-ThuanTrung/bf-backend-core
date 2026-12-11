@@ -20,13 +20,17 @@ import com.bf.auth.service.JwtTokenService;
 import com.bf.auth.service.LoginAttemptService;
 import com.bf.auth.service.OwnerAuthService;
 import com.bf.auth.service.PasswordResetTokenService;
+import com.bf.auth.service.StaffSessionService;
 import com.bf.auth.service.TokenRevocationService;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.exception.UnauthorizedException;
 import com.bf.common.multitenancy.TenantContextHolder;
+
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,6 +38,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 @Slf4j
@@ -50,47 +55,78 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
     private final EmailService emailService;
     private final TokenRevocationService tokenRevocationService;
 
+    @Value("${security.auth.reset-token-expiration-minutes:30}")
+    private int resetTokenExpirationMinutes = 30;
+
     @Override
     @Transactional(readOnly = true)
     public OwnerLoginResponse login(OwnerLoginRequest request) {
-        String normalizedEmail = request.email().toLowerCase().trim();
+        String normalizedEmail = request.email().toLowerCase(Locale.ROOT).trim();
 
         // 1. Kiểm tra tài khoản có đang bị khóa tạm thời hay không
         if (loginAttemptService.isBlocked(normalizedEmail)) {
             long remainingSeconds = loginAttemptService.getRemainingLockoutSeconds(normalizedEmail);
             long minutes = Math.max(1, remainingSeconds / 60);
-            log.warn("Login rejected for blocked account '{}' ({} seconds remaining)", normalizedEmail, remainingSeconds);
-            throw new UnauthorizedException("Account is temporarily locked due to too many failed login attempts. Please try again in " + minutes + " minute(s) or reset your password.");
+            log.warn(
+                    "Login rejected for blocked account '{}' ({} seconds remaining)",
+                    normalizedEmail,
+                    remainingSeconds);
+            throw new UnauthorizedException(
+                    "Account is temporarily locked due to too many failed login attempts. Please"
+                            + " try again in "
+                            + minutes
+                            + " minute(s) or reset your password.");
         }
 
         // 2. Tìm kiếm User theo email trong System Scope (Bypass tenant filter)
-        User user = TenantContextHolder.executeAsSystem(() ->
-                userRepository.findByEmail(normalizedEmail)
-        ).orElse(null);
+        User user =
+                TenantContextHolder.executeAsSystem(
+                                () -> userRepository.findByEmail(normalizedEmail))
+                        .orElse(null);
 
         // 3. Kiểm tra tính hợp lệ của mật khẩu và vai trò OWNER
-        if (user == null || !"OWNER".equalsIgnoreCase(user.getRoleCode())
+        if (user == null
+                || !"OWNER".equalsIgnoreCase(user.getRoleCode())
                 || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
             loginAttemptService.recordLoginFailure(normalizedEmail);
+            if (user != null
+                    && "OWNER".equalsIgnoreCase(user.getRoleCode())
+                    && UserStatus.ACTIVE.equals(user.getStatus())
+                    && loginAttemptService.isBlocked(normalizedEmail)) {
+                Instant lockedUntil =
+                        Instant.now()
+                                .plusSeconds(
+                                        loginAttemptService.getRemainingLockoutSeconds(
+                                                normalizedEmail));
+                try {
+                    emailService.sendLoginLockoutEmail(
+                            user.getEmail(), user.getFullName(), lockedUntil);
+                } catch (RuntimeException deliveryFailure) {
+                    // Delivery failure must not clear the lock or reveal whether an account exists.
+                    log.error("Owner login lockout notification could not be delivered");
+                }
+            }
             log.warn("Failed owner login attempt for email '{}'", normalizedEmail);
             throw new UnauthorizedException("Invalid email or password");
         }
 
         // 4. Kiểm tra trạng thái tài khoản
         if (UserStatus.PENDING_STORE.equals(user.getStatus())) {
-            throw new BadRequestException("Account has not completed store setup. Please create your store first.");
+            throw new BadRequestException(
+                    "Account has not completed store setup. Please create your store first.");
         }
         if (!UserStatus.ACTIVE.equals(user.getStatus())) {
-            throw new UnauthorizedException("Account is inactive or locked. Please contact support.");
+            throw new UnauthorizedException(
+                    "Account is inactive or locked. Please contact support.");
         }
 
         // 5. Đăng nhập thành công -> Xóa các lần thử sai và cờ khóa
         loginAttemptService.recordLoginSuccess(normalizedEmail);
 
         // 6. Lấy danh sách gian hàng thuộc quyền sở hữu của OWNER
-        List<Tenant> ownedTenants = TenantContextHolder.executeAsSystem(() ->
-                tenantRepository.findAllByOwnerId(user.getId())
-        );
+        List<Tenant> ownedTenants =
+                TenantContextHolder.executeAsSystem(
+                        () -> tenantRepository.findAllByOwnerId(user.getId()));
 
         if (ownedTenants.isEmpty()) {
             throw new BadRequestException("No active store found associated with this account.");
@@ -99,95 +135,129 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         // 7. Xác định gian hàng làm việc hiện tại
         Tenant selectedTenant;
         if (request.tenantId() != null) {
-            selectedTenant = ownedTenants.stream()
-                    .filter(t -> t.getId().equals(request.tenantId()))
-                    .findFirst()
-                    .orElseThrow(() -> new BadRequestException("Selected store is not owned by this account or does not exist."));
+            selectedTenant =
+                    ownedTenants.stream()
+                            .filter(t -> t.getId().equals(request.tenantId()))
+                            .findFirst()
+                            .orElseThrow(
+                                    () ->
+                                            new BadRequestException(
+                                                    "Selected store is not owned by this account or"
+                                                            + " does not exist."));
         } else if (user.getTenantId() != null) {
-            selectedTenant = ownedTenants.stream()
-                    .filter(t -> t.getId().equals(user.getTenantId()))
-                    .findFirst()
-                    .orElse(ownedTenants.get(0));
+            selectedTenant =
+                    ownedTenants.stream()
+                            .filter(t -> t.getId().equals(user.getTenantId()))
+                            .findFirst()
+                            .orElse(ownedTenants.get(0));
         } else {
             selectedTenant = ownedTenants.get(0);
         }
 
         if (selectedTenant.getStatus() != TenantStatus.ACTIVE) {
-            throw new BadRequestException("The selected store '" + selectedTenant.getTenantName() + "' is not active.");
+            throw new BadRequestException(
+                    "The selected store '" + selectedTenant.getTenantName() + "' is not active.");
         }
 
         // 8. Cấp phát RSA-256 JWT mang thông tin tenant đã chọn
-        String token = jwtTokenService.generateStaffToken(user, selectedTenant.getId());
-        long expiresIn = jwtTokenService.getExpirationSeconds();
+        String token =
+                jwtTokenService.generateStaffToken(
+                        user, selectedTenant.getId(), StaffSessionService.ACCESS_SECONDS);
+        long expiresIn = StaffSessionService.ACCESS_SECONDS;
 
-        UserSummaryResponse userSummary = new UserSummaryResponse(
-                user.getId(),
+        UserSummaryResponse userSummary =
+                new UserSummaryResponse(
+                        user.getId(),
+                        user.getEmail(),
+                        user.getFullName(),
+                        user.getRoleCode(),
+                        user.getStatus().name());
+
+        TenantSummaryResponse currentTenantSummary =
+                new TenantSummaryResponse(
+                        selectedTenant.getId(),
+                        selectedTenant.getTenantCode(),
+                        selectedTenant.getTenantName(),
+                        selectedTenant.getStatus().name());
+
+        List<TenantSummaryResponse> availableTenants =
+                ownedTenants.stream()
+                        .map(
+                                t ->
+                                        new TenantSummaryResponse(
+                                                t.getId(),
+                                                t.getTenantCode(),
+                                                t.getTenantName(),
+                                                t.getStatus().name()))
+                        .toList();
+
+        log.info(
+                "Owner '{}' (ID: {}) logged in successfully. Current store: '{}' ({})",
                 user.getEmail(),
-                user.getFullName(),
-                user.getRoleCode(),
-                user.getStatus().name()
-        );
-
-        TenantSummaryResponse currentTenantSummary = new TenantSummaryResponse(
-                selectedTenant.getId(),
-                selectedTenant.getTenantCode(),
+                user.getId(),
                 selectedTenant.getTenantName(),
-                selectedTenant.getStatus().name()
-        );
-
-        List<TenantSummaryResponse> availableTenants = ownedTenants.stream()
-                .map(t -> new TenantSummaryResponse(t.getId(), t.getTenantCode(), t.getTenantName(), t.getStatus().name()))
-                .toList();
-
-        log.info("Owner '{}' (ID: {}) logged in successfully. Current store: '{}' ({})",
-                user.getEmail(), user.getId(), selectedTenant.getTenantName(), selectedTenant.getId());
+                selectedTenant.getId());
 
         return new OwnerLoginResponse(
-                token,
-                "Bearer",
-                expiresIn,
-                userSummary,
-                currentTenantSummary,
-                availableTenants
-        );
+                token, "Bearer", expiresIn, userSummary, currentTenantSummary, availableTenants);
     }
 
     @Override
     @Transactional(readOnly = true)
     public SwitchTenantResponse switchTenant(UUID userId, SwitchTenantRequest request) {
-        log.info("Switch tenant requested by user ID '{}' to target tenant ID '{}'", userId, request.tenantId());
+        log.info(
+                "Switch tenant requested by user ID '{}' to target tenant ID '{}'",
+                userId,
+                request.tenantId());
 
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + userId));
+        User user =
+                TenantContextHolder.executeAsSystem(() -> userRepository.findById(userId))
+                        .orElseThrow(
+                                () ->
+                                        new ResourceNotFoundException(
+                                                "User not found with ID: " + userId));
 
         if (!"OWNER".equalsIgnoreCase(user.getRoleCode())) {
             throw new UnauthorizedException("Only store owners can switch tenant workspaces.");
         }
 
-        Tenant targetTenant = TenantContextHolder.executeAsSystem(() ->
-                tenantRepository.findById(request.tenantId())
-        ).orElseThrow(() -> new ResourceNotFoundException("Store not found with ID: " + request.tenantId()));
+        Tenant targetTenant =
+                TenantContextHolder.executeAsSystem(
+                                () -> tenantRepository.findById(request.tenantId()))
+                        .orElseThrow(
+                                () ->
+                                        new ResourceNotFoundException(
+                                                "Store not found with ID: " + request.tenantId()));
 
         if (!user.getId().equals(targetTenant.getOwnerId())) {
-            throw new BadRequestException("You do not have permission to manage store '" + targetTenant.getTenantName() + "'.");
+            throw new BadRequestException(
+                    "You do not have permission to manage store '"
+                            + targetTenant.getTenantName()
+                            + "'.");
         }
 
         if (targetTenant.getStatus() != TenantStatus.ACTIVE) {
-            throw new BadRequestException("Store '" + targetTenant.getTenantName() + "' is not active.");
+            throw new BadRequestException(
+                    "Store '" + targetTenant.getTenantName() + "' is not active.");
         }
 
-        String newToken = jwtTokenService.generateStaffToken(user, targetTenant.getId());
-        long expiresIn = jwtTokenService.getExpirationSeconds();
+        String newToken =
+                jwtTokenService.generateStaffToken(
+                        user, targetTenant.getId(), StaffSessionService.ACCESS_SECONDS);
+        long expiresIn = StaffSessionService.ACCESS_SECONDS;
 
-        TenantSummaryResponse currentTenantSummary = new TenantSummaryResponse(
-                targetTenant.getId(),
-                targetTenant.getTenantCode(),
+        TenantSummaryResponse currentTenantSummary =
+                new TenantSummaryResponse(
+                        targetTenant.getId(),
+                        targetTenant.getTenantCode(),
+                        targetTenant.getTenantName(),
+                        targetTenant.getStatus().name());
+
+        log.info(
+                "Owner '{}' successfully switched active workspace to store '{}' ({})",
+                user.getEmail(),
                 targetTenant.getTenantName(),
-                targetTenant.getStatus().name()
-        );
-
-        log.info("Owner '{}' successfully switched active workspace to store '{}' ({})",
-                user.getEmail(), targetTenant.getTenantName(), targetTenant.getId());
+                targetTenant.getId());
 
         return new SwitchTenantResponse(newToken, "Bearer", expiresIn, currentTenantSummary);
     }
@@ -195,21 +265,33 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
     @Override
     @Transactional
     public void forgotPassword(ForgotPasswordRequest request) {
-        String normalizedEmail = request.email().toLowerCase().trim();
+        String normalizedEmail = request.email().toLowerCase(Locale.ROOT).trim();
         log.info("Forgot password requested for email: '{}'", normalizedEmail);
 
-        User user = TenantContextHolder.executeAsSystem(() ->
-                userRepository.findByEmail(normalizedEmail)
-        ).orElse(null);
+        User user =
+                TenantContextHolder.executeAsSystem(
+                                () -> userRepository.findByEmail(normalizedEmail))
+                        .orElse(null);
 
-        // Anti-User Enumeration: Chỉ gửi email khi user hợp lệ, nhưng luôn trả về HTTP 200 cho client
-        if (user != null && UserStatus.ACTIVE.equals(user.getStatus()) && "OWNER".equalsIgnoreCase(user.getRoleCode())) {
+        // Anti-User Enumeration: Chỉ gửi email khi user hợp lệ, nhưng luôn trả về HTTP 200 cho
+        // client
+        if (user != null
+                && UserStatus.ACTIVE.equals(user.getStatus())
+                && "OWNER".equalsIgnoreCase(user.getRoleCode())) {
             String rawToken = passwordResetTokenService.generateAndSaveToken(user);
-            Instant expiresAt = Instant.now().plus(30, ChronoUnit.MINUTES);
-            emailService.sendPasswordResetEmail(user.getEmail(), user.getFullName(), rawToken, expiresAt);
-            log.info("Password reset link generated and dispatched for owner email '{}'", normalizedEmail);
+            Instant expiresAt = Instant.now().plus(resetTokenExpirationMinutes, ChronoUnit.MINUTES);
+            try {
+                emailService.sendPasswordResetEmail(
+                        user.getEmail(), user.getFullName(), rawToken, expiresAt);
+            } catch (RuntimeException deliveryFailure) {
+                // Preserve the generic response even when the email provider is unavailable.
+                log.error("Password recovery email could not be delivered");
+            }
+            log.info("Password recovery request handled for owner email '{}'", normalizedEmail);
         } else {
-            log.info("Forgot password ignored for non-existent or ineligible user email '{}'", normalizedEmail);
+            log.info(
+                    "Forgot password ignored for non-existent or ineligible user email '{}'",
+                    normalizedEmail);
         }
     }
 
@@ -222,8 +304,13 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         UUID userId = passwordResetTokenService.consumeToken(request.token());
 
         // 2. Lấy thông tin User sở hữu token
-        User user = userRepository.findById(userId)
-                .orElseThrow(() -> new ResourceNotFoundException("User not found associated with reset token"));
+        User user =
+                userRepository
+                        .findById(userId)
+                        .orElseThrow(
+                                () ->
+                                        new ResourceNotFoundException(
+                                                "User not found associated with reset token"));
 
         // 3. Cập nhật mật khẩu mới được băm BCrypt
         user.setPasswordHash(passwordEncoder.encode(request.newPassword()));
@@ -235,8 +322,10 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         // 6. Xóa trạng thái khóa tài khoản nếu có
         loginAttemptService.recordLoginSuccess(user.getEmail());
 
-        log.info("Password reset successfully for user '{}' (ID: {}). All prior sessions revoked.",
-                user.getEmail(), user.getId());
+        log.info(
+                "Password reset successfully for user '{}' (ID: {}). All prior sessions revoked.",
+                user.getEmail(),
+                user.getId());
     }
 
     @Override
@@ -244,8 +333,6 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
     public ValidateResetTokenResponse validateResetToken(String rawToken) {
         boolean valid = passwordResetTokenService.isTokenValid(rawToken);
         return new ValidateResetTokenResponse(
-                valid,
-                valid ? "Reset token is valid" : "Invalid or expired password reset link"
-        );
+                valid, valid ? "Reset token is valid" : "Invalid or expired password reset link");
     }
 }
