@@ -1,6 +1,7 @@
 ALTER TABLE stock_movements DROP CONSTRAINT IF EXISTS stock_movements_reason_check;
 ALTER TABLE stock_movements ADD CONSTRAINT stock_movements_reason_check
-    CHECK (reason IN ('RECEIPT', 'RECEIPT_VOID', 'PRODUCTION', 'PRODUCTION_VOID', 'SALE', 'SALE_VOID', 'WASTE'));
+    CHECK (reason IN ('RECEIPT', 'RECEIPT_VOID', 'PRODUCTION', 'PRODUCTION_VOID', 'SALE', 'SALE_VOID', 'WASTE',
+                      'STOCKTAKE_ADJUST'));
 
 CREATE TABLE sale_consumption_reversals (
     source_part_id UUID NOT NULL,

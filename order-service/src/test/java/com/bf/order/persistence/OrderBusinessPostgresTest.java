@@ -572,6 +572,14 @@ class OrderBusinessPostgresTest {
                         + schema
                         + ".order_payments,"
                         + schema
+                        + ".order_refunds,"
+                        + schema
+                        + ".order_vietqr_requests,"
+                        + schema
+                        + ".order_vietqr_transfers,"
+                        + schema
+                        + ".order_vietqr_sessions,"
+                        + schema
                         + ".order_items,"
                         + schema
                         + ".orders,"
