@@ -1780,8 +1780,10 @@ class IdentityLifecycleProvidersPostgresTest {
         assertThat(enable.status()).isEqualTo(403);
         noJwt(enable);
         assertThat(fixture.revision(admin.id())).isEqualTo(revision);
+        assertThat(audits(admin)).isEqualTo(before);
         var verified = verifyMfa(proof, code(admin.secret()), 1);
         assertThat(verified.status()).isEqualTo(200);
+        assertThat(audits(admin)).isEqualTo(before + 1);
         String management = verified.body().path("data").path("accessToken").asText();
         var authorized =
                 HTTP.send(
@@ -1795,7 +1797,25 @@ class IdentityLifecycleProvidersPostgresTest {
                                 .build(),
                         HttpResponse.BodyHandlers.ofString());
         assertThat(authorized.statusCode()).isEqualTo(200);
-        assertThat(audits(admin)).isEqualTo(before + 1);
+        assertThat(audits(admin)).isEqualTo(before + 2);
+        assertThat(
+                        fixture.root.queryForObject(
+                                "select count(*) from "
+                                        + fixture.schema
+                                        + ".platform_audit_logs where admin_id=? and"
+                                        + " action='SUPER_ADMIN_LOGIN'",
+                                Integer.class,
+                                admin.id()))
+                .isEqualTo(1);
+        assertThat(
+                        fixture.root.queryForObject(
+                                "select count(*) from "
+                                        + fixture.schema
+                                        + ".platform_audit_logs where admin_id=? and"
+                                        + " action='TENANT_READ'",
+                                Integer.class,
+                                admin.id()))
+                .isEqualTo(1);
         assertThat(verifyMfa(proof, code(admin.secret()), 0).status()).isEqualTo(401);
         assertThat(
                         fixture.root

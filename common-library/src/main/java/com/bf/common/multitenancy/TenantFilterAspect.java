@@ -1,6 +1,7 @@
 package com.bf.common.multitenancy;
 
 import jakarta.persistence.EntityManager;
+
 import org.aspectj.lang.annotation.Aspect;
 import org.aspectj.lang.annotation.Before;
 import org.hibernate.Session;
@@ -12,9 +13,9 @@ import org.springframework.core.annotation.Order;
 import java.util.UUID;
 
 /**
- * Aspect tự động kích hoạt hoặc vô hiệu hóa Hibernate Filter "tenantFilter"
- * trên Session hiện tại trước khi các phương thức Service / Repository được thực thi.
- * Áp dụng thống nhất cho toàn bộ các package com.bf..service và com.bf..repository.
+ * Aspect tự động kích hoạt hoặc vô hiệu hóa Hibernate Filter "tenantFilter" trên Session hiện tại
+ * trước khi các phương thức Service / Repository được thực thi. Áp dụng thống nhất cho toàn bộ các
+ * package com.bf..service và com.bf..repository.
  */
 @Aspect
 @Order(Ordered.LOWEST_PRECEDENCE)
@@ -31,10 +32,14 @@ public class TenantFilterAspect {
         this.entityManager = entityManager;
     }
 
-    @Before("execution(* com.bf..service..*.*(..)) || " +
-            "execution(* com.bf..repository..*.*(..)) || " +
-            "@within(org.springframework.transaction.annotation.Transactional) || " +
-            "@annotation(org.springframework.transaction.annotation.Transactional)")
+    // AspectJ type patterns are strings; Java imports cannot resolve these names.
+    @SuppressWarnings("checkstyle:NoInlineFqcn")
+    @Before(
+            "execution(* com.bf..service..*.*(..)) || "
+                    + "execution(* com.bf..repository..*.*(..)) || "
+                    + "this(org.springframework.data.repository.Repository) || "
+                    + "@within(org.springframework.transaction.annotation.Transactional) || "
+                    + "@annotation(org.springframework.transaction.annotation.Transactional)")
     public void applyTenantFilter() {
         Session session = getSession();
         if (session == null) {

@@ -33,7 +33,7 @@ function Get-AuthIdentityTasks([string]$Mode) {
     }
     if ($Mode -eq 'All') {
         return @('auth-service:registrationLifecyclePostgresTest','auth-service:mfaLifecyclePostgresTest',
-            'auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest')
+            'auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest')
     }
     throw 'Unknown identity slice.'
 }
@@ -67,7 +67,7 @@ function Save-AuthProviderEvidence($Result,[string]$Run,[string]$Output,[string]
 
 function Invoke-AuthIdentityTasks($Environment,[string]$Output,[string]$Password,$Ledger) {
     foreach ($task in @(Get-AuthIdentityTasks $Slice)) {
-        $provider = $task -in @('auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest')
+        $provider = $task -in @('auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest')
         $cleanupPath = Join-Path $script:QaRepository ('build/qip-d02/providers/'+$Ledger.runId+'/process-cleanup.json')
         # Both Java classes use the fixture run ID. Consume the previous task's evidence before
         # launching the next one, so an old provider report cannot satisfy staff cleanup.
