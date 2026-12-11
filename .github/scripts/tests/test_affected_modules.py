@@ -169,8 +169,8 @@ class RepositoryConsistencyTests(unittest.TestCase):
             task_edges.update((module, target, task)
                               for target, task in project_task_edges(build))
         common_consumers = {
-            "ai-service", "auth-service", "cashflow-service", "catalog-service", "inventory-service",
-            "kitchen-service", "order-service", "recipe-service", "table-service",
+            "ai-service", "api-gateway", "auth-service", "cashflow-service", "catalog-service",
+            "inventory-service", "kitchen-service", "order-service", "recipe-service", "table-service",
         }
         expected = {(module, "implementation", "common-library") for module in common_consumers}
         expected.add(("cashflow-service", "financialIntegrationImplementation", "order-service"))
