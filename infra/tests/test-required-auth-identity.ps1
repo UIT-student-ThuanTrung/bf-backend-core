@@ -55,6 +55,10 @@ print(json.dumps({mode:{t:[v.TASKS[t][0],sorted(v.TASKS[t][1] | (v.MFA_PROVIDERS
     $script:GuardManifest = $manifest | ConvertFrom-Json -AsHashtable
     $script:GuardCalls = @()
     $script:SkipStaffCleanup = $false
+    # Synthetic task intervals use a deterministic clock; filesystem mtime may be
+    # coarser than UtcNow on Linux. Real acceptance freshness checks stay unchanged.
+    $script:GuardClock = [DateTime]::UtcNow.AddMinutes(-10)
+    $script:GuardClock = $script:GuardClock.AddTicks(-($script:GuardClock.Ticks % [TimeSpan]::TicksPerSecond))
     $entryCalls = (Get-Item Function:Invoke-AuthIdentity).ScriptBlock.Ast.FindAll({
         param($node)
         $node -is [System.Management.Automation.Language.CommandAst] -and
@@ -65,7 +69,9 @@ print(json.dumps({mode:{t:[v.TASKS[t][0],sorted(v.TASKS[t][1] | (v.MFA_PROVIDERS
         throw 'Harness entry point bypasses mandatory task/suite verification.'
     }
     function Invoke-QaGradle([string]$Task,$Environment,[string]$Log,[bool]$AllowOnline) {
-        $started = [DateTime]::UtcNow.ToString('o')
+        $startedAt = $script:GuardClock
+        $script:GuardClock = $script:GuardClock.AddSeconds(10)
+        $started = $startedAt.ToString('o')
         $script:GuardCalls += $Task
         $entry = $script:GuardManifest[$Slice][$Task]
         $parts = $Task.Split(':')
@@ -78,16 +84,19 @@ print(json.dumps({mode:{t:[v.TASKS[t][0],sorted(v.TASKS[t][1] | (v.MFA_PROVIDERS
             $case.SetAttribute('classname',$entry[0])
             [void]$doc.DocumentElement.AppendChild($case)
         }
-        $doc.Save((Join-Path $directory ('TEST-'+$entry[0]+'.xml')))
+        $xmlPath = Join-Path $directory ('TEST-'+$entry[0]+'.xml')
+        $doc.Save($xmlPath)
+        (Get-Item -LiteralPath $xmlPath).LastWriteTimeUtc = $startedAt.AddSeconds(1)
         if ($Task -in @('auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest')) {
             $cleanup = Join-Path $script:QaRepository ('build/qip-d02/providers/'+$Environment.BF_QA_RUN_ID+'/process-cleanup.json')
             if (Test-Path -LiteralPath $cleanup) { throw 'Previous provider cleanup was not consumed before launch.' }
             if (-not ($script:SkipStaffCleanup -and $Task -eq 'auth-service:staffLoginProvidersTest')) {
                 New-Item -ItemType Directory -Path (Split-Path $cleanup -Parent) -Force | Out-Null
                 [IO.File]::WriteAllText($cleanup,(@{runId=$Environment.BF_QA_RUN_ID;allStopped=$true;processIds=@(1,2,3,4)} | ConvertTo-Json))
+                (Get-Item -LiteralPath $cleanup).LastWriteTimeUtc = $startedAt.AddSeconds(2)
             }
         }
-        return @{task=$Task;startUtc=$started;endUtc=[DateTime]::UtcNow.ToString('o');exitCode=0}
+        return @{task=$Task;startUtc=$started;endUtc=$startedAt.AddSeconds(5).ToString('o');exitCode=0}
     }
     function New-GuardLedger {
         return @{runId=[guid]::NewGuid().ToString('N');slice=$Slice;status='VERIFIED_TASKS';cleanup='PASS';tasks=@()}
