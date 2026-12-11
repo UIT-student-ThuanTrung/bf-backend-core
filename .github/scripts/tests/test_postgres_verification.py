@@ -61,11 +61,12 @@ class RequiredXmlTests(unittest.TestCase):
 
     def test_stale_or_partial_class_manifest_fails(self):
         task = "order-service:tenantIsolationTest"
-        first, second = verifier.TASKS["order"][task]
-        self.xml(task, first)
+        tenant, business, vietqr = verifier.TASKS["order"][task]
+        self.xml(task, tenant)
+        self.xml(task, business)
         with self.assertRaises(ValueError):
             verifier.verify(self.root, "order", task, self.start)
-        path = self.xml(task, second)
+        path = self.xml(task, vietqr)
         os.utime(path, (self.start - 60, self.start - 60))
         with self.assertRaises(ValueError):
             verifier.verify(self.root, "order", task, self.start)
