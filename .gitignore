@@ -25,6 +25,10 @@ build/
 *.iws
 *.iml
 *.ipr
+out/
+**/out/
+**/src/main/generated/
+**/src/test/generated/
 
 ### NetBeans ###
 /nbproject/private/
