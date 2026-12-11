@@ -54,6 +54,35 @@ MFA_DATABASE = {
     'failedAttemptCommitsBeforeAuthenticationErrorIsThrown',
 }
 TASKS = {
+    "auth-service:staffLoginProvidersTest": ("com.bf.auth.identity.StaffLoginProvidersPostgresTest", {
+        "fiveFailuresCommitAcrossReplicasAndCorrectPinCannotBypassLock",
+        "expiredLockRestartsCounterAndSuccessfulLoginClearsFailures",
+        "concurrentWrongPinsHaveOneSharedFiveAttemptBudget",
+        "managerUsesSixDigitsAndPasswordOrPlatformRolesCannotUseStaffLogin",
+        "refreshRotatesOnceAcrossReplicasWithAbsoluteEightHourDeadline",
+        "concurrentRefreshHasOneWinnerAndNoExtraAccessEffect",
+        "logoutOfEarlierAccessTokenRevokesRotatedSession",
+        "passwordStatusRoleBranchAndTenantChangesInvalidateRefresh",
+        "expiredRefreshAndForgedTenantHeadersCannotSelectAnotherIdentity",
+        "ownerOrSameBranchManagerCanUnlockWithoutActivatingDisabledStaff",
+        "tenantLockoutsRemainSeparateAndRuntimeRlsDeniesForeignRows",
+        "failedAccessMappingInsertRollsBackRefreshRotationAndAllowsRetry",
+        "ownerCanUseAndLeaveAnOwnedSecondTenantButCannotSelectAForeignTenant",
+        "ownerPasswordFailuresShareFifteenMinuteLockAcrossReplicas",
+        "unassignedStaffRefreshKeepsOriginalEffectiveBranch",
+        "missingWorkingBranchNeverIssuesAccessOrRefreshCredentials",
+    }),
+    "auth-service:platformTenantProvidersTest": ("com.bf.auth.identity.PlatformTenantProvidersPostgresTest", {
+        "managementRequiresCompletedMfaAndDeniesTenantRoles",
+        "searchDetailAndMetricsExposeNoCredentials",
+        "proofBindsActorTenantStatusExactReasonAndExpiresInFiveMinutes",
+        "expiredAndRevisionStaleProofsCannotChangeTenant",
+        "expiryIsRecheckedAfterWaitingForTenantLock",
+        "planChangeWaitingForTenantLockCannotUndoACommittedSuspension",
+        "concurrentConfirmationHasOneEffectAndUnlockCannotReuseProof",
+        "auditFailureRollsBackProofStatusAndRevisionTogether",
+        "supportConsentExpiryAndUuidCaseAreEnforcedAcrossReplicas",
+    }),
     "auth-service:mfaLifecyclePostgresTest": ("com.bf.auth.identity.MfaLifecyclePostgresTest", MFA_DATABASE),
     "auth-service:registrationLifecyclePostgresTest": ("com.bf.auth.identity.RegistrationLifecyclePostgresTest", REGISTRATION),
     "auth-service:identityProvidersTest": ("com.bf.auth.identity.IdentityLifecycleProvidersPostgresTest", PROVIDERS),
@@ -90,7 +119,7 @@ def verify(root, task, started, slice_name, run_id=None):
         total += len(cases)
     if not methods <= discovered:
         raise ValueError("Required identity methods missing")
-    if task == "auth-service:identityProvidersTest":
+    if task in {"auth-service:identityProvidersTest", "auth-service:staffLoginProvidersTest", "auth-service:platformTenantProvidersTest"}:
         if run_id is None or not re.fullmatch("[a-f0-9]{32}", run_id):
             raise ValueError("Owned provider run ID required")
         cleanup_path = Path(root) / "build/qip-d02/providers" / run_id / "process-cleanup.json"

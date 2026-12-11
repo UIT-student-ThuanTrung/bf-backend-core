@@ -94,7 +94,7 @@ function Invoke-AuthIdentity {
             AUTH_TEST_PG_IMAGE_ID=$pgImage.Id;AUTH_TEST_REDIS_IMAGE_ID=$redisImage.Id;
             GRADLE_OPTS=('-Dmaven.repo.local='+ (Join-Path $script:QaRepository 'build/qip-d02/m2'))}
         $tasks=@('auth-service:registrationLifecyclePostgresTest','auth-service:identityProvidersTest')
-        if($Slice -eq 'All'){$tasks=@('auth-service:registrationLifecyclePostgresTest','auth-service:mfaLifecyclePostgresTest','auth-service:identityProvidersTest')}
+        if($Slice -eq 'All'){$tasks=@('auth-service:registrationLifecyclePostgresTest','auth-service:mfaLifecyclePostgresTest','auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest')}
         foreach($task in $tasks){
             $result=Invoke-QaGradle $task $envs (Join-Path $output ($task.Replace(':','-')+'.log')) ([bool]$Online)
             $result.reports=@(Export-QaReports $task $result.startUtc $output $password)

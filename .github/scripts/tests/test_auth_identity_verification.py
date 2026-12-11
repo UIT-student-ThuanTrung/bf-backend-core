@@ -10,6 +10,35 @@ verifier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verifier)
 
 class IdentityXmlVerificationTest(unittest.TestCase):
+    def test_batch_two_providers_require_every_method_and_fresh_cleanup(self):
+        import json
+        import xml.etree.ElementTree as ET
+        for task in ("auth-service:staffLoginProvidersTest", "auth-service:platformTenantProvidersTest"):
+            cls, methods = verifier.TASKS[task]
+            with self.subTest(task=task), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "auth-service/build/test-results" / task.split(":")[1]
+                output.mkdir(parents=True)
+                report = output / "TEST-batch-two.xml"
+                run_id = "c" * 32
+                cleanup = Path(directory) / "build/qip-d02/providers" / run_id / "process-cleanup.json"
+                cleanup.parent.mkdir(parents=True)
+                cleanup.write_text(json.dumps({"runId": run_id, "allStopped": True, "processIds": [1, 2, 3, 4]}))
+                for missing in methods:
+                    node = ET.Element("testsuite", name=cls, tests=str(len(methods)-1), errors="0", failures="0", skipped="0")
+                    for method in methods - {missing}:
+                        ET.SubElement(node, "testcase", name=method+"()", classname=cls)
+                    ET.ElementTree(node).write(report)
+                    with self.assertRaisesRegex(ValueError, "methods missing"):
+                        verifier.verify(directory, task, 0, "All", run_id)
+                node = ET.Element("testsuite", name=cls, tests=str(len(methods)), errors="0", failures="0", skipped="0")
+                for method in methods:
+                    ET.SubElement(node, "testcase", name=method+"()", classname=cls)
+                ET.ElementTree(node).write(report)
+                self.assertEqual(verifier.verify(directory, task, 0, "All", run_id), len(methods))
+                cleanup.unlink()
+                with self.assertRaisesRegex(ValueError, "cleanup evidence missing"):
+                    verifier.verify(directory, task, 0, "All", run_id)
+
     def test_each_staff_scenario_is_required_in_both_provider_slices(self):
         import json
         import xml.etree.ElementTree as ET
