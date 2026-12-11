@@ -15,6 +15,41 @@ verifier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verifier)
 
 class IdentityXmlVerificationTest(unittest.TestCase):
+    def test_batch_two_providers_require_every_method_and_fresh_cleanup(self):
+        import json
+        import xml.etree.ElementTree as ET
+        for task in ("auth-service:staffLoginProvidersTest", "auth-service:platformTenantProvidersTest"):
+            cls, methods = verifier.TASKS[task]
+            with self.subTest(task=task), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "auth-service/build/test-results" / task.split(":")[1]
+                output.mkdir(parents=True)
+                report = output / "TEST-batch-two.xml"
+                run_id = "c" * 32
+                cleanup = Path(directory) / "build/qip-d02/providers" / run_id / "process-cleanup.json"
+                cleanup.parent.mkdir(parents=True)
+                cleanup.write_text(json.dumps({"runId": run_id, "allStopped": True, "processIds": [1, 2, 3, 4]}))
+                for missing in methods:
+                    node = ET.Element("testsuite", name=cls, tests=str(len(methods)-1), errors="0", failures="0", skipped="0")
+                    for method in methods - {missing}:
+                        ET.SubElement(node, "testcase", name=method+"()", classname=cls)
+                    ET.ElementTree(node).write(report)
+                    with self.assertRaisesRegex(ValueError, "methods missing"):
+                        verifier.verify(directory, task, 0, "All", run_id)
+                node = ET.Element("testsuite", name=cls, tests=str(len(methods)), errors="0", failures="0", skipped="0")
+                for method in methods:
+                    ET.SubElement(node, "testcase", name=method+"()", classname=cls)
+                ET.ElementTree(node).write(report)
+                # Shared raw cleanup no longer establishes task attribution. Preserve the
+                # Batch 2 positive/cleanup regression using the CP2 execution receipt protocol.
+                helper = StaffLoginCoverageTest()
+                helper.setUp()
+                self.addCleanup(helper.doCleanups)
+                fixture = helper.emit(task)
+                self.assertEqual(helper.check(fixture), len(methods))
+                (fixture[2].parent / "process-cleanup.json").unlink()
+                with self.assertRaisesRegex(ValueError, "cleanup evidence missing"):
+                    helper.check(fixture)
+
     def test_each_staff_scenario_is_required_in_both_provider_slices(self):
         import json
         import xml.etree.ElementTree as ET
@@ -232,8 +267,9 @@ class StaffLoginCoverageTest(unittest.TestCase):
             evidence.write_text(json.dumps(receipt))
         return result, raw, evidence, started, ended
 
-    def check(self, fixture, task=verifier.STAFF_TASK):
+    def check(self, fixture, task=None):
         _, _, evidence, started, ended = fixture
+        task = task or fixture[0]["task"]
         return verifier.verify(self.root, task, started, "All", self.run, evidence, ended)
 
     @staticmethod
@@ -358,19 +394,21 @@ class StaffLoginCoverageTest(unittest.TestCase):
         return path, ledger
 
     def test_suite_completeness_and_registration_policy(self):
-        for mode, count in [("All", 55), ("Registration", 20)]:
+        for mode, count in [("All", 64), ("Registration", 20)]:
             path, ledger = self.suite(mode)
             self.assertEqual(verifier.verify_suite(self.root, path, mode, self.run), count)
         self.assertNotIn(verifier.STAFF_TASK, verifier.expected_tasks("Registration"))
+        self.assertNotIn(verifier.PLATFORM_TASK, verifier.expected_tasks("Registration"))
         with self.assertRaises(ValueError):
             verifier.verify(self.root, verifier.STAFF_TASK, self.base, "Registration", self.run)
 
     def test_suite_rejects_omitted_task_even_when_all_recorded_tasks_pass(self):
-        path, ledger = self.suite()
-        ledger["tasks"].pop()
-        path.write_text(json.dumps(ledger))
-        with self.assertRaisesRegex(ValueError, "Incomplete"):
-            verifier.verify_suite(self.root, path, "All", self.run)
+        for missing in (verifier.STAFF_TASK, verifier.PLATFORM_TASK):
+            path, ledger = self.suite()
+            ledger["tasks"] = [t for t in ledger["tasks"] if t["task"] != missing]
+            path.write_text(json.dumps(ledger))
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "Incomplete"):
+                verifier.verify_suite(self.root, path, "All", self.run)
         path, ledger = self.suite()
         ledger["tasks"][-1] = ledger["tasks"][-2]
         path.write_text(json.dumps(ledger))
@@ -380,7 +418,7 @@ class StaffLoginCoverageTest(unittest.TestCase):
     def test_suite_rechecks_xml_archives_attribution_and_cleanup(self):
         for alteration in ("validation", "archive", "cleanup", "taskEvidence"):
             path, ledger = self.suite()
-            staff = ledger["tasks"][-1]
+            staff = next(t for t in ledger["tasks"] if t["task"] == verifier.STAFF_TASK)
             if alteration == "validation":
                 staff["validation"] = "NOT_RUN"
             elif alteration == "archive":
@@ -388,7 +426,66 @@ class StaffLoginCoverageTest(unittest.TestCase):
             elif alteration == "cleanup":
                 ledger["cleanup"] = "PENDING"
             else:
-                staff["taskEvidence"] = ledger["tasks"][-2]["taskEvidence"]
+                staff["taskEvidence"] = next(t for t in ledger["tasks"] if t["task"] == "auth-service:identityProvidersTest")["taskEvidence"]
             path.write_text(json.dumps(ledger))
             with self.assertRaises(ValueError):
                 verifier.verify_suite(self.root, path, "All", self.run)
+
+    def test_platform_manifest_pins_every_approved_method(self):
+        import re
+        java = Path(__file__).resolve().parents[3] / "auth-service/src/test/java/com/bf/auth/identity/PlatformTenantProvidersPostgresTest.java"
+        methods = set(re.findall(r"@Test\s+void\s+(\w+)\(", java.read_text(encoding="utf-8")))
+        self.assertEqual(methods, verifier.PLATFORM_TENANTS)
+        self.assertEqual(len(methods), 9)
+        self.assertEqual(self.check(self.emit(verifier.PLATFORM_TASK)), 9)
+        for missing in methods:
+            f = self.emit(verifier.PLATFORM_TASK)
+            def remove(node):
+                node.remove(next(x for x in node if x.get("name") == missing + "()"))
+                node.set("tests", "8")
+            self.rewrite_xml(f, remove)
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "methods missing"):
+                self.check(f)
+
+    def test_platform_report_controls_reject_bad_evidence(self):
+        for fault in ("missing", "class", "stale", "duplicate", "failure", "error", "skipped"):
+            f = self.emit(verifier.PLATFORM_TASK)
+            if fault == "missing":
+                f[1].unlink()
+            elif fault == "stale":
+                os.utime(f[1], (self.base - 1, self.base - 1))
+            else:
+                def corrupt(node):
+                    if fault == "class":
+                        node.set("name", "foreign.Class")
+                    elif fault == "duplicate":
+                        cases = node.findall("testcase")
+                        cases[-1].set("name", cases[0].get("name"))
+                    else:
+                        ET.SubElement(node.find("testcase"), fault)
+                self.rewrite_xml(f, corrupt)
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                self.check(f)
+
+    def test_all_provider_tasks_require_their_own_completed_cleanup(self):
+        tasks = ("auth-service:identityProvidersTest", verifier.STAFF_TASK, verifier.PLATFORM_TASK)
+        for index, task in enumerate(tasks):
+            for fault in ("missing", "unfinished", "run", "borrow-receipt", "borrow-cleanup"):
+                other = self.emit(tasks[(index + 1) % len(tasks)], index=0)
+                f = self.emit(task, index=1)
+                cleanup = f[2].parent / "process-cleanup.json"
+                if fault == "missing":
+                    cleanup.unlink()
+                elif fault == "borrow-receipt":
+                    f[2].write_bytes(other[2].read_bytes())
+                elif fault == "borrow-cleanup":
+                    borrowed = other[2].parent / "process-cleanup.json"
+                    cleanup.write_bytes(borrowed.read_bytes())
+                    os.utime(cleanup, (self.base + 2, self.base + 2))
+                else:
+                    data = json.loads(cleanup.read_text())
+                    data["allStopped" if fault == "unfinished" else "runId"] = False if fault == "unfinished" else "d" * 32
+                    cleanup.write_text(json.dumps(data))
+                    os.utime(cleanup, (f[3] + 2, f[3] + 2))
+                with self.subTest(task=task, fault=fault), self.assertRaises(ValueError):
+                    self.check(f)

@@ -23,16 +23,18 @@ dependencies {
 }
 
 // Batch 2 reuses the owned identity fixture and actual packaged Auth/Gateway replicas.
-tasks.register('staffLoginProvidersTest', Test) {
+['staffLoginProvidersTest': 'com.bf.auth.identity.StaffLoginProvidersPostgresTest',
+ 'platformTenantProvidersTest': 'com.bf.auth.identity.PlatformTenantProvidersPostgresTest'].each { taskName, testClass ->
+tasks.register(taskName, Test) {
     group = 'verification'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
-    filter { includeTestsMatching 'com.bf.auth.identity.StaffLoginProvidersPostgresTest' }
+    filter { includeTestsMatching testClass }
     failOnNoDiscoveredTests = true
     maxParallelForks = 1
     outputs.upToDateWhen { false }
-    outputs.doNotCacheIf('Login evidence must be fresh') { true }
+    outputs.doNotCacheIf('Batch 2 provider evidence must be fresh') { true }
     dependsOn ':auth-service:bootJar', ':api-gateway:bootJar'
     doFirst {
         if (!(System.getenv('BF_QA_RUN_ID') ==~ /[a-f0-9]{32}/)
@@ -42,9 +44,10 @@ tasks.register('staffLoginProvidersTest', Test) {
     }
     afterSuite { descriptor, result ->
         if (descriptor.parent == null && (result.testCount == 0 || result.failedTestCount != 0 || result.skippedTestCount != 0)) {
-            throw new GradleException('Staff login verification requires zero failures/skips.')
+            throw new GradleException('Batch 2 verification requires zero failures/skips.')
         }
     }
+}
 }
 
 tasks.named('test') {

@@ -54,7 +54,7 @@ print(json.dumps({mode:{t:[v.TASKS[t][0],sorted(v.TASKS[t][1] | (v.MFA_PROVIDERS
     if ($LASTEXITCODE -ne 0) { throw 'Cannot load verifier fixture manifest.' }
     $script:GuardManifest = $manifest | ConvertFrom-Json -AsHashtable
     $script:GuardCalls = @()
-    $script:SkipStaffCleanup = $false
+    $script:OmitCleanupTask = $null
     # Synthetic task intervals use a deterministic clock; filesystem mtime may be
     # coarser than UtcNow on Linux. Real acceptance freshness checks stay unchanged.
     $script:GuardClock = [DateTime]::UtcNow.AddMinutes(-10)
@@ -87,10 +87,10 @@ print(json.dumps({mode:{t:[v.TASKS[t][0],sorted(v.TASKS[t][1] | (v.MFA_PROVIDERS
         $xmlPath = Join-Path $directory ('TEST-'+$entry[0]+'.xml')
         $doc.Save($xmlPath)
         (Get-Item -LiteralPath $xmlPath).LastWriteTimeUtc = $startedAt.AddSeconds(1)
-        if ($Task -in @('auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest')) {
+        if ($Task -in @('auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest')) {
             $cleanup = Join-Path $script:QaRepository ('build/qip-d02/providers/'+$Environment.BF_QA_RUN_ID+'/process-cleanup.json')
             if (Test-Path -LiteralPath $cleanup) { throw 'Previous provider cleanup was not consumed before launch.' }
-            if (-not ($script:SkipStaffCleanup -and $Task -eq 'auth-service:staffLoginProvidersTest')) {
+            if ($script:OmitCleanupTask -ne $Task) {
                 New-Item -ItemType Directory -Path (Split-Path $cleanup -Parent) -Force | Out-Null
                 [IO.File]::WriteAllText($cleanup,(@{runId=$Environment.BF_QA_RUN_ID;allStopped=$true;processIds=@(1,2,3,4)} | ConvertTo-Json))
                 (Get-Item -LiteralPath $cleanup).LastWriteTimeUtc = $startedAt.AddSeconds(2)
@@ -113,7 +113,7 @@ print(json.dumps({mode:{t:[v.TASKS[t][0],sorted(v.TASKS[t][1] | (v.MFA_PROVIDERS
         if ($ledger.status -ne 'PASS' -or
             ($script:GuardCalls -join ',') -cne ((& $savedTasks $mode) -join ',')) { throw 'Harness task routing differs.' }
         if ($mode -eq 'All') {
-            foreach ($task in @('auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest')) {
+            foreach ($task in @('auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest')) {
                 if (-not (Test-Path -LiteralPath (Join-Path $output ('evidence/'+$task.Replace(':','-')+'/process-cleanup.json')))) {
                     throw 'Task-specific cleanup archive missing.'
                 }
@@ -121,31 +121,36 @@ print(json.dumps({mode:{t:[v.TASKS[t][0],sorted(v.TASKS[t][1] | (v.MFA_PROVIDERS
         }
         $guardChecks++
     }
-    # Simulate the original bug: every scheduled task passes but staff was omitted.
+    # All remaining tasks passing must never hide either omitted provider task.
     $Slice = 'All'
-    function Get-AuthIdentityTasks([string]$Mode) {
-        return @('auth-service:registrationLifecyclePostgresTest','auth-service:mfaLifecyclePostgresTest','auth-service:identityProvidersTest')
+    foreach ($missing in @('auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest')) {
+        $script:GuardOmittedTask = $missing
+        function Get-AuthIdentityTasks([string]$Mode) {
+            return @(& $savedTasks $Mode | Where-Object { $_ -ne $script:GuardOmittedTask })
+        }
+        $ledger = New-GuardLedger
+        $output = Join-Path $testRoot ('results/'+$ledger.runId)
+        New-Item -ItemType Directory -Path $output -Force | Out-Null
+        Invoke-AuthIdentityTasks @{BF_QA_RUN_ID=$ledger.runId} $output 'synthetic-fixture-password' $ledger
+        $rejected = $false
+        try { Complete-AuthIdentitySuite $ledger $output } catch { $rejected = $true }
+        if (-not $rejected -or $ledger.status -ne 'FAILED') { throw ('Suite accepted missing task: '+$missing) }
+        $guardChecks++
     }
-    $ledger = New-GuardLedger
-    $output = Join-Path $testRoot ('results/'+$ledger.runId)
-    New-Item -ItemType Directory -Path $output -Force | Out-Null
-    Invoke-AuthIdentityTasks @{BF_QA_RUN_ID=$ledger.runId} $output 'synthetic-fixture-password' $ledger
-    $rejected = $false
-    try { Complete-AuthIdentitySuite $ledger $output } catch { $rejected = $true }
-    if (-not $rejected -or $ledger.status -ne 'FAILED') { throw 'Suite accepted missing staff task.' }
-    $guardChecks++
     Set-Item Function:Get-AuthIdentityTasks -Value $savedTasks
-    $script:SkipStaffCleanup = $true
-    $ledger = New-GuardLedger
-    $output = Join-Path $testRoot ('results/'+$ledger.runId)
-    New-Item -ItemType Directory -Path $output -Force | Out-Null
-    $rejected = $false
-    try { Invoke-AuthIdentityTasks @{BF_QA_RUN_ID=$ledger.runId} $output 'synthetic-fixture-password' $ledger } catch {
-        if ($_.Exception.Message -notmatch 'Fresh provider cleanup evidence missing') { throw }
-        $rejected = $true
+    foreach ($missing in @('auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest')) {
+        $script:OmitCleanupTask = $missing
+        $ledger = New-GuardLedger
+        $output = Join-Path $testRoot ('results/'+$ledger.runId)
+        New-Item -ItemType Directory -Path $output -Force | Out-Null
+        $rejected = $false
+        try { Invoke-AuthIdentityTasks @{BF_QA_RUN_ID=$ledger.runId} $output 'synthetic-fixture-password' $ledger } catch {
+            if ($_.Exception.Message -notmatch 'Fresh provider cleanup evidence missing') { throw }
+            $rejected = $true
+        }
+        if (-not $rejected) { throw ('Task borrowed preceding provider cleanup: '+$missing) }
+        $guardChecks++
     }
-    if (-not $rejected) { throw 'Staff task borrowed the preceding provider cleanup.' }
-    $guardChecks++
     Write-Output ("Auth identity harness execution controls: "+$guardChecks+" PASS (synthetic evidence)")
 } finally {
     $script:QaRepository = $savedRepository

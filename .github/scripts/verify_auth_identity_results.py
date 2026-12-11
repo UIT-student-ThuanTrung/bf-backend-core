@@ -79,7 +79,20 @@ STAFF_LOGIN = {
     "missingWorkingBranchNeverIssuesAccessOrRefreshCredentials",
 }
 STAFF_TASK = "auth-service:staffLoginProvidersTest"
-PROVIDER_TASKS = {"auth-service:identityProvidersTest", STAFF_TASK}
+PLATFORM_TASK = "auth-service:platformTenantProvidersTest"
+PLATFORM_TENANTS = {
+    "auditFailureRollsBackProofStatusAndRevisionTogether",
+    "concurrentConfirmationHasOneEffectAndUnlockCannotReuseProof",
+    "expiredAndRevisionStaleProofsCannotChangeTenant",
+    "expiryIsRecheckedAfterWaitingForTenantLock",
+    "managementRequiresCompletedMfaAndDeniesTenantRoles",
+    "planChangeWaitingForTenantLockCannotUndoACommittedSuspension",
+    "proofBindsActorTenantStatusExactReasonAndExpiresInFiveMinutes",
+    "searchDetailAndMetricsExposeNoCredentials",
+    "supportConsentExpiryAndUuidCaseAreEnforcedAcrossReplicas",
+}
+TASKS[PLATFORM_TASK] = ("com.bf.auth.identity.PlatformTenantProvidersPostgresTest", PLATFORM_TENANTS)
+PROVIDER_TASKS = {"auth-service:identityProvidersTest", STAFF_TASK, PLATFORM_TASK}
 TASKS[STAFF_TASK] = ("com.bf.auth.identity.StaffLoginProvidersPostgresTest", STAFF_LOGIN)
 
 
@@ -88,7 +101,7 @@ def expected_tasks(slice_name):
         return ["auth-service:registrationLifecyclePostgresTest", "auth-service:identityProvidersTest"]
     if slice_name == "All":
         return ["auth-service:registrationLifecyclePostgresTest", "auth-service:mfaLifecyclePostgresTest",
-                "auth-service:identityProvidersTest", STAFF_TASK]
+                "auth-service:identityProvidersTest", STAFF_TASK, PLATFORM_TASK]
     raise ValueError("Unknown identity slice")
 
 
@@ -153,10 +166,12 @@ def verify(root, task, started, slice_name, run_id=None, evidence=None, ended=No
         raise ValueError("Required identity methods missing")
     if task == STAFF_TASK and discovered != methods:
         raise ValueError("Unexpected staff login methods")
+    if task == PLATFORM_TASK and discovered != methods:
+        raise ValueError("Unexpected platform tenant methods")
     if task in PROVIDER_TASKS:
         if evidence is None:
-            if task == STAFF_TASK:
-                raise ValueError("Task-attributed staff cleanup evidence required")
+            if task in {STAFF_TASK, PLATFORM_TASK}:
+                raise ValueError("Task-attributed provider cleanup evidence required")
             cleanup_path = Path(root) / "build/qip-d02/providers" / run_id / "process-cleanup.json" if run_id else Path(root) / "missing"
             verify_cleanup(cleanup_path, started, run_id, ended)
         else:
@@ -210,7 +225,7 @@ def verify_suite(root, ledger_path, slice_name, run_id):
             if hashlib.sha256(archive.read_bytes()).hexdigest() != report.get("archiveSha256"):
                 raise ValueError("Archived identity report differs")
         total += count
-    if total != (55 if slice_name == "All" else 20):
+    if total != (64 if slice_name == "All" else 20):
         raise ValueError("Unexpected identity suite discovery")
     return total
 
