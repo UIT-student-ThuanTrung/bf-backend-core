@@ -20,6 +20,8 @@ import com.bf.common.dto.ApiResponse;
 import com.bf.common.multitenancy.TenantContextHolder;
 
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 
@@ -130,10 +132,16 @@ public class PlatformTenantController {
                     "Step one. Returns a single-use five-minute proof bound to the authenticated"
                         + " SUPER_ADMIN, tenant, target status and exact reason. No tenant status"
                         + " changes at this step.")
-    @ApiResponses(
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(
-                    responseCode = "409",
-                    description = "Tenant is not ACTIVE"))
+    @ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                responseCode = "200", description = "Tenant lock confirmation prepared"),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                responseCode = "409",
+                description = "Tenant is not ACTIVE",
+                content = @Content(
+                        mediaType = "application/json",
+                        schema = @Schema(implementation = ApiResponse.class)))
+    })
     @PostMapping("/{tenantId:[0-9a-fA-F\\-]{36}}/prepare-lock")
     public ResponseEntity<ApiResponse<TenantLockPreparationResponse>> prepareTenantLock(
             @PathVariable UUID tenantId,
@@ -158,10 +166,16 @@ public class PlatformTenantController {
                     "ACTIVE to SUSPENDED/INACTIVE requires lockProof from prepare-lock. Missing,"
                         + " expired, mismatched or stale proofs return 409 without status, revision"
                         + " or audit mutation. Exact committed no-op retries remain idempotent.")
-    @ApiResponses(
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(
-                    responseCode = "409",
-                    description = "Tenant lock confirmation required or proof invalid"))
+    @ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                responseCode = "200", description = "Tenant status updated"),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(
+                responseCode = "409",
+                description = "Tenant lock confirmation required or proof invalid",
+                content = @Content(
+                        mediaType = "application/json",
+                        schema = @Schema(implementation = ApiResponse.class)))
+    })
     @PutMapping("/{tenantId:[0-9a-fA-F\\-]{36}}/status")
     public ResponseEntity<ApiResponse<TenantPlatformSummaryResponse>> updateTenantStatus(
             @PathVariable UUID tenantId,
