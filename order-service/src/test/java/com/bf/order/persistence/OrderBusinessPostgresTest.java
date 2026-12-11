@@ -250,12 +250,24 @@ class OrderBusinessPostgresTest {
         var payment = new PaymentInput("CASH", ready.order().balanceDue(), null);
         var barrier = new CountDownLatch(1);
         try (var pool = Executors.newFixedThreadPool(3)) {
-            var pay = pool.submit(() -> { barrier.await(); return lifecycleHttp(id, "pay", ready.order().version(), "race-pay", payment, scope); });
-            var release = pool.submit(() -> { barrier.await(); return lifecycleHttp(id, "release-table", ready.order().version(), "race-release", null, scope); });
+            var pay = pool.submit(() -> {
+                barrier.await();
+                return lifecycleHttp(id, "pay", ready.order().version(), "race-pay", payment, scope);
+            });
+            var release = pool.submit(() -> {
+                barrier.await();
+                return lifecycleHttp(
+                        id, "release-table", ready.order().version(), "race-release", null, scope);
+            });
             var create = pool.submit(() -> {
                 barrier.await();
-                try { create(table); return 201; }
-                catch (OrderFailure failure) { assertThat(failure.code()).isEqualTo("ORDER_OR_TABLE_ALREADY_CLAIMED"); return 409; }
+                try {
+                    create(table);
+                    return 201;
+                } catch (OrderFailure failure) {
+                    assertThat(failure.code()).isEqualTo("ORDER_OR_TABLE_ALREADY_CLAIMED");
+                    return 409;
+                }
             });
             barrier.countDown();
             int payStatus = pay.get(15, TimeUnit.SECONDS).statusCode();
@@ -271,7 +283,9 @@ class OrderBusinessPostgresTest {
                 assertThat(current.order().holdsTable()).isTrue();
                 lifecycleResult(lifecycleHttp(id, "release-table", current.version(), "race-release-retry", null, scope));
             }
-            if (createStatus == 409) create(table);
+            if (createStatus == 409) {
+                create(table);
+            }
             assertThat(root.queryForObject("SELECT count(*) FROM " + schema
                     + ".orders WHERE table_id=? AND holds_table", Integer.class, table)).isEqualTo(1);
             assertThat(count("order_payments")).isEqualTo(1);
@@ -379,7 +393,9 @@ class OrderBusinessPostgresTest {
         final UUID recipe1 = UUID.randomUUID(), recipe2 = UUID.randomUUID();
 
         void available() {
-            if (unavailable) throw new OrderFailure(503, "DEPENDENCY_UNAVAILABLE");
+            if (unavailable) {
+                throw new OrderFailure(503, "DEPENDENCY_UNAVAILABLE");
+            }
         }
 
         public Order.OpenShift verifyShift(UUID id) {
@@ -448,8 +464,9 @@ class OrderBusinessPostgresTest {
                 || !url.matches(
                         "jdbc:postgresql://(127[.]0[.]0[.]1|localhost):[0-9]+/order_us19_test")
                 || user == null
-                || password == null)
+                || password == null) {
             throw new IllegalStateException("Isolated Order QA configuration required");
+        }
         var config = new HikariConfig();
         config.setJdbcUrl(url);
         config.setUsername(user);
@@ -611,12 +628,16 @@ class OrderBusinessPostgresTest {
 
     @AfterAll
     static void cleanup() {
-        if (app != null) app.close();
+        if (app != null) {
+            app.close();
+        }
         if (root != null && schema != null) {
             root.execute("DROP SCHEMA IF EXISTS " + schema + " CASCADE");
             root.execute("DROP ROLE IF EXISTS " + role);
         }
-        if (admin != null) admin.close();
+        if (admin != null) {
+            admin.close();
+        }
     }
 
     static <T> T as(OrderScope s, Supplier<T> work) {
@@ -671,14 +692,30 @@ class OrderBusinessPostgresTest {
         assertThat(jdbc.queryForObject("SELECT current_user", String.class)).isEqualTo(role);
         app.getBean(OrderDatabaseRoleGuard.class).verify();
         app.getBean(OrderSchemaGuard.class).verify();
-        assertThat(
-                        root.queryForObject(
-                                "SELECT count(*) FROM pg_class c JOIN pg_namespace n ON"
-                                    + " n.oid=c.relnamespace WHERE n.nspname=? AND c.relrowsecurity"
-                                    + " AND c.relforcerowsecurity",
-                                Integer.class,
-                                schema))
-                .isEqualTo(14);
+        var protectedTables = root.queryForList(
+                "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace"
+                        + " WHERE n.nspname=? AND c.relrowsecurity AND c.relforcerowsecurity",
+                String.class,
+                schema);
+        assertThat(protectedTables).containsExactlyInAnyOrder(
+                "orders",
+                "order_table_epochs",
+                "order_items",
+                "order_send_batches",
+                "order_send_parts",
+                "order_operations",
+                "order_outbox",
+                "order_queue_counters",
+                "order_contacts",
+                "order_contact_audit",
+                "order_discounts",
+                "order_line_discounts",
+                "order_service_fees",
+                "order_payments",
+                "order_vietqr_sessions",
+                "order_vietqr_requests",
+                "order_vietqr_transfers",
+                "order_refunds");
     }
 
     @Test
@@ -702,7 +739,7 @@ class OrderBusinessPostgresTest {
         var gate = new CountDownLatch(1);
         try (var pool = Executors.newFixedThreadPool(2)) {
             var tasks = new ArrayList<Future<Boolean>>();
-            for (int i = 0; i < 2; i++)
+            for (int i = 0; i < 2; i++) {
                 tasks.add(
                         pool.submit(
                                 () -> {
@@ -716,6 +753,7 @@ class OrderBusinessPostgresTest {
                                         return false;
                                     }
                                 }));
+            }
             gate.countDown();
             int successes =
                     (tasks.get(0).get(20, TimeUnit.SECONDS) ? 1 : 0)
@@ -1003,8 +1041,9 @@ class OrderBusinessPostgresTest {
                 scope,
                 () -> {
                     OrderOutbox.Leased leased;
-                    while ((leased = worker.claim()) != null)
+                    while ((leased = worker.claim()) != null) {
                         worker.complete(leased, "DEPENDENCY_UNAVAILABLE");
+                    }
                     var operation = service.operation(sent.order().orderId(), sent.operationId());
                     assertThat(operation.status()).isEqualTo("ATTENTION_REQUIRED");
                     assertThat(operation.deliveries())
@@ -1043,7 +1082,7 @@ class OrderBusinessPostgresTest {
                                                                             .items()
                                                                             .getFirst()
                                                                             .orderItemId())))));
-            for (var request : requests)
+            for (var request : requests) {
                 mvc.perform(
                                 request.header("X-Internal-Secret", "qa-business-gateway")
                                         .header("X-Tenant-Id", other.tenantId())
@@ -1055,6 +1094,7 @@ class OrderBusinessPostgresTest {
                                         .contentType("application/json"))
                         .andExpect(status().isNotFound())
                         .andExpect(jsonPath("$.errors.errorCode").value("RESOURCE_NOT_FOUND"));
+            }
         }
         assertThat(count("order_items")).isEqualTo(1);
         assertThat(count("order_operations")).isEqualTo(3);
@@ -1110,11 +1150,13 @@ class OrderBusinessPostgresTest {
     void manyDevicesAllocateUniqueDailyNumbersAtomically() throws Exception {
         try (var pool = Executors.newFixedThreadPool(4)) {
             var futures = new ArrayList<Future<Result>>();
-            for (int i = 0; i < 12; i++)
+            for (int i = 0; i < 12; i++) {
                 futures.add(pool.submit(() -> takeaway(UUID.randomUUID())));
+            }
             var numbers = new HashSet<String>();
-            for (var future : futures)
+            for (var future : futures) {
                 numbers.add(future.get(30, TimeUnit.SECONDS).order().queueNo());
+            }
             assertThat(numbers).hasSize(12).contains("001", "012");
         }
         assertThat(count("orders")).isEqualTo(12);
@@ -1484,7 +1526,7 @@ class OrderBusinessPostgresTest {
                                 .header("X-User-Role", "CASHIER"))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Cache-Control", "no-store"));
-        for (String role : List.of("WAITER", "KITCHEN"))
+        for (String role : List.of("WAITER", "KITCHEN")) {
             mvc.perform(
                             get(path)
                                     .header("X-Internal-Secret", "qa-business-gateway")
@@ -1493,6 +1535,7 @@ class OrderBusinessPostgresTest {
                                     .header("X-User-Id", actor)
                                     .header("X-User-Role", role))
                     .andExpect(status().isForbidden());
+        }
         mvc.perform(
                         put(path)
                                 .header("X-Internal-Secret", "qa-business-gateway")
@@ -1510,7 +1553,7 @@ class OrderBusinessPostgresTest {
                         new OrderScope(
                                 UUID.randomUUID(), branch, actor, OrderScope.Role.CASHIER))) {
             for (var request :
-                    List.of(get(path), put(path).content("{\"name\":\"khác\"}"), delete(path)))
+                    List.of(get(path), put(path).content("{\"name\":\"khác\"}"), delete(path))) {
                 mvc.perform(
                                 request.header("X-Internal-Secret", "qa-business-gateway")
                                         .header("X-Tenant-Id", other.tenantId())
@@ -1520,6 +1563,7 @@ class OrderBusinessPostgresTest {
                                         .header("If-Match", "\"1\"")
                                         .contentType("application/json"))
                         .andExpect(status().isNotFound());
+            }
         }
         assertThat(count("order_contacts")).isEqualTo(1);
     }
@@ -1541,7 +1585,8 @@ class OrderBusinessPostgresTest {
             root.update(
                     "INSERT INTO "
                             + upgrade
-                            + ".orders(order_id,tenant_id,branch_id,shift_id,table_id,source,status,holds_table,claim_epoch,version,created_by,created_at)"
+                            + ".orders(order_id,tenant_id,branch_id,shift_id,table_id,source,status,"
+                            + "holds_table,claim_epoch,version,created_by,created_at)"
                             + " VALUES(?,?,?,?,?,'POS','DRAFT',true,1,0,?,CURRENT_TIMESTAMP)",
                     id,
                     tenant,
@@ -1557,11 +1602,12 @@ class OrderBusinessPostgresTest {
                                                     UUID.randomUUID(),
                                                     new BigDecimal("108000"),
                                                     new BigDecimal("8")))));
-            for (String status : List.of("PENDING", "PAID"))
+            for (String status : List.of("PENDING", "PAID")) {
                 root.update(
                         "INSERT INTO "
                                 + upgrade
-                                + ".orders(order_id,tenant_id,branch_id,shift_id,table_id,source,status,holds_table,claim_epoch,version,created_by,created_at,paid_snapshot)"
+                                + ".orders(order_id,tenant_id,branch_id,shift_id,table_id,source,status,"
+                                + "holds_table,claim_epoch,version,created_by,created_at,paid_snapshot)"
                                 + " VALUES(?,?,?,?,?,'POS',?,true,1,3,?,CURRENT_TIMESTAMP,?::jsonb)",
                         UUID.randomUUID(),
                         tenant,
@@ -1571,6 +1617,7 @@ class OrderBusinessPostgresTest {
                         status,
                         actor,
                         status.equals("PAID") ? financial : null);
+            }
             String event = "{\"eventId\":\"" + UUID.randomUUID() + "\",\"legacy\":true}";
             root.update(
                     "INSERT INTO "
@@ -1678,7 +1725,7 @@ class OrderBusinessPostgresTest {
                                 shift,
                                 null,
                                 Order.Source.WAITER_TABLET,
-                                Order.Type.TAKEAWAY)))
+                                Order.Type.TAKEAWAY))) {
             assertThatThrownBy(
                             () ->
                                     as(
@@ -1687,6 +1734,7 @@ class OrderBusinessPostgresTest {
                                                     service.create(
                                                             UUID.randomUUID().toString(), input)))
                     .hasMessage("INVALID_ORDER_TYPE_TABLE");
+        }
         assertThat(count("orders")).isZero();
         assertThat(count("order_queue_counters")).isZero();
         assertThat(owners.tableCalls).hasValue(0);
