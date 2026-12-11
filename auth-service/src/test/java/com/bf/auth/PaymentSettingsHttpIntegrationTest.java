@@ -105,8 +105,8 @@ class PaymentSettingsHttpIntegrationTest {
     static void installMigration(@Autowired JdbcTemplate jdbc, @Autowired DataSource dataSource) {
         jdbc.execute("DROP TABLE branch_payment_settings");
         new ResourceDatabasePopulator(
-                new ClassPathResource("db/migration/V15__branch_payment_settings.sql"),
-                new ClassPathResource("db/migration/V16__vietqr_verification.sql"))
+                new ClassPathResource("db/migration/V17__branch_payment_settings.sql"),
+                new ClassPathResource("db/migration/V18__vietqr_verification.sql"))
                 .execute(dataSource);
     }
 
