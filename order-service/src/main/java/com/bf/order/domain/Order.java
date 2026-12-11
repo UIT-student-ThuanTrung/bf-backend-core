@@ -58,8 +58,9 @@ public final class Order {
             Objects.requireNonNull(optionItemId);
             if (priceDeltaSnapshot == null
                     || priceDeltaSnapshot.scale() > 0
-                    || priceDeltaSnapshot.abs().compareTo(new BigDecimal("999999999999")) > 0)
+                    || priceDeltaSnapshot.abs().compareTo(new BigDecimal("999999999999")) > 0) {
                 throw new OrderFailure(400, "INVALID_OPTION_PRICE");
+            }
         }
     }
 
@@ -102,20 +103,24 @@ public final class Order {
             Objects.requireNonNull(variantId);
             Objects.requireNonNull(prepAreaId);
             Objects.requireNonNull(verifiedAt);
-            if (revision == null || revision.isBlank())
+            if (revision == null || revision.isBlank()) {
                 throw new OrderFailure(503, "QUOTE_REVISION_REQUIRED");
+            }
             unitPriceSnapshot = VatCalculator.money(unitPriceSnapshot);
-            if (unitPriceSnapshot.precision() > 12)
+            if (unitPriceSnapshot.precision() > 12) {
                 throw new OrderFailure(400, "PRICE_PRECISION_EXCEEDED");
+            }
             // Product.vatRate uses percentage points; supported values come from Analysis v3.0.
             if (vatRate == null
                     || !Set.of("0", "5", "8", "10")
-                            .contains(vatRate.stripTrailingZeros().toPlainString()))
+                            .contains(vatRate.stripTrailingZeros().toPlainString())) {
                 throw new OrderFailure(503, "VAT_CONFIGURATION_REQUIRED");
+            }
             vatRate = vatRate.stripTrailingZeros();
             options = List.copyOf(options);
-            if (options.stream().map(Option::optionItemId).distinct().count() != options.size())
+            if (options.stream().map(Option::optionItemId).distinct().count() != options.size()) {
                 throw new OrderFailure(400, "DUPLICATE_OPTION");
+            }
             VatCalculator.money(
                     unitPriceSnapshot.add(
                             options.stream()
@@ -166,9 +171,12 @@ public final class Order {
             Objects.requireNonNull(status);
             Objects.requireNonNull(createdBy);
             Objects.requireNonNull(createdAt);
-            if (quantity < 1) throw new OrderFailure(400, "INVALID_QUANTITY");
-            if (note != null && note.codePointCount(0, note.length()) > 200)
+            if (quantity < 1) {
+                throw new OrderFailure(400, "INVALID_QUANTITY");
+            }
+            if (note != null && note.codePointCount(0, note.length()) > 200) {
                 throw new OrderFailure(400, "NOTE_TOO_LONG");
+            }
             quote.gross(quantity);
         }
 
@@ -190,7 +198,9 @@ public final class Order {
             Objects.requireNonNull(ticketId);
             Objects.requireNonNull(prepAreaId);
             Objects.requireNonNull(references);
-            if (quantity < 1) throw new OrderFailure(400, "INVALID_QUANTITY");
+            if (quantity < 1) {
+                throw new OrderFailure(400, "INVALID_QUANTITY");
+            }
         }
     }
 
@@ -204,7 +214,9 @@ public final class Order {
             Objects.requireNonNull(committedAt);
             parts = List.copyOf(parts);
             Objects.requireNonNull(financialSnapshot);
-            if (parts.isEmpty()) throw new OrderFailure(400, "EMPTY_SEND");
+            if (parts.isEmpty()) {
+                throw new OrderFailure(400, "EMPTY_SEND");
+            }
         }
     }
 
@@ -213,7 +225,9 @@ public final class Order {
             if (shiftId == null
                     || !tenant.equals(tenantId)
                     || !branch.equals(branchId)
-                    || !"OPEN".equals(status)) throw OrderFailure.conflict("INVALID_OPEN_SHIFT");
+                    || !"OPEN".equals(status)) {
+                throw OrderFailure.conflict("INVALID_OPEN_SHIFT");
+            }
         }
     }
 
@@ -307,8 +321,9 @@ public final class Order {
         this.shiftId = shift.shiftId();
         this.orderType = Objects.requireNonNull(type);
         if (type == Type.DINE_IN && tableId == null
-                || type == Type.TAKEAWAY && (tableId != null || source != Source.POS))
+                || type == Type.TAKEAWAY && (tableId != null || source != Source.POS)) {
             throw new OrderFailure(400, "INVALID_ORDER_TYPE_TABLE");
+        }
         this.tableId = tableId;
         this.createdBy = Objects.requireNonNull(actor);
         this.createdAt = Objects.requireNonNull(now);
@@ -365,8 +380,9 @@ public final class Order {
         if (orderType != Type.TAKEAWAY
                 || queueNo != null
                 || number == null
-                || !number.matches("[0-9]{3,10}"))
+                || !number.matches("[0-9]{3,10}")) {
             throw OrderFailure.conflict("QUEUE_ALREADY_ASSIGNED_OR_INVALID");
+        }
         queueNo = number;
         queueContext = Objects.requireNonNull(context);
     }
@@ -465,7 +481,9 @@ public final class Order {
                         type);
         order.status = Objects.requireNonNull(status);
         order.holdsTable = holds;
-        for (var item : items) order.items.put(item.orderItemId(), item);
+        for (var item : items) {
+            order.items.put(item.orderItemId(), item);
+        }
         order.batches.addAll(batches);
         order.paidSnapshot = paidSnapshot;
         order.queueNo = queueNo;
@@ -514,7 +532,9 @@ public final class Order {
                         queueContext);
         order.orderDiscount = orderDiscount;
         if (lineDiscounts != null) {
-            for (var ld : lineDiscounts) order.lineDiscounts.put(ld.orderItemId(), ld);
+            for (var ld : lineDiscounts) {
+                order.lineDiscounts.put(ld.orderItemId(), ld);
+            }
         }
         order.serviceFee = serviceFee;
         if (payments != null) {
@@ -559,7 +579,9 @@ public final class Order {
     }
 
     public VatCalculator.Snapshot totals() {
-        if (paidSnapshot != null) return paidSnapshot;
+        if (paidSnapshot != null) {
+            return paidSnapshot;
+        }
         var activeItems =
                 items.values().stream().filter(i -> i.status() != Progress.CANCELLED).toList();
         if (lineDiscounts.isEmpty() && orderDiscount == null) {
@@ -590,8 +612,9 @@ public final class Order {
 
     public void add(Item item) {
         requireFinancialEdit();
-        if (item.status() != Progress.DRAFT || items.containsKey(item.orderItemId()))
+        if (item.status() != Progress.DRAFT || items.containsKey(item.orderItemId())) {
             throw OrderFailure.conflict("INVALID_DRAFT_ITEM");
+        }
         var all = new ArrayList<>(items.values());
         all.add(item);
         VatCalculator.calculate(
@@ -609,8 +632,9 @@ public final class Order {
     public void replace(Item item) {
         requireFinancialEdit();
         var old = requireItem(item.orderItemId());
-        if (old.status() != Progress.DRAFT || item.status() != Progress.DRAFT)
+        if (old.status() != Progress.DRAFT || item.status() != Progress.DRAFT) {
             throw OrderFailure.conflict("SENT_ITEM_IMMUTABLE");
+        }
         var replacement =
                 new Item(
                         item.orderItemId(),
@@ -636,8 +660,9 @@ public final class Order {
 
     public void remove(UUID itemId) {
         requireFinancialEdit();
-        if (requireItem(itemId).status() != Progress.DRAFT)
+        if (requireItem(itemId).status() != Progress.DRAFT) {
             throw OrderFailure.conflict("SENT_ITEM_IMMUTABLE");
+        }
         items.remove(itemId);
     }
 
@@ -659,21 +684,30 @@ public final class Order {
             Map<UUID, RecipeReferenceSet> references,
             Map<UUID, UUID> resolvedPrepAreas,
             Instant now) {
-        if (status != Status.DRAFT && status != Status.PENDING && status != Status.PAID)
+        if (status != Status.DRAFT && status != Status.PENDING && status != Status.PAID) {
             throw OrderFailure.conflict("ORDER_NOT_SENDABLE");
-        if (selected == null || selected.isEmpty()) throw new OrderFailure(400, "EMPTY_SEND");
-        if (batches.stream().anyMatch(b -> b.batchId().equals(batchId)))
+        }
+        if (selected == null || selected.isEmpty()) {
+            throw new OrderFailure(400, "EMPTY_SEND");
+        }
+        if (batches.stream().anyMatch(b -> b.batchId().equals(batchId))) {
             throw OrderFailure.conflict("DUPLICATE_BATCH");
+        }
         Map<UUID, UUID> prepAreaOverrides = resolvedPrepAreas != null ? resolvedPrepAreas : Map.of();
         var tickets = new HashMap<UUID, UUID>();
         var parts = new ArrayList<Part>();
         for (UUID itemId : selected.stream().sorted().toList()) {
             var item = requireItem(itemId);
-            if (item.status() != Progress.DRAFT) throw OrderFailure.conflict("ITEM_ALREADY_SENT");
-            if (!item.quote().sameSale(verified.get(itemId)))
+            if (item.status() != Progress.DRAFT) {
+                throw OrderFailure.conflict("ITEM_ALREADY_SENT");
+            }
+            if (!item.quote().sameSale(verified.get(itemId))) {
                 throw OrderFailure.conflict("PRICE_CONFIRMATION_REQUIRED");
+            }
             var refs = references.get(itemId);
-            if (refs == null) throw new OrderFailure(503, "RECIPE_REFERENCE_REQUIRED");
+            if (refs == null) {
+                throw new OrderFailure(503, "RECIPE_REFERENCE_REQUIRED");
+            }
             refs.requireSelection(
                     item.quote().variantId(),
                     item.quote().options().stream().map(Option::optionItemId).toList());
@@ -714,7 +748,9 @@ public final class Order {
                             item.createdAt()));
         }
         batches.add(batch);
-        if (status == Status.DRAFT) status = Status.PENDING;
+        if (status == Status.DRAFT) {
+            status = Status.PENDING;
+        }
         return batch;
     }
 
@@ -724,7 +760,9 @@ public final class Order {
                 item.status() == Progress.QUEUED && next == Progress.IN_PROGRESS
                         || item.status() == Progress.IN_PROGRESS && next == Progress.DONE
                         || item.status() == Progress.DONE && next == Progress.SERVED;
-        if (!allowed) throw OrderFailure.conflict("INVALID_KITCHEN_TRANSITION");
+        if (!allowed) {
+            throw OrderFailure.conflict("INVALID_KITCHEN_TRANSITION");
+        }
         items.put(itemId, item.withProgress(next));
     }
 
@@ -732,8 +770,9 @@ public final class Order {
     public void markPaid(BigDecimal verifiedPaidTotal) {
         if ((status != Status.DRAFT && status != Status.PENDING)
                 || items.isEmpty()
-                || totals().gross().compareTo(VatCalculator.money(verifiedPaidTotal)) != 0)
+                || totals().gross().compareTo(VatCalculator.money(verifiedPaidTotal)) != 0) {
             throw OrderFailure.conflict("PAYMENT_TOTAL_MISMATCH");
+        }
         paidSnapshot = totals();
         status = Status.PAID;
     }
@@ -744,8 +783,9 @@ public final class Order {
             UUID actor,
             Instant now) {
         requireFinancialEdit();
-        if (!payments.isEmpty())
+        if (!payments.isEmpty()) {
             throw OrderFailure.conflict("CANNOT_MODIFY_DISCOUNT_AFTER_PAYMENT");
+        }
 
         var lines =
                 items.values().stream()
@@ -874,7 +914,9 @@ public final class Order {
             String basisLabel,
             Instant now) {
         requireFinancialEdit();
-        if (!payments.isEmpty()) throw OrderFailure.conflict("CANNOT_MODIFY_FEE_AFTER_PAYMENT");
+        if (!payments.isEmpty()) {
+            throw OrderFailure.conflict("CANNOT_MODIFY_FEE_AFTER_PAYMENT");
+        }
         BigDecimal basis = totals().gross();
         var feeResult =
                 ServiceFeeCalculator.calculate(
@@ -905,22 +947,28 @@ public final class Order {
             String reference,
             UUID actor,
             Instant now) {
-        if (status != Status.DRAFT && status != Status.PENDING)
+        if (status != Status.DRAFT && status != Status.PENDING) {
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED");
-        if (items.isEmpty()) throw OrderFailure.conflict("EMPTY_ORDER_CANNOT_BE_PAID");
-        if (amount == null || amount.signum() <= 0)
+        }
+        if (items.isEmpty()) {
+            throw OrderFailure.conflict("EMPTY_ORDER_CANNOT_BE_PAID");
+        }
+        if (amount == null || amount.signum() <= 0) {
             throw new OrderFailure(400, "INVALID_PAYMENT_AMOUNT");
+        }
         if (!Set.of("CASH", "VIETQR", "CARD", "OTHER")
-                .contains(paymentMethod == null ? "" : paymentMethod))
+                .contains(paymentMethod == null ? "" : paymentMethod)) {
             throw new OrderFailure(400, "INVALID_PAYMENT_METHOD");
+        }
         amount = VatCalculator.money(amount);
 
         BigDecimal totalPayable = finalPayable();
         BigDecimal priorPaid = paidTotal();
         BigDecimal remaining = totalPayable.subtract(priorPaid);
 
-        if (amount.compareTo(remaining) > 0)
+        if (amount.compareTo(remaining) > 0) {
             throw OrderFailure.conflict("PAYMENT_EXCEEDS_REMAINING_TOTAL");
+        }
 
         var payment =
                 new Payment(paymentId, paymentMethod, amount, "COMPLETED", reference, actor, now);
@@ -938,10 +986,12 @@ public final class Order {
     public void cancelItem(UUID itemId, String reason, UUID actor, boolean isManager) {
         requireFinancialEdit();
         var item = requireItem(itemId);
-        if (item.status() == Progress.CANCELLED)
+        if (item.status() == Progress.CANCELLED) {
             throw OrderFailure.conflict("ITEM_ALREADY_CANCELLED");
-        if (item.status() == Progress.SERVED)
+        }
+        if (item.status() == Progress.SERVED) {
             throw OrderFailure.conflict("SERVED_ITEM_CANNOT_BE_CANCELLED");
+        }
         if ((item.status() == Progress.IN_PROGRESS || item.status() == Progress.DONE)
                 && !isManager) {
             throw OrderFailure.conflict("MANAGER_APPROVAL_REQUIRED_FOR_COOKED_ITEM");
@@ -984,32 +1034,50 @@ public final class Order {
     }
 
     public void releaseTable() {
-        if (!holdsTable) return;
+        if (!holdsTable) {
+            return;
+        }
         holdsTable = false;
     }
 
     public void discardDraft() {
         requireFinancialEdit();
-        if (status != Status.DRAFT || !batches.isEmpty())
+        if (status != Status.DRAFT || !batches.isEmpty()) {
             throw OrderFailure.conflict("ONLY_DRAFT_CAN_BE_DISCARDED");
+        }
         status = Status.CANCELLED;
+        holdsTable = false;
+    }
+
+    public void refund(String reason) {
+        if (status != Status.PAID) {
+            throw OrderFailure.conflict("ORDER_NOT_REFUNDABLE");
+        }
+        if (reason == null || reason.isBlank() || reason.length() > 500) {
+            throw new OrderFailure(400, "INVALID_REFUND_REASON");
+        }
+        status = Status.REFUNDED;
         holdsTable = false;
     }
 
     private Item requireItem(UUID id) {
         var item = items.get(id);
-        if (item == null) throw new OrderFailure(404, "RESOURCE_NOT_FOUND");
+        if (item == null) {
+            throw new OrderFailure(404, "RESOURCE_NOT_FOUND");
+        }
         return item;
     }
 
     private void requireFinancialEdit() {
         requireOpenFinancialState();
-        if (hasCompletedPayment())
+        if (hasCompletedPayment()) {
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        }
     }
 
     private void requireOpenFinancialState() {
-        if (status != Status.DRAFT && status != Status.PENDING)
+        if (status != Status.DRAFT && status != Status.PENDING) {
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED");
+        }
     }
 }

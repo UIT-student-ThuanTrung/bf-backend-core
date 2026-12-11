@@ -11,7 +11,8 @@ import xml.etree.ElementTree as ET
 TASKS = {
     "order": {"order-service:tenantIsolationTest": [
         "com.bf.order.persistence.OrderTenantPostgresTest",
-        "com.bf.order.persistence.OrderBusinessPostgresTest"]},
+        "com.bf.order.persistence.OrderBusinessPostgresTest",
+        "com.bf.order.persistence.VietQrOrderPostgresTest"]},
     "cashflow-income": {"cashflow-service:orderPaymentPostgresTest": [
         "com.bf.cashflow.OrderPaymentPostgresTest"]},
     "order-cashflow": {"cashflow-service:orderCashflowPostgresTest": [

@@ -36,7 +36,12 @@ order:
     cashflow:
       verify-shift-url: ${ORDER_DEP_CASHFLOW_VERIFY_SHIFT_URL:http://localhost:8087/internal/cashflow/verify-shift}
       receive-url: ${ORDER_DEP_CASHFLOW_RECEIVE_URL:http://localhost:8087/internal/cashflow/receive}
+      refund-url: ${ORDER_DEP_CASHFLOW_REFUND_URL:http://localhost:8087/internal/cashflow/refund}
       secret: ${ORDER_DEP_CASHFLOW_SECRET:cashflow-internal-secret}
+    inventory:
+      consume-url: ${ORDER_DEP_INVENTORY_CONSUME_URL:http://localhost:8089/internal/inventory/consumptions}
+      reverse-url: ${ORDER_DEP_INVENTORY_REVERSE_URL:http://localhost:8089/internal/inventory/consumptions/reverse}
+      secret: ${ORDER_DEP_INVENTORY_SECRET:}
     table:
       verify-table-url: ${ORDER_DEP_TABLE_VERIFY_TABLE_URL:http://localhost:8085/internal/v1/tables/verify-table}
       receive-url: ${ORDER_DEP_TABLE_RECEIVE_URL:http://localhost:8085/internal/v1/tables/receive}

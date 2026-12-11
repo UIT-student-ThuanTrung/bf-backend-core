@@ -1,7 +1,9 @@
 package com.bf.auth.repository;
 
 import com.bf.auth.entity.Branch;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -16,6 +18,9 @@ public interface BranchRepository extends JpaRepository<Branch, UUID> {
     Optional<Branch> findByTenantIdAndBranchCode(UUID tenantId, String branchCode);
 
     Optional<Branch> findByIdAndTenantId(UUID id, UUID tenantId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<Branch> findForUpdateByIdAndTenantId(UUID id, UUID tenantId);
 
     List<Branch> findByTenantId(UUID tenantId);
 }
