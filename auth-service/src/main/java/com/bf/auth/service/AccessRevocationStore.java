@@ -1,113 +1,246 @@
 package com.bf.auth.service;
 
 import com.bf.auth.exception.RevocationOperationException;
-import org.springframework.jdbc.core.JdbcTemplate;
+
 import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceUtils;
-import java.util.concurrent.TimeUnit;
-import java.sql.SQLException;
 import org.springframework.stereotype.Repository;
 
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 @Repository
 public class AccessRevocationStore {
     private final JdbcTemplate jdbc;
-    public AccessRevocationStore(JdbcTemplate jdbc) { this.jdbc = jdbc; }
-    public record Snapshot(Instant now, long userRevision, Long tenantRevision) {}
-    public record State(Instant now, Long userRevision, String userStatus, Long tenantRevision,
-                        String tenantStatus, boolean revoked, UUID sessionAdmin, UUID sessionTenant,
-                        Instant sessionExpiry, Instant sessionRevoked, boolean rolePermitted) {}
-    public void boundNetworkDeadline(long started,long budgetMillis) {
-        long remaining=budgetMillis-TimeUnit.NANOSECONDS.toMillis(System.nanoTime()-started);
-        if(remaining<=0) throw new RevocationOperationException(503);
-        try {
-            DataSourceUtils.getConnection(jdbc.getDataSource()).setNetworkTimeout(Runnable::run,(int)Math.min(400,remaining));
-        } catch(SQLException unavailable) { throw new RevocationOperationException(503); }
+
+    public AccessRevocationStore(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
     }
+
+    public record Snapshot(Instant now, long userRevision, Long tenantRevision) {}
+
+    public record State(
+            Instant now,
+            Long userRevision,
+            String userStatus,
+            Long tenantRevision,
+            String tenantStatus,
+            boolean revoked,
+            UUID sessionAdmin,
+            UUID sessionTenant,
+            Instant sessionExpiry,
+            Instant sessionRevoked,
+            boolean rolePermitted) {}
+
+    public void boundNetworkDeadline(long started, long budgetMillis) {
+        long remaining = budgetMillis - TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started);
+        if (remaining <= 0) {
+            throw new RevocationOperationException(503);
+        }
+        try {
+            DataSourceUtils.getConnection(jdbc.getDataSource())
+                    .setNetworkTimeout(Runnable::run, (int) Math.min(400, remaining));
+        } catch (SQLException unavailable) {
+            throw new RevocationOperationException(503);
+        }
+    }
+
     public Instant now() {
-        try { return jdbc.queryForObject("select clock_timestamp()", Timestamp.class).toInstant(); }
-        catch(DataAccessException unavailable) { throw new RevocationOperationException(503); }
+        try {
+            return jdbc.queryForObject("select clock_timestamp()", Timestamp.class).toInstant();
+        } catch (DataAccessException unavailable) {
+            throw new RevocationOperationException(503);
+        }
     }
 
     public Snapshot issuance(UUID user, UUID tenant) {
         try {
-            var rows=jdbc.query("""
-            select clock_timestamp(),s.revision,ts.revision,u.status,t.status
-            from users u left join auth_access_user_state s on s.user_id=u.id
-            left join tenants t on t.id=? left join auth_access_tenant_state ts on ts.tenant_id=t.id
-            where u.id=?
-            """,(rs,n)-> {
-                Long revision=rs.getObject(2,Long.class), tenantRevision=rs.getObject(3,Long.class);
-                if(revision==null || (tenant!=null && tenantRevision==null)) throw new RevocationOperationException(503);
-                if(!"ACTIVE".equals(rs.getString(4)) || (tenant!=null && !"ACTIVE".equals(rs.getString(5)))) throw new RevocationOperationException(403);
-                return new Snapshot(rs.getTimestamp(1).toInstant(),revision,tenantRevision);
-            },tenant,user);
-            if(rows.isEmpty()) throw new RevocationOperationException(401);
+            var rows =
+                    jdbc.query(
+                            """
+                            select clock_timestamp(),s.revision,ts.revision,u.status,t.status
+                            from users u left join auth_access_user_state s on s.user_id=u.id
+                            left join tenants t on t.id=? left join auth_access_tenant_state ts on ts.tenant_id=t.id
+                            where u.id=?
+                            """,
+                            (rs, n) -> {
+                                Long revision = rs.getObject(2, Long.class),
+                                        tenantRevision = rs.getObject(3, Long.class);
+                                if (revision == null
+                                        || (tenant != null && tenantRevision == null)) {
+                                    throw new RevocationOperationException(503);
+                                }
+                                if (!"ACTIVE".equals(rs.getString(4))
+                                        || (tenant != null && !"ACTIVE".equals(rs.getString(5)))) {
+                                    throw new RevocationOperationException(403);
+                                }
+                                return new Snapshot(
+                                        rs.getTimestamp(1).toInstant(), revision, tenantRevision);
+                            },
+                            tenant,
+                            user);
+            if (rows.isEmpty()) {
+                throw new RevocationOperationException(401);
+            }
             return rows.getFirst();
-        } catch(DataAccessException unavailable) { throw new RevocationOperationException(503); }
+        } catch (DataAccessException unavailable) {
+            throw new RevocationOperationException(503);
+        }
     }
 
-    public State state(UUID user, UUID tenant, UUID session, String key, String role, boolean platform) {
-        var rows = jdbc.query("""
-            select clock_timestamp() checked_at, s.revision user_revision,u.status user_status,
-                   ts.revision tenant_revision,t.status tenant_status,
-                   exists(select 1 from auth_access_token_revocations r where r.token_key=?) revoked,
-                   a.admin_id,a.tenant_id session_tenant,a.expires_at,a.revoked_at,
-                   case when ? then u.role_code='SUPER_ADMIN' and u.tenant_id is null
-                   else u.tenant_id=? and (
-                       (not exists(select 1 from user_roles ur where ur.user_id=u.id) and u.role_code=?)
-                       or exists(select 1 from user_roles ur join roles rr on rr.id=ur.role_id
-                                 where ur.user_id=u.id and rr.role_code=?)) end role_permitted
-            from users u left join auth_access_user_state s on s.user_id=u.id
-            left join tenants t on t.id=? left join auth_access_tenant_state ts on ts.tenant_id=t.id
-            left join tenant_support_access_logs a on a.id=? where u.id=?
-            """, (rs,n) -> new State(rs.getTimestamp("checked_at").toInstant(),
-                rs.getObject("user_revision",Long.class),rs.getString("user_status"),
-                rs.getObject("tenant_revision",Long.class),rs.getString("tenant_status"),rs.getBoolean("revoked"),
-                rs.getObject("admin_id",UUID.class),rs.getObject("session_tenant",UUID.class),
-                instant(rs.getTimestamp("expires_at")),instant(rs.getTimestamp("revoked_at")),rs.getBoolean("role_permitted")),
-                key,platform,tenant,role,role,tenant,session,user);
-        if (rows.isEmpty()) throw new RevocationOperationException(401);
+    public State state(
+            UUID user, UUID tenant, UUID session, String key, String role, boolean platform) {
+        var rows =
+                jdbc.query(
+                        """
+                        select clock_timestamp() checked_at, s.revision user_revision,u.status user_status,
+                               ts.revision tenant_revision,t.status tenant_status,
+                               exists(select 1 from auth_access_token_revocations r where r.token_key=?) revoked,
+                               a.admin_id,a.tenant_id session_tenant,a.expires_at,a.revoked_at,
+                               case when ? then u.role_code='SUPER_ADMIN' and u.tenant_id is null
+                               else (u.tenant_id=? or (u.role_code='OWNER' and t.owner_id=u.id)) and (
+                                   (not exists(select 1 from user_roles ur where ur.user_id=u.id) and u.role_code=?)
+                                   or exists(select 1 from user_roles ur join roles rr on rr.id=ur.role_id
+                                             where ur.user_id=u.id and rr.role_code=?)) end role_permitted
+                        from users u left join auth_access_user_state s on s.user_id=u.id
+                        left join tenants t on t.id=? left join auth_access_tenant_state ts on ts.tenant_id=t.id
+                        left join tenant_support_access_logs a on a.id=? where u.id=?
+                        """,
+                        (rs, n) ->
+                                new State(
+                                        rs.getTimestamp("checked_at").toInstant(),
+                                        rs.getObject("user_revision", Long.class),
+                                        rs.getString("user_status"),
+                                        rs.getObject("tenant_revision", Long.class),
+                                        rs.getString("tenant_status"),
+                                        rs.getBoolean("revoked"),
+                                        rs.getObject("admin_id", UUID.class),
+                                        rs.getObject("session_tenant", UUID.class),
+                                        instant(rs.getTimestamp("expires_at")),
+                                        instant(rs.getTimestamp("revoked_at")),
+                                        rs.getBoolean("role_permitted")),
+                        key,
+                        platform,
+                        tenant,
+                        role,
+                        role,
+                        tenant,
+                        session,
+                        user);
+        if (rows.isEmpty()) {
+            throw new RevocationOperationException(401);
+        }
         return rows.getFirst();
     }
-    private static Instant instant(Timestamp value) { return value == null ? null : value.toInstant(); }
+
+    private static Instant instant(Timestamp value) {
+        return value == null ? null : value.toInstant();
+    }
 
     public Instant supportDeadline(UUID id, UUID user, UUID tenant) {
         try {
-            var rows=jdbc.query("""
-            select expires_at from tenant_support_access_logs where id=? and admin_id=? and tenant_id=?
-             and revoked_at is null and expires_at>clock_timestamp() for update
-            """,(rs,n)->rs.getTimestamp(1).toInstant(),id,user,tenant);
-            if(rows.isEmpty() || !rows.getFirst().isAfter(now())) throw new RevocationOperationException(401);
+            var rows =
+                    jdbc.query(
+                            """
+                            select expires_at from tenant_support_access_logs where id=? and admin_id=? and tenant_id=?
+                             and revoked_at is null and expires_at>clock_timestamp() for update
+                            """,
+                            (rs, n) -> rs.getTimestamp(1).toInstant(),
+                            id,
+                            user,
+                            tenant);
+            if (rows.isEmpty() || !rows.getFirst().isAfter(now())) {
+                throw new RevocationOperationException(401);
+            }
             return rows.getFirst();
-        } catch(DataAccessException unavailable) { throw new RevocationOperationException(503); }
+        } catch (DataAccessException unavailable) {
+            throw new RevocationOperationException(503);
+        }
     }
+
     public void revokeToken(String key, UUID user, Instant expiry) {
-        int inserted=jdbc.update("insert into auth_access_token_revocations(token_key,user_id,expires_at) values (?,?,?) on conflict do nothing",
-                key,user,Timestamp.from(expiry));
-        if(inserted==1) jdbc.update("insert into auth_access_revocation_events(event_key,user_id,action) values (?,?,'TOKEN_REVOKE')",key,user);
+        int inserted =
+                jdbc.update(
+                        "insert into auth_access_token_revocations(token_key,user_id,expires_at)"
+                                + " values (?,?,?) on conflict do nothing",
+                        key,
+                        user,
+                        Timestamp.from(expiry));
+        if (inserted == 1) {
+            jdbc.update(
+                    "insert into auth_access_revocation_events(event_key,user_id,action) values"
+                            + " (?,?,'TOKEN_REVOKE')",
+                    key,
+                    user);
+        }
+        jdbc.update(
+                """
+                UPDATE staff_refresh_sessions SET revoked_at = clock_timestamp()
+                WHERE id IN (SELECT session_id FROM staff_refresh_access_tokens WHERE token_key = ?)
+                    AND revoked_at IS NULL
+                """,
+                key);
     }
+
     public void revokeUser(UUID user) {
-        if(jdbc.queryForList("select id from users where id=? for update",UUID.class,user).isEmpty()) throw new RevocationOperationException(401);
-        long revision=jdbc.queryForObject("""
-            update auth_access_user_state set revision=revision+1 where user_id=? returning revision
-            """,Long.class,user);
-        jdbc.update("insert into auth_access_revocation_events(event_key,user_id,action) values (?,?,'USER_REVOKE')", "user:"+user+":"+revision,user);
+        if (jdbc.queryForList("select id from users where id=? for update", UUID.class, user)
+                .isEmpty()) {
+            throw new RevocationOperationException(401);
+        }
+        long revision =
+                jdbc.queryForObject(
+                        """
+                        update auth_access_user_state set revision=revision+1 where user_id=? returning revision
+                        """,
+                        Long.class,
+                        user);
+        jdbc.update(
+                "insert into auth_access_revocation_events(event_key,user_id,action) values"
+                        + " (?,?,'USER_REVOKE')",
+                "user:" + user + ":" + revision,
+                user);
     }
+
     public void lockTenant(UUID tenant) {
-        if(jdbc.queryForList("select id from tenants where id=? for update",UUID.class,tenant).isEmpty()) throw new RevocationOperationException(401);
+        if (jdbc.queryForList("select id from tenants where id=? for update", UUID.class, tenant)
+                .isEmpty()) {
+            throw new RevocationOperationException(401);
+        }
     }
+
     public void revokeTenant(UUID tenant) {
-        var status=jdbc.queryForList("select status from tenants where id=? for update",String.class,tenant);
-        if(status.isEmpty()) throw new RevocationOperationException(401);
-        if(!"ACTIVE".equals(status.getFirst())) return;
-        long revision=jdbc.queryForObject("update auth_access_tenant_state set revision=revision+1 where tenant_id=? returning revision",Long.class,tenant);
-        jdbc.update("insert into auth_access_revocation_events(event_key,tenant_id,action) values (?,?,'TENANT_REVOKE')","tenant:"+tenant+":"+revision,tenant);
+        var status =
+                jdbc.queryForList(
+                        "select status from tenants where id=? for update", String.class, tenant);
+        if (status.isEmpty()) {
+            throw new RevocationOperationException(401);
+        }
+        if (!"ACTIVE".equals(status.getFirst())) {
+            return;
+        }
+        long revision =
+                jdbc.queryForObject(
+                        "update auth_access_tenant_state set revision=revision+1 where tenant_id=?"
+                                + " returning revision",
+                        Long.class,
+                        tenant);
+        jdbc.update(
+                "insert into auth_access_revocation_events(event_key,tenant_id,action) values"
+                        + " (?,?,'TENANT_REVOKE')",
+                "tenant:" + tenant + ":" + revision,
+                tenant);
     }
+
     public boolean tombstoned(String key) {
-        return Boolean.TRUE.equals(jdbc.queryForObject("select exists(select 1 from auth_access_token_revocations where token_key=?)",Boolean.class,key));
+        return Boolean.TRUE.equals(
+                jdbc.queryForObject(
+                        "select exists(select 1 from auth_access_token_revocations where"
+                                + " token_key=?)",
+                        Boolean.class,
+                        key));
     }
 }

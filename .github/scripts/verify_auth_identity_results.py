@@ -1,5 +1,6 @@
 """Fresh required identity XML, with explicit method discovery. No synthetic DB claims."""
 import argparse
+import hashlib
 import json
 import re
 from datetime import datetime
@@ -59,9 +60,65 @@ TASKS = {
     "auth-service:identityProvidersTest": ("com.bf.auth.identity.IdentityLifecycleProvidersPostgresTest", PROVIDERS),
 }
 
-def verify(root, task, started, slice_name, run_id=None):
+STAFF_LOGIN = {
+    "fiveFailuresCommitAcrossReplicasAndCorrectPinCannotBypassLock",
+    "expiredLockRestartsCounterAndSuccessfulLoginClearsFailures",
+    "concurrentWrongPinsHaveOneSharedFiveAttemptBudget",
+    "managerUsesSixDigitsAndPasswordOrPlatformRolesCannotUseStaffLogin",
+    "refreshRotatesOnceAcrossReplicasWithAbsoluteEightHourDeadline",
+    "concurrentRefreshHasOneWinnerAndNoExtraAccessEffect",
+    "logoutOfEarlierAccessTokenRevokesRotatedSession",
+    "passwordStatusRoleBranchAndTenantChangesInvalidateRefresh",
+    "expiredRefreshAndForgedTenantHeadersCannotSelectAnotherIdentity",
+    "ownerOrSameBranchManagerCanUnlockWithoutActivatingDisabledStaff",
+    "tenantLockoutsRemainSeparateAndRuntimeRlsDeniesForeignRows",
+    "failedAccessMappingInsertRollsBackRefreshRotationAndAllowsRetry",
+    "ownerCanUseAndLeaveAnOwnedSecondTenantButCannotSelectAForeignTenant",
+    "ownerPasswordFailuresShareFifteenMinuteLockAcrossReplicas",
+    "unassignedStaffRefreshKeepsOriginalEffectiveBranch",
+    "missingWorkingBranchNeverIssuesAccessOrRefreshCredentials",
+}
+STAFF_TASK = "auth-service:staffLoginProvidersTest"
+PROVIDER_TASKS = {"auth-service:identityProvidersTest", STAFF_TASK}
+TASKS[STAFF_TASK] = ("com.bf.auth.identity.StaffLoginProvidersPostgresTest", STAFF_LOGIN)
+
+
+def expected_tasks(slice_name):
+    if slice_name == "Registration":
+        return ["auth-service:registrationLifecyclePostgresTest", "auth-service:identityProvidersTest"]
+    if slice_name == "All":
+        return ["auth-service:registrationLifecyclePostgresTest", "auth-service:mfaLifecyclePostgresTest",
+                "auth-service:identityProvidersTest", STAFF_TASK]
+    raise ValueError("Unknown identity slice")
+
+
+def timestamp(value):
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("Timezone required")
+    return parsed.timestamp()
+
+
+def verify_cleanup(path, started, run_id, ended=None):
+    if run_id is None or not re.fullmatch("[a-f0-9]{32}", run_id):
+        raise ValueError("Owned provider run ID required")
+    if not path.is_file() or path.stat().st_mtime < started:
+        raise ValueError("Fresh provider cleanup evidence missing")
+    if ended is not None and path.stat().st_mtime > ended:
+        raise ValueError("Provider cleanup outside task interval")
+    cleanup = json.loads(path.read_text(encoding="utf-8"))
+    pids = cleanup.get("processIds", [])
+    if (cleanup.get("runId") != run_id or cleanup.get("allStopped") is not True
+            or len(pids) != 4 or len(set(pids)) != 4
+            or any(type(pid) is not int or pid <= 0 for pid in pids)):
+        raise ValueError("Owned providers were not all stopped")
+    return cleanup
+
+def verify(root, task, started, slice_name, run_id=None, evidence=None, ended=None):
     if task not in TASKS or slice_name not in {"Registration", "All"}:
         raise ValueError("Unknown identity task/mode")
+    if task not in expected_tasks(slice_name):
+        raise ValueError("Task is not permitted in identity slice")
     cls, methods = TASKS[task]
     if task == "auth-service:identityProvidersTest" and slice_name == "All":
         methods = methods | MFA_PROVIDERS
@@ -71,9 +128,13 @@ def verify(root, task, started, slice_name, run_id=None):
         raise ValueError("Required XML missing")
     discovered = set()
     total = 0
+    hashes = {}
     for file in files:
         if file.stat().st_mtime < started:
             raise ValueError("Stale identity XML")
+        if ended is not None and file.stat().st_mtime > ended:
+            raise ValueError("Identity XML outside task interval")
+        hashes[file.name] = hashlib.sha256(file.read_bytes()).hexdigest()
         node = ET.parse(file).getroot()
         cases = node.findall("testcase")
         if node.attrib["name"] != cls or not cases or int(node.attrib["tests"]) != len(cases):
@@ -90,29 +151,88 @@ def verify(root, task, started, slice_name, run_id=None):
         total += len(cases)
     if not methods <= discovered:
         raise ValueError("Required identity methods missing")
-    if task == "auth-service:identityProvidersTest":
-        if run_id is None or not re.fullmatch("[a-f0-9]{32}", run_id):
-            raise ValueError("Owned provider run ID required")
-        cleanup_path = Path(root) / "build/qip-d02/providers" / run_id / "process-cleanup.json"
-        if not cleanup_path.is_file() or cleanup_path.stat().st_mtime < started:
-            raise ValueError("Fresh provider cleanup evidence missing")
-        cleanup = json.loads(cleanup_path.read_text(encoding="utf-8"))
-        if cleanup.get("runId") != run_id or cleanup.get("allStopped") is not True or len(cleanup.get("processIds", [])) != 4:
-            raise ValueError("Owned providers were not all stopped")
+    if task == STAFF_TASK and discovered != methods:
+        raise ValueError("Unexpected staff login methods")
+    if task in PROVIDER_TASKS:
+        if evidence is None:
+            if task == STAFF_TASK:
+                raise ValueError("Task-attributed staff cleanup evidence required")
+            cleanup_path = Path(root) / "build/qip-d02/providers" / run_id / "process-cleanup.json" if run_id else Path(root) / "missing"
+            verify_cleanup(cleanup_path, started, run_id, ended)
+        else:
+            evidence = Path(evidence)
+            receipt = json.loads(evidence.read_text(encoding="utf-8"))
+            if (receipt.get("task") != task or receipt.get("runId") != run_id
+                    or timestamp(receipt["startUtc"]) != started
+                    or ended is None or timestamp(receipt["endUtc"]) != ended):
+                raise ValueError("Wrong task/run/interval attribution")
+            cleanup_path = evidence.parent / "process-cleanup.json"
+            verify_cleanup(cleanup_path, started, run_id, ended)
+            if (receipt.get("cleanupSha256", "").lower()
+                    != hashlib.sha256(cleanup_path.read_bytes()).hexdigest()
+                    or receipt.get("reportSha256") != hashes):
+                raise ValueError("Task evidence hashes differ")
+    return total
+
+
+def verify_suite(root, ledger_path, slice_name, run_id):
+    ledger_path = Path(ledger_path)
+    ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    tasks = ledger.get("tasks", [])
+    if (not re.fullmatch("[a-f0-9]{32}", run_id) or ledger.get("runId") != run_id
+            or ledger.get("slice") != slice_name or ledger.get("cleanup") != "PASS"
+            or ledger.get("status") not in {"VERIFIED_TASKS", "PASS"}
+            or [task.get("task") for task in tasks] != expected_tasks(slice_name)):
+        raise ValueError("Incomplete identity suite/task attribution")
+    total = 0
+    previous_end = 0
+    for result in tasks:
+        task = result["task"]
+        started, ended = timestamp(result["startUtc"]), timestamp(result["endUtc"])
+        if result.get("exitCode") != 0 or result.get("validation") != "PASS" or ended < started or started < previous_end:
+            raise ValueError("Identity task failed or intervals overlap")
+        previous_end = ended
+        evidence = None
+        if task in PROVIDER_TASKS:
+            relative = "evidence/" + task.replace(":", "-") + "/execution.json"
+            if result.get("taskEvidence") != relative:
+                raise ValueError("Wrong task evidence path")
+            evidence = ledger_path.parent / relative
+        count = verify(root, task, started, slice_name, run_id, evidence, ended)
+        module, name = task.split(":")
+        raw_reports = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                       for p in (Path(root) / module / "build/test-results" / name).glob("TEST-*.xml")}
+        reports = result.get("reports", [])
+        if len(reports) != len(raw_reports) or {r["source"]: r["sourceSha256"].lower() for r in reports} != raw_reports:
+            raise ValueError("Identity report manifest differs")
+        for report in reports:
+            archive = ledger_path.parent / "reports" / task.replace(":", "-") / report["source"]
+            if hashlib.sha256(archive.read_bytes()).hexdigest() != report.get("archiveSha256"):
+                raise ValueError("Archived identity report differs")
+        total += count
+    if total != (55 if slice_name == "All" else 20):
+        raise ValueError("Unexpected identity suite discovery")
     return total
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=Path, required=True)
-    parser.add_argument("--task", required=True)
-    parser.add_argument("--started", required=True)
+    parser.add_argument("--task")
+    parser.add_argument("--started")
+    parser.add_argument("--ended")
+    parser.add_argument("--evidence", type=Path)
+    parser.add_argument("--suite-ledger", type=Path)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--slice", choices=["Registration", "All"], required=True)
     args = parser.parse_args()
-    started = datetime.fromisoformat(args.started.replace("Z", "+00:00"))
-    if started.tzinfo is None:
-        raise ValueError("Timezone required")
-    print("Required identity tests:", verify(args.root, args.task, started.timestamp(), args.slice, args.run_id))
+    if args.suite_ledger:
+        if args.task or args.started or args.ended or args.evidence:
+            raise ValueError("Suite verification cannot select an individual task")
+        count = verify_suite(args.root, args.suite_ledger, args.slice, args.run_id)
+    else:
+        count = verify(args.root, args.task, timestamp(args.started), args.slice, args.run_id,
+                       args.evidence, timestamp(args.ended) if args.ended else None)
+    print("Required identity tests:", count)
 
 if __name__ == "__main__":
     main()

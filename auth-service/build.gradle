@@ -7,6 +7,7 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-security'
     implementation 'org.springframework.boot:spring-boot-starter-data-redis'
     implementation 'org.springframework.security:spring-security-oauth2-jose'
+    implementation 'org.eclipse.angus:angus-mail:2.0.5'
     runtimeOnly 'org.postgresql:postgresql'
     implementation 'org.springframework.boot:spring-boot-starter-flyway'
     implementation 'org.flywaydb:flyway-core'
@@ -19,6 +20,31 @@ dependencies {
     implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:2.8.14'
     testImplementation 'org.springframework.security:spring-security-test'
     testRuntimeOnly 'com.h2database:h2'
+}
+
+// Batch 2 reuses the owned identity fixture and actual packaged Auth/Gateway replicas.
+tasks.register('staffLoginProvidersTest', Test) {
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    filter { includeTestsMatching 'com.bf.auth.identity.StaffLoginProvidersPostgresTest' }
+    failOnNoDiscoveredTests = true
+    maxParallelForks = 1
+    outputs.upToDateWhen { false }
+    outputs.doNotCacheIf('Login evidence must be fresh') { true }
+    dependsOn ':auth-service:bootJar', ':api-gateway:bootJar'
+    doFirst {
+        if (!(System.getenv('BF_QA_RUN_ID') ==~ /[a-f0-9]{32}/)
+            || !(System.getenv('AUTH_TEST_JDBC_URL') ==~ /jdbc:postgresql:\/\/127[.]0[.]0[.]1:[0-9]+\/auth_identity_test/)) {
+            throw new GradleException('Owned identity QA fixture required.')
+        }
+    }
+    afterSuite { descriptor, result ->
+        if (descriptor.parent == null && (result.testCount == 0 || result.failedTestCount != 0 || result.skippedTestCount != 0)) {
+            throw new GradleException('Staff login verification requires zero failures/skips.')
+        }
+    }
 }
 
 tasks.named('test') {
