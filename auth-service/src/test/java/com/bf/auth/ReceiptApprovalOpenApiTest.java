@@ -15,6 +15,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
@@ -35,6 +36,28 @@ class ReceiptApprovalOpenApiTest {
             assertThat(response.statusCode()).isEqualTo(200);
             var doc = new ObjectMapper().readTree(response.body());
             var paths = doc.path("paths");
+            var requestRef =
+                    paths.path("/api/v1/auth/receipt-approvals")
+                            .path("post")
+                            .path("requestBody")
+                            .path("content")
+                            .path("application/json")
+                            .path("schema")
+                            .path("$ref")
+                            .asText();
+            assertThat(requestRef).isEqualTo("#/components/schemas/ReceiptApprovalRequest");
+            var requestSchema = doc.path("components").path("schemas").path("ReceiptApprovalRequest");
+            var fields = new HashSet<String>();
+            requestSchema.path("properties").fieldNames().forEachRemaining(fields::add);
+            assertThat(fields)
+                    .containsExactlyInAnyOrder(
+                            "approverId", "pin", "targetId", "actionType", "fingerprint", "reason");
+            var required = new HashSet<String>();
+            requestSchema.path("required").forEach(field -> required.add(field.asText()));
+            assertThat(required).containsExactlyInAnyOrderElementsOf(fields);
+            assertThat(requestSchema.path("properties").path("pin").path("pattern").asText())
+                    .isEqualTo("[0-9]{4}");
+
             assertThat(
                             paths.path("/api/v1/auth/receipt-approvals")
                                     .path("post")
