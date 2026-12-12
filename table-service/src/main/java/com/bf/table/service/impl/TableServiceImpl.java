@@ -32,6 +32,7 @@ import com.bf.table.service.TableRealtimePublisher;
 import com.bf.table.service.TableService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
@@ -57,6 +58,9 @@ public class TableServiceImpl implements TableService {
     private final TableMapper tableMapper;
     private final TableRealtimePublisher tableRealtimePublisher;
     private final TableLockService tableLockService;
+
+    @Autowired(required = false)
+    private TableCodeGenerator codeGenerator;
 
     @Override
     @Transactional(readOnly = true)
@@ -106,14 +110,23 @@ public class TableServiceImpl implements TableService {
         Area area = areaRepository.findByIdAndBranchId(request.areaId(), effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Area does not exist in this branch: " + request.areaId()));
 
-        if (diningTableRepository.existsByBranchIdAndTableCode(effectiveBranchId, request.tableCode())) {
-            throw new DuplicateResourceException("Table code '" + request.tableCode() + "' already exists in this branch");
+        String normalizedCode;
+        if (request.tableCode() == null || request.tableCode().isBlank()) {
+            normalizedCode = codeGenerator != null
+                    ? codeGenerator.nextUniqueCode(effectiveBranchId, "TABLE", "TB", 2,
+                            code -> diningTableRepository.existsByBranchIdAndTableCode(effectiveBranchId, code))
+                    : "TB-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        } else {
+            normalizedCode = request.tableCode().trim().toUpperCase();
+            if (diningTableRepository.existsByBranchIdAndTableCode(effectiveBranchId, normalizedCode)) {
+                throw new DuplicateResourceException("Table code '" + normalizedCode + "' already exists in this branch");
+            }
         }
 
         DiningTable table = DiningTable.builder()
                 .branchId(effectiveBranchId)
                 .area(area)
-                .tableCode(request.tableCode().trim().toUpperCase())
+                .tableCode(normalizedCode)
                 .tableName(request.tableName().trim())
                 .capacity(request.capacity() != null ? request.capacity() : 4)
                 .posX(request.posX() != null ? request.posX() : 0)

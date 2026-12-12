@@ -20,6 +20,7 @@ import com.bf.table.service.TableLockService;
 import com.bf.table.service.TableRealtimePublisher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,6 +39,9 @@ public class AreaServiceImpl implements AreaService {
     private final TableMapper tableMapper;
     private final TableLockService tableLockService;
     private final TableRealtimePublisher tableRealtimePublisher;
+
+    @Autowired(required = false)
+    private TableCodeGenerator codeGenerator;
 
     @Override
     @Transactional(readOnly = true)
@@ -66,13 +70,22 @@ public class AreaServiceImpl implements AreaService {
     public AreaResponse createArea(CreateAreaRequest request, UUID branchId) {
         UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
 
-        if (areaRepository.existsByBranchIdAndAreaCode(effectiveBranchId, request.areaCode())) {
-            throw new DuplicateResourceException("Area code '" + request.areaCode() + "' already exists in this branch");
+        String normalizedCode;
+        if (request.areaCode() == null || request.areaCode().isBlank()) {
+            normalizedCode = codeGenerator != null
+                    ? codeGenerator.nextUniqueCode(effectiveBranchId, "AREA", "KV", 2,
+                            code -> areaRepository.existsByBranchIdAndAreaCode(effectiveBranchId, code))
+                    : "KV-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        } else {
+            normalizedCode = request.areaCode().trim().toUpperCase();
+            if (areaRepository.existsByBranchIdAndAreaCode(effectiveBranchId, normalizedCode)) {
+                throw new DuplicateResourceException("Area code '" + normalizedCode + "' already exists in this branch");
+            }
         }
 
         Area area = Area.builder()
                 .branchId(effectiveBranchId)
-                .areaCode(request.areaCode().trim().toUpperCase())
+                .areaCode(normalizedCode)
                 .areaName(request.areaName().trim())
                 .sortOrder(request.sortOrder() != null ? request.sortOrder() : 0)
                 .isActive(true)
@@ -133,6 +146,8 @@ public class AreaServiceImpl implements AreaService {
         }
         diningTableRepository.saveAll(tables);
 
-        log.info("Deactivated area '{}' ({}) and {} table(s) in branch {}", area.getAreaName(), area.getAreaCode(), tables.size(), effectiveBranchId);
+        log.info(
+                "Deactivated area '{}' ({}) and {} table(s) in branch {}",
+                area.getAreaName(), area.getAreaCode(), tables.size(), effectiveBranchId);
     }
 }

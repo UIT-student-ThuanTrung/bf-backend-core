@@ -11,7 +11,6 @@ public record CreateTableRequest(
         @NotNull(message = "Area ID must not be null")
         UUID areaId,
 
-        @NotBlank(message = "Table code must not be blank")
         @Size(max = 30, message = "Table code must not exceed 30 characters")
         String tableCode,
 
