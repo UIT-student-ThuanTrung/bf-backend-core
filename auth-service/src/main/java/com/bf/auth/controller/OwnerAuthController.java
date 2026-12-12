@@ -14,6 +14,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
@@ -45,7 +46,15 @@ public class OwnerAuthController {
             @Valid @RequestBody OwnerLoginRequest request
     ) {
         OwnerLoginResponse response = ownerAuthService.login(request);
-        return ResponseEntity.ok(ApiResponse.success(response, "Authenticated successfully"));
+        ResponseEntity.BodyBuilder builder = ResponseEntity.ok();
+        if (response.refreshToken() != null && !response.refreshToken().isBlank()) {
+            builder.header(
+                    HttpHeaders.SET_COOKIE,
+                    RefreshCookieSupport.buildRefreshCookie(
+                                    response.refreshToken(), response.refreshExpiresAt())
+                            .toString());
+        }
+        return builder.body(ApiResponse.success(response, "Authenticated successfully"));
     }
 
     @Operation(

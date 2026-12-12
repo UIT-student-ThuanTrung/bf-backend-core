@@ -15,6 +15,7 @@ import jakarta.validation.Valid;
 
 import lombok.RequiredArgsConstructor;
 
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -78,7 +79,15 @@ public class StaffController {
     public ResponseEntity<ApiResponse<StaffLoginResponse>> loginStaff(
             @Valid @RequestBody StaffLoginRequest request) {
         StaffLoginResponse response = staffService.loginStaff(request);
-        return ResponseEntity.ok(ApiResponse.success(response, "Staff authenticated successfully"));
+        ResponseEntity.BodyBuilder builder = ResponseEntity.ok();
+        if (response.refreshToken() != null && !response.refreshToken().isBlank()) {
+            builder.header(
+                    HttpHeaders.SET_COOKIE,
+                    RefreshCookieSupport.buildRefreshCookie(
+                                    response.refreshToken(), response.refreshExpiresAt())
+                            .toString());
+        }
+        return builder.body(ApiResponse.success(response, "Staff authenticated successfully"));
     }
 
     @Operation(

@@ -38,6 +38,8 @@ public class LogoutController {
             throw new RevocationOperationException(401);
         }
         tokenRevocationService.revokeToken(authHeader.substring(7).trim());
-        return ResponseEntity.ok(ApiResponse.success(null, "Logged out successfully"));
+        return ResponseEntity.ok()
+                .header(HttpHeaders.SET_COOKIE, RefreshCookieSupport.buildClearCookie().toString())
+                .body(ApiResponse.success(null, "Logged out successfully"));
     }
 }
