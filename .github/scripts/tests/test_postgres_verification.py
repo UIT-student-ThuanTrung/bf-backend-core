@@ -39,7 +39,7 @@ class RequiredXmlTests(unittest.TestCase):
 
     def valid(self, suite, task):
         for cls in verifier.TASKS[suite][task]:
-            names = sorted(verifier.RECIPE_METHODS) if cls.endswith(".VersionedRecipeIntegrationTest") else None
+            names = sorted(verifier.RECIPE_METHODS) if cls.endswith(".VersionedRecipeIntegrationTest") else verifier.RECEIPT_METHODS.get(task, {}).get(cls)
             self.xml(task, cls, names)
         return verifier.verify(self.root, suite, task, self.start)
 
@@ -78,6 +78,33 @@ class RequiredXmlTests(unittest.TestCase):
         self.xml(task, cls, sorted(verifier.RECIPE_METHODS)[1:])
         with self.assertRaises(ValueError):
             verifier.verify(self.root, "inventory-receipts-recipe", task, self.start)
+
+    def test_each_required_receipt_method_cannot_be_silently_omitted(self):
+        for task, classes in verifier.RECEIPT_METHODS.items():
+            for cls, names in classes.items():
+                for missing in names:
+                    with self.subTest(task=task, method=missing):
+                        self.valid("inventory-receipts-recipe", task)
+                        self.xml(task, cls, [n for n in names if n != missing])
+                        with self.assertRaisesRegex(ValueError, "receipt acceptance"):
+                            verifier.verify(self.root, "inventory-receipts-recipe", task, self.start)
+
+    def test_receipt_duplicate_mandatory_method_is_not_complete_coverage(self):
+        for task, classes in verifier.RECEIPT_METHODS.items():
+            for cls, names in classes.items():
+                self.valid("inventory-receipts-recipe", task)
+                self.xml(task, cls, names + [names[0]])
+                with self.assertRaisesRegex(ValueError, "receipt acceptance"):
+                    verifier.verify(self.root, "inventory-receipts-recipe", task, self.start)
+
+    def test_receipt_cases_skipped_even_with_green_summary_fail(self):
+        for task, classes in verifier.RECEIPT_METHODS.items():
+            for cls in classes:
+                self.valid("inventory-receipts-recipe", task)
+                path=self.root / task.split(":")[0] / "build/test-results" / task.split(":")[1] / ("TEST-"+cls+".xml")
+                tree=ET.parse(path);ET.SubElement(tree.getroot().find("testcase"), "skipped");tree.write(path)
+                with self.assertRaises(ValueError):
+                    verifier.verify(self.root, "inventory-receipts-recipe", task, self.start)
 
     def test_zero_inconsistent_and_unsuccessful_counts_fail(self):
         task, cls = "catalog-service:evidencePostgresTest", "com.bf.catalog.evidence.EvidencePostgresTest"

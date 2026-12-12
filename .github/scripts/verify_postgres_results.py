@@ -33,6 +33,20 @@ RECIPE_METHODS = {
 }
 
 
+RECEIPT_METHODS = {'auth-service:receiptApprovalPostgresTest': {'com.bf.auth.ReceiptApprovalPostgresTest': ['approverLookupRejectsForeignAndInactive',
+                                                                                          'approverLookupMatchesGrantAuthority',
+                                                                                          'approverLookupPagedMinimalResponseHasNoSecretsOrSideEffects',
+                                                                                          'approverLookupRequiresScopeAndValidPagination',
+                                                                                          'approverLookupRejectsBypassDatabaseRole']},
+ 'inventory-service:postgresTest': {'com.bf.inventory.service.InventoryPostgresTest': ['manualReceiptDraftDoesNotMutateStockAndConfirmationIsIdempotent',
+                                                                                       'receiptImageAndBarcodeAreScopedAndRollbackDoesNotLeaveFiles',
+                                                                                       'receiptWarningsRequireAcknowledgementAndScopedApprovalAboveFiftyPercent',
+                                                                                       'staleQuoteAndCrossBranchReceiptCannotBeConfirmed',
+                                                                                       'debtReceiptAndAdjustmentPreserveOriginalAndRevalueLaterReceipts',
+                                                                                       'paidReceiptAdjustmentFailsBeforeChangingAnyStock',
+                                                                                       'confirmedOutboxIsRetriedWithoutChangingEventIdentity']}}
+
+
 def verify(root, suite, task, started):
     if suite not in TASKS or task not in TASKS[suite]:
         raise ValueError("Unknown suite/task combination")
@@ -41,7 +55,7 @@ def verify(root, suite, task, started):
     files = sorted(directory.glob("TEST-*.xml"))
     if not files:
         raise ValueError("Required XML missing")
-    classes, methods, total = set(), {}, 0
+    classes, methods, occurrences, total = set(), {}, {}, 0
     for path in files:
         if path.stat().st_mtime < started:
             raise ValueError("Stale required XML")
@@ -60,13 +74,18 @@ def verify(root, suite, task, started):
             if cls not in TASKS[suite][task] or cls != node.attrib["name"]:
                 raise ValueError("Wrong required test class")
             classes.add(cls)
-            methods.setdefault(cls, set()).add(case.attrib["name"].split("(", 1)[0])
+            method = case.attrib["name"].split("(", 1)[0]
+            methods.setdefault(cls, set()).add(method)
+            occurrences[(cls, method)] = occurrences.get((cls, method), 0) + 1
         total += len(cases)
     if classes != set(TASKS[suite][task]):
         raise ValueError("Required class missing")
     if task == "recipe-service:postgresTest" and not RECIPE_METHODS <= methods.get(
             "com.bf.recipe.versioned.VersionedRecipeIntegrationTest", set()):
         raise ValueError("Conditional Recipe methods missing")
+    for cls, required in RECEIPT_METHODS.get(task, {}).items():
+        if any(occurrences.get((cls, method), 0) != 1 for method in required):
+            raise ValueError("Required receipt acceptance methods missing")
     return {"suite": suite, "task": task, "tests": total, "skipped": 0,
             "xml": [str(p.relative_to(root)) for p in files]}
 
