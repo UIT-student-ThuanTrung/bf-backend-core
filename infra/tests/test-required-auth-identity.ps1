@@ -87,7 +87,7 @@ print(json.dumps({mode:{t:[v.TASKS[t][0],sorted(v.TASKS[t][1] | (v.MFA_PROVIDERS
         $xmlPath = Join-Path $directory ('TEST-'+$entry[0]+'.xml')
         $doc.Save($xmlPath)
         (Get-Item -LiteralPath $xmlPath).LastWriteTimeUtc = $startedAt.AddSeconds(1)
-        if ($Task -in @('auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest')) {
+        if ($Task -in @('auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest','auth-service:branchContextProvidersTest')) {
             $cleanup = Join-Path $script:QaRepository ('build/qip-d02/providers/'+$Environment.BF_QA_RUN_ID+'/process-cleanup.json')
             if (Test-Path -LiteralPath $cleanup) { throw 'Previous provider cleanup was not consumed before launch.' }
             if ($script:OmitCleanupTask -ne $Task) {
@@ -113,7 +113,7 @@ print(json.dumps({mode:{t:[v.TASKS[t][0],sorted(v.TASKS[t][1] | (v.MFA_PROVIDERS
         if ($ledger.status -ne 'PASS' -or
             ($script:GuardCalls -join ',') -cne ((& $savedTasks $mode) -join ',')) { throw 'Harness task routing differs.' }
         if ($mode -eq 'All') {
-            foreach ($task in @('auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest')) {
+            foreach ($task in @('auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest','auth-service:branchContextProvidersTest')) {
                 if (-not (Test-Path -LiteralPath (Join-Path $output ('evidence/'+$task.Replace(':','-')+'/process-cleanup.json')))) {
                     throw 'Task-specific cleanup archive missing.'
                 }
@@ -121,9 +121,9 @@ print(json.dumps({mode:{t:[v.TASKS[t][0],sorted(v.TASKS[t][1] | (v.MFA_PROVIDERS
         }
         $guardChecks++
     }
-    # All remaining tasks passing must never hide either omitted provider task.
+    # All remaining tasks passing must never hide any omitted provider task.
     $Slice = 'All'
-    foreach ($missing in @('auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest')) {
+    foreach ($missing in @('auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest','auth-service:branchContextProvidersTest')) {
         $script:GuardOmittedTask = $missing
         function Get-AuthIdentityTasks([string]$Mode) {
             return @(& $savedTasks $Mode | Where-Object { $_ -ne $script:GuardOmittedTask })
@@ -138,7 +138,7 @@ print(json.dumps({mode:{t:[v.TASKS[t][0],sorted(v.TASKS[t][1] | (v.MFA_PROVIDERS
         $guardChecks++
     }
     Set-Item Function:Get-AuthIdentityTasks -Value $savedTasks
-    foreach ($missing in @('auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest')) {
+    foreach ($missing in @('auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest','auth-service:branchContextProvidersTest')) {
         $script:OmitCleanupTask = $missing
         $ledger = New-GuardLedger
         $output = Join-Path $testRoot ('results/'+$ledger.runId)

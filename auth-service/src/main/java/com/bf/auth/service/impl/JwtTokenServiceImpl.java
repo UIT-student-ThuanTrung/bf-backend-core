@@ -43,6 +43,25 @@ public class JwtTokenServiceImpl implements JwtTokenService {
 
     @Override
     public String generateStaffToken(User staff, UUID tenantId, Long customExpirationSeconds) {
+        return generateTenantToken(staff, tenantId, customExpirationSeconds, null);
+    }
+
+    @Override
+    public String generateOwnerBranchToken(User owner, UUID tenantId, UUID branchId) {
+        if (!"OWNER".equals(owner.getRoleCode())
+                || branchId == null
+                || branchRepository == null
+                || branchRepository
+                        .findByIdAndTenantId(branchId, tenantId)
+                        .filter(b -> "ACTIVE".equals(b.getStatus()))
+                        .isEmpty()) {
+            throw new RevocationOperationException(403);
+        }
+        return generateTenantToken(owner, tenantId, 900L, branchId);
+    }
+
+    private String generateTenantToken(
+            User staff, UUID tenantId, Long customExpirationSeconds, UUID selectedBranch) {
         try {
             var snapshot = accessStore.issuance(staff.getId(), tenantId);
             Instant now = snapshot.now();
@@ -57,7 +76,10 @@ public class JwtTokenServiceImpl implements JwtTokenService {
                     userRoleRepository != null
                             ? userRoleRepository.findRoleCodesByUserId(staff.getId())
                             : Collections.emptyList();
-            String primaryRole = !roles.isEmpty() ? roles.get(0) : staff.getRoleCode();
+            String primaryRole =
+                    selectedBranch != null
+                            ? "OWNER"
+                            : (!roles.isEmpty() ? roles.get(0) : staff.getRoleCode());
 
             // Resolve branch for staff:
             // 1. If staff is assigned to a specific branch in DB, prioritize it
@@ -95,6 +117,10 @@ public class JwtTokenServiceImpl implements JwtTokenService {
                                                     ? branches.get(0).getId()
                                                     : null;
                                         });
+            }
+
+            if (selectedBranch != null) {
+                branchId = selectedBranch;
             }
 
             JWTClaimsSet.Builder claimsBuilder =
