@@ -146,6 +146,8 @@ public class AreaServiceImpl implements AreaService {
         }
         diningTableRepository.saveAll(tables);
 
-        log.info("Deactivated area '{}' ({}) and {} table(s) in branch {}", area.getAreaName(), area.getAreaCode(), tables.size(), effectiveBranchId);
+        log.info(
+                "Deactivated area '{}' ({}) and {} table(s) in branch {}",
+                area.getAreaName(), area.getAreaCode(), tables.size(), effectiveBranchId);
     }
 }
