@@ -394,7 +394,7 @@ class StaffLoginCoverageTest(unittest.TestCase):
         return path, ledger
 
     def test_suite_completeness_and_registration_policy(self):
-        for mode, count in [("All", 64), ("Registration", 20)]:
+        for mode, count in [("All", 76), ("Registration", 20)]:
             path, ledger = self.suite(mode)
             self.assertEqual(verifier.verify_suite(self.root, path, mode, self.run), count)
         self.assertNotIn(verifier.STAFF_TASK, verifier.expected_tasks("Registration"))
@@ -403,7 +403,7 @@ class StaffLoginCoverageTest(unittest.TestCase):
             verifier.verify(self.root, verifier.STAFF_TASK, self.base, "Registration", self.run)
 
     def test_suite_rejects_omitted_task_even_when_all_recorded_tasks_pass(self):
-        for missing in (verifier.STAFF_TASK, verifier.PLATFORM_TASK):
+        for missing in (verifier.STAFF_TASK, verifier.PLATFORM_TASK, verifier.BRANCH_TASK):
             path, ledger = self.suite()
             ledger["tasks"] = [t for t in ledger["tasks"] if t["task"] != missing]
             path.write_text(json.dumps(ledger))
@@ -468,7 +468,7 @@ class StaffLoginCoverageTest(unittest.TestCase):
                 self.check(f)
 
     def test_all_provider_tasks_require_their_own_completed_cleanup(self):
-        tasks = ("auth-service:identityProvidersTest", verifier.STAFF_TASK, verifier.PLATFORM_TASK)
+        tasks = ("auth-service:identityProvidersTest", verifier.STAFF_TASK, verifier.PLATFORM_TASK, verifier.BRANCH_TASK)
         for index, task in enumerate(tasks):
             for fault in ("missing", "unfinished", "run", "borrow-receipt", "borrow-cleanup"):
                 other = self.emit(tasks[(index + 1) % len(tasks)], index=0)
@@ -489,3 +489,125 @@ class StaffLoginCoverageTest(unittest.TestCase):
                     os.utime(cleanup, (f[3] + 2, f[3] + 2))
                 with self.subTest(task=task, fault=fault), self.assertRaises(ValueError):
                     self.check(f)
+
+
+class BranchContextCoverageTest(unittest.TestCase):
+    """Synthetic verifier controls only; actual branch acceptance remains the frozen Java suite."""
+
+    def setUp(self):
+        self.helper = StaffLoginCoverageTest()
+        self.helper.setUp()
+        self.addCleanup(self.helper.doCleanups)
+
+    def emit(self, index=0):
+        return self.helper.emit(verifier.BRANCH_TASK, index=index)
+
+    def check(self, fixture):
+        return self.helper.check(fixture)
+
+    def test_frozen_twelve_methods_and_registration_exclusion(self):
+        import re
+        java = Path(__file__).resolve().parents[3] / "auth-service/src/test/java/com/bf/auth/identity/BranchContextProvidersPostgresTest.java"
+        methods = set(re.findall(r"@Test\s+void\s+(\w+)\(", java.read_text(encoding="utf-8")))
+        self.assertEqual(methods, verifier.BRANCH_CONTEXT)
+        self.assertEqual(len(methods), 12)
+        self.assertEqual(self.check(self.emit()), 12)
+        self.assertNotIn(verifier.BRANCH_TASK, verifier.expected_tasks("Registration"))
+        with self.assertRaises(ValueError):
+            verifier.verify(self.helper.root, verifier.BRANCH_TASK, self.helper.base, "Registration", self.helper.run)
+
+    def test_each_required_method_is_mandatory(self):
+        for missing in verifier.BRANCH_CONTEXT:
+            f = self.emit()
+            def remove(node):
+                node.remove(next(c for c in node if c.get("name") == missing + "()"))
+                node.set("tests", "11")
+            self.helper.rewrite_xml(f, remove)
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "methods missing"):
+                self.check(f)
+
+    def test_duplicate_extra_wrong_class_and_missing_xml_fail(self):
+        for fault in ("duplicate", "extra", "suite-class", "case-class", "missing", "count"):
+            f = self.emit()
+            if fault == "missing":
+                f[1].unlink()
+            else:
+                def corrupt(node):
+                    if fault == "duplicate":
+                        cases = node.findall("testcase")
+                        cases[-1].set("name", cases[0].get("name"))
+                    elif fault == "extra":
+                        ET.SubElement(node, "testcase", name="unapprovedExtra()", classname=node.get("name"))
+                        node.set("tests", "13")
+                    elif fault == "suite-class":
+                        node.set("name", "foreign.Class")
+                    elif fault == "case-class":
+                        node.find("testcase").set("classname", "foreign.Class")
+                    else:
+                        node.set("tests", "13")
+                self.helper.rewrite_xml(f, corrupt)
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                self.check(f)
+
+    def test_stale_late_failed_error_skipped_xml_fail(self):
+        for fault in ("stale", "late", "failure", "error", "skipped"):
+            for level in ("suite", "case"):
+                f = self.emit()
+                if fault in ("stale", "late"):
+                    when = f[3] - 1 if fault == "stale" else f[4] + 1
+                    os.utime(f[1], (when, when))
+                else:
+                    def mark(node):
+                        if level == "suite":
+                            node.set({"failure": "failures", "error": "errors", "skipped": "skipped"}[fault], "1")
+                        else:
+                            ET.SubElement(node.find("testcase"), fault)
+                    self.helper.rewrite_xml(f, mark)
+                with self.subTest(fault=fault, level=level), self.assertRaises(ValueError):
+                    self.check(f)
+
+    def test_task_run_interval_and_hash_attribution_fail_closed(self):
+        for field, value in (("task", verifier.PLATFORM_TASK), ("runId", "d" * 32),
+                             ("startUtc", self.helper.iso(self.helper.base - 1)),
+                             ("endUtc", self.helper.iso(self.helper.base + 6)),
+                             ("cleanupSha256", "0" * 64), ("reportSha256", {})):
+            f = self.emit()
+            data = json.loads(f[2].read_text()); data[field] = value; f[2].write_text(json.dumps(data))
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                self.check(f)
+
+    def test_missing_and_other_provider_cleanup_fail(self):
+        other = self.helper.emit(verifier.PLATFORM_TASK)
+        for fault in ("missing", "stale", "late", "borrow-receipt", "borrow-cleanup", "unstopped", "wrong-run"):
+            f = self.emit(index=1); cleanup = f[2].parent / "process-cleanup.json"
+            if fault == "missing":
+                cleanup.unlink()
+            elif fault in ("stale", "late"):
+                when = f[3] - 1 if fault == "stale" else f[4] + 1
+                os.utime(cleanup, (when, when))
+            elif fault == "borrow-receipt":
+                f[2].write_bytes(other[2].read_bytes())
+            elif fault == "borrow-cleanup":
+                borrowed = other[2].parent / "process-cleanup.json"
+                cleanup.write_bytes(borrowed.read_bytes()); os.utime(cleanup, (self.helper.base + 2, self.helper.base + 2))
+            else:
+                data = json.loads(cleanup.read_text()); data["allStopped" if fault == "unstopped" else "runId"] = False if fault == "unstopped" else "d" * 32
+                cleanup.write_text(json.dumps(data)); os.utime(cleanup, (f[3] + 2, f[3] + 2))
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                self.check(f)
+
+    def test_branch_task_cannot_be_missing_or_not_run_at_suite_level(self):
+        for fault in ("missing", "not-run", "wrong-receipt", "archive-hash"):
+            path, ledger = self.helper.suite()
+            branch = next(t for t in ledger["tasks"] if t["task"] == verifier.BRANCH_TASK)
+            if fault == "missing":
+                ledger["tasks"].remove(branch)
+            elif fault == "not-run":
+                branch["validation"] = "NOT_RUN"
+            elif fault == "wrong-receipt":
+                branch["taskEvidence"] = next(t for t in ledger["tasks"] if t["task"] == verifier.PLATFORM_TASK)["taskEvidence"]
+            else:
+                branch["reports"][0]["archiveSha256"] = "0" * 64
+            path.write_text(json.dumps(ledger))
+            with self.subTest(fault=fault), self.assertRaises(ValueError):
+                verifier.verify_suite(self.helper.root, path, "All", self.helper.run)

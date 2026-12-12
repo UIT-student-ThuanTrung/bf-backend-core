@@ -95,13 +95,31 @@ TASKS[PLATFORM_TASK] = ("com.bf.auth.identity.PlatformTenantProvidersPostgresTes
 PROVIDER_TASKS = {"auth-service:identityProvidersTest", STAFF_TASK, PLATFORM_TASK}
 TASKS[STAFF_TASK] = ("com.bf.auth.identity.StaffLoginProvidersPostgresTest", STAFF_LOGIN)
 
+BRANCH_TASK = "auth-service:branchContextProvidersTest"
+BRANCH_CONTEXT = {
+    "disabledActorAndSuspendedTenantFailClosed",
+    "foreignInactiveAndUnknownTargetsHaveSameGeneric404",
+    "gatewayIgnoresForgedBranchAndTenantHeaders",
+    "invalidBodyAndMissingCredentialAreRejected",
+    "noAssignedBranchReturnsRecoverableEmptyListWithoutGrant",
+    "ownerCurrentOwnedTenantOverridesHomeTenantAndAssignment",
+    "ownerListsOnlyActiveCurrentTenantBranchesAndSwitchesAcrossReplicas",
+    "ownerLosingTenantOwnershipCannotListOrSwitch",
+    "platformAndSupportCredentialsCannotAccessBranchContext",
+    "revokedCredentialCannotListOrMintReplacementToken",
+    "staffListsOnlyAssignedActiveBranchAndCannotSwitch",
+    "staleStaffAssignmentCannotExposeAnotherBranch",
+}
+TASKS[BRANCH_TASK] = ("com.bf.auth.identity.BranchContextProvidersPostgresTest", BRANCH_CONTEXT)
+PROVIDER_TASKS.add(BRANCH_TASK)
+
 
 def expected_tasks(slice_name):
     if slice_name == "Registration":
         return ["auth-service:registrationLifecyclePostgresTest", "auth-service:identityProvidersTest"]
     if slice_name == "All":
         return ["auth-service:registrationLifecyclePostgresTest", "auth-service:mfaLifecyclePostgresTest",
-                "auth-service:identityProvidersTest", STAFF_TASK, PLATFORM_TASK]
+                "auth-service:identityProvidersTest", STAFF_TASK, PLATFORM_TASK, BRANCH_TASK]
     raise ValueError("Unknown identity slice")
 
 
@@ -168,9 +186,11 @@ def verify(root, task, started, slice_name, run_id=None, evidence=None, ended=No
         raise ValueError("Unexpected staff login methods")
     if task == PLATFORM_TASK and discovered != methods:
         raise ValueError("Unexpected platform tenant methods")
+    if task == BRANCH_TASK and discovered != methods:
+        raise ValueError("Unexpected branch context methods")
     if task in PROVIDER_TASKS:
         if evidence is None:
-            if task in {STAFF_TASK, PLATFORM_TASK}:
+            if task in {STAFF_TASK, PLATFORM_TASK, BRANCH_TASK}:
                 raise ValueError("Task-attributed provider cleanup evidence required")
             cleanup_path = Path(root) / "build/qip-d02/providers" / run_id / "process-cleanup.json" if run_id else Path(root) / "missing"
             verify_cleanup(cleanup_path, started, run_id, ended)
@@ -225,7 +245,7 @@ def verify_suite(root, ledger_path, slice_name, run_id):
             if hashlib.sha256(archive.read_bytes()).hexdigest() != report.get("archiveSha256"):
                 raise ValueError("Archived identity report differs")
         total += count
-    if total != (64 if slice_name == "All" else 20):
+    if total != (76 if slice_name == "All" else 20):
         raise ValueError("Unexpected identity suite discovery")
     return total
 
