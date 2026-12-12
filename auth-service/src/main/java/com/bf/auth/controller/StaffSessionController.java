@@ -24,12 +24,12 @@ public class StaffSessionController {
     }
 
     @Operation(
-            summary = "Rotate a staff refresh token",
+            summary = "Rotate a session refresh token (Owner or Staff)",
             description =
-                    "Single-use opaque credential, bound to the original staff identity, tenant,"
+                    "Single-use opaque credential, bound to the original identity, tenant,"
                         + " branch and security revisions. Access lasts at most 15 minutes; the"
-                        + " session expires eight hours after PIN login without sliding renewal.")
-    @PostMapping("/api/v1/auth/staffs/refresh")
+                        + " session expires eight hours after login without sliding renewal.")
+    @PostMapping({"/api/v1/auth/staffs/refresh", "/api/v1/auth/refresh"})
     public ResponseEntity<ApiResponse<StaffLoginResponse>> refresh(
             @Valid @RequestBody StaffRefreshRequest request) {
         return ResponseEntity.ok()
@@ -37,6 +37,6 @@ public class StaffSessionController {
                 .body(
                         ApiResponse.success(
                                 sessions.refresh(request.refreshToken()),
-                                "Staff session refreshed"));
+                                "Session refreshed"));
     }
 }

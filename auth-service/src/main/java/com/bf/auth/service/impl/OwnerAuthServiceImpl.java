@@ -30,6 +30,7 @@ import com.bf.common.multitenancy.TenantContextHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -55,11 +56,14 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
     private final EmailService emailService;
     private final TokenRevocationService tokenRevocationService;
 
+    @Autowired(required = false)
+    private StaffSessionService staffSessionService;
+
     @Value("${security.auth.reset-token-expiration-minutes:30}")
     private int resetTokenExpirationMinutes = 30;
 
     @Override
-    @Transactional(readOnly = true)
+    @Transactional
     public OwnerLoginResponse login(OwnerLoginRequest request) {
         String normalizedEmail = request.email().toLowerCase(Locale.ROOT).trim();
 
@@ -198,8 +202,22 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
                 selectedTenant.getTenantName(),
                 selectedTenant.getId());
 
-        return new OwnerLoginResponse(
-                token, "Bearer", expiresIn, userSummary, currentTenantSummary, availableTenants);
+        OwnerLoginResponse response =
+                new OwnerLoginResponse(
+                        token,
+                        "Bearer",
+                        expiresIn,
+                        userSummary,
+                        currentTenantSummary,
+                        availableTenants);
+        if (staffSessionService != null) {
+            StaffSessionService.RefreshGrant grant =
+                    staffSessionService.issueRefreshForAccess(user, selectedTenant.getId(), token);
+            if (grant.refreshToken() != null) {
+                response = response.withRefresh(grant.refreshToken(), grant.refreshExpiresAt());
+            }
+        }
+        return response;
     }
 
     @Override

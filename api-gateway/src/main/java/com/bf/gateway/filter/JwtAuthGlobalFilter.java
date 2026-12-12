@@ -144,6 +144,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                             "/api/v1/auth/tenants/resolve",
                             "/api/v1/auth/staffs/login",
                             "/api/v1/auth/staffs/refresh",
+                            "/api/v1/auth/refresh",
                             "/api/v1/auth/login",
                             "/api/v1/auth/forgot-password",
                             "/api/v1/auth/reset-password",
