@@ -8,6 +8,8 @@ import com.bf.auth.repository.UserRepository;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.multitenancy.TenantContextHolder;
 
+import io.swagger.v3.oas.annotations.media.Schema;
+
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
@@ -26,6 +28,7 @@ import java.util.UUID;
 @Service
 @Transactional
 public class ReceiptApprovalService {
+    @Schema(name = "ReceiptApprovalRequest")
     public record Request(
             @NotNull UUID approverId,
             @NotBlank @Pattern(regexp = "[0-9]{4}") String pin,
