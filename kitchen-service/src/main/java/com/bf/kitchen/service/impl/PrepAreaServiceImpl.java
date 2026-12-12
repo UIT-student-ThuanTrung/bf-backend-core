@@ -13,6 +13,7 @@ import com.bf.kitchen.repository.PrepAreaRepository;
 import com.bf.kitchen.service.PrepAreaService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -26,6 +27,9 @@ public class PrepAreaServiceImpl implements PrepAreaService {
 
     private final PrepAreaRepository prepAreaRepository;
     private final PrepAreaMapper prepAreaMapper;
+
+    @Autowired(required = false)
+    private KitchenCodeGenerator codeGenerator;
 
     @Override
     @Transactional(readOnly = true)
@@ -48,10 +52,17 @@ public class PrepAreaServiceImpl implements PrepAreaService {
     @Transactional
     public PrepAreaResponse createPrepArea(CreatePrepAreaRequest request, UUID branchId) {
         UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
-        String normalizedCode = request.areaCode().trim().toUpperCase();
-
-        if (prepAreaRepository.existsByBranchIdAndAreaCode(effectiveBranchId, normalizedCode)) {
-            throw new DuplicateResourceException("Prep area code '" + normalizedCode + "' already exists in this branch");
+        String normalizedCode;
+        if (request.areaCode() == null || request.areaCode().isBlank()) {
+            normalizedCode = codeGenerator != null
+                    ? codeGenerator.nextUniqueCode(effectiveBranchId, "PREP_AREA", "TRAM", 2,
+                            code -> prepAreaRepository.existsByBranchIdAndAreaCode(effectiveBranchId, code))
+                    : "TRAM-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        } else {
+            normalizedCode = request.areaCode().trim().toUpperCase();
+            if (prepAreaRepository.existsByBranchIdAndAreaCode(effectiveBranchId, normalizedCode)) {
+                throw new DuplicateResourceException("Prep area code '" + normalizedCode + "' already exists in this branch");
+            }
         }
 
         List<PrepArea> existingActiveAreas = prepAreaRepository.findByBranchIdAndIsActiveTrue(effectiveBranchId);

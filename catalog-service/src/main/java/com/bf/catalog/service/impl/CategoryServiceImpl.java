@@ -15,6 +15,7 @@ import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -31,6 +32,9 @@ public class CategoryServiceImpl implements CategoryService {
     private final ProductRepository productRepository;
     private final CategoryMapper categoryMapper;
 
+    @Autowired(required = false)
+    private CatalogCodeGenerator codeGenerator;
+
     @Override
     @Transactional
     public CategoryResponse createCategory(CreateCategoryRequest request) {
@@ -38,9 +42,17 @@ public class CategoryServiceImpl implements CategoryService {
         log.info("Creating category '{}' with code '{}' for tenant '{}'",
                 request.categoryName(), request.categoryCode(), tenantId);
 
-        String normalizedCode = request.categoryCode().trim();
-        if (categoryRepository.existsByTenantIdAndCategoryCodeIgnoreCase(tenantId, normalizedCode)) {
-            throw new DuplicateResourceException("Category code '" + normalizedCode + "' already exists in this store");
+        String normalizedCode;
+        if (request.categoryCode() == null || request.categoryCode().isBlank()) {
+            normalizedCode = codeGenerator != null
+                    ? codeGenerator.nextUniqueCode(tenantId, "CATEGORY", "DM", 3,
+                            code -> categoryRepository.existsByTenantIdAndCategoryCodeIgnoreCase(tenantId, code))
+                    : "DM-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        } else {
+            normalizedCode = request.categoryCode().trim().toUpperCase();
+            if (categoryRepository.existsByTenantIdAndCategoryCodeIgnoreCase(tenantId, normalizedCode)) {
+                throw new DuplicateResourceException("Category code '" + normalizedCode + "' already exists in this store");
+            }
         }
 
         Category category = Category.builder()

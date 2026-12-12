@@ -35,6 +35,7 @@ import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.common.security.BranchSecurityResolver;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -59,15 +60,26 @@ public class ProductServiceImpl implements ProductService {
     private final ProductBranchSettingRepository productBranchSettingRepository;
     private final ProductAvailabilityLogRepository productAvailabilityLogRepository;
 
+    @Autowired(required = false)
+    private CatalogCodeGenerator codeGenerator;
+
     @Override
     @Transactional
     public ProductResponse createProduct(CreateProductRequest request) {
         UUID tenantId = TenantContextHolder.requireTenantId();
         log.info("Creating product '{}' for tenant '{}'", request.productName(), tenantId);
 
-        String normalizedCode = request.productCode().trim().toUpperCase();
-        if (productRepository.existsByTenantIdAndProductCodeIgnoreCase(tenantId, normalizedCode)) {
-            throw new DuplicateResourceException("Product code '" + normalizedCode + "' already exists in this store");
+        String normalizedCode;
+        if (request.productCode() == null || request.productCode().isBlank()) {
+            normalizedCode = codeGenerator != null
+                    ? codeGenerator.nextUniqueCode(tenantId, "PRODUCT", "SP", 3,
+                            code -> productRepository.existsByTenantIdAndProductCodeIgnoreCase(tenantId, code))
+                    : "SP-" + UUID.randomUUID().toString().substring(0, 6).toUpperCase();
+        } else {
+            normalizedCode = request.productCode().trim().toUpperCase();
+            if (productRepository.existsByTenantIdAndProductCodeIgnoreCase(tenantId, normalizedCode)) {
+                throw new DuplicateResourceException("Product code '" + normalizedCode + "' already exists in this store");
+            }
         }
 
         Category category = categoryRepository.findByIdAndTenantId(request.categoryId(), tenantId)

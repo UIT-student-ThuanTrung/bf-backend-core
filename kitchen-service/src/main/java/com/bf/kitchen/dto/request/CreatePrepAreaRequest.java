@@ -6,7 +6,6 @@ import jakarta.validation.constraints.Size;
 import java.util.UUID;
 
 public record CreatePrepAreaRequest(
-        @NotBlank(message = "Area code must not be blank")
         @Size(max = 30, message = "Area code must not exceed 30 characters")
         String areaCode,
 

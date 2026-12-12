@@ -7,9 +7,8 @@ import jakarta.validation.constraints.Size;
 
 @Schema(description = "Yêu cầu tạo danh mục món ăn mới")
 public record CreateCategoryRequest(
-    @Schema(description = "Mã danh mục duy nhất trong quán", example = "DM-TRASUA")
-    @NotBlank(message = "Category code is required")
-    @Pattern(regexp = "^[a-zA-Z0-9_-]{2,30}$", message = "Category code must be 2-30 alphanumeric characters")
+    @Schema(description = "Mã danh mục duy nhất trong quán (để trống để hệ thống tự sinh DM-001)", example = "DM-TRASUA")
+    @Pattern(regexp = "^$|^[a-zA-Z0-9_-]{2,30}$", message = "Category code must be 2-30 alphanumeric characters")
     String categoryCode,
 
     @Schema(description = "Tên danh mục hiển thị", example = "Trà Sữa")

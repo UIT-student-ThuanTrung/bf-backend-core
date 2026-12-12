@@ -19,9 +19,8 @@ public record CreateProductRequest(
     @NotNull(message = "Category ID is required")
     UUID categoryId,
 
-    @Schema(description = "Mã món ăn duy nhất trong quán", example = "SP-TRASUATAC")
-    @NotBlank(message = "Product code is required")
-    @Pattern(regexp = "^[a-zA-Z0-9_-]{2,50}$", message = "Product code must be 2-50 alphanumeric characters")
+    @Schema(description = "Mã món ăn duy nhất trong quán (để trống để hệ thống tự sinh SP-001)", example = "SP-TRASUATAC")
+    @Pattern(regexp = "^$|^[a-zA-Z0-9_-]{2,50}$", message = "Product code must be 2-50 alphanumeric characters")
     String productCode,
 
     @Schema(description = "Tên món ăn / sản phẩm", example = "Trà sữa Tắc")

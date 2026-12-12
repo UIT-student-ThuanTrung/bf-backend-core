@@ -4,7 +4,6 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 
 public record CreateAreaRequest(
-        @NotBlank(message = "Area code must not be blank")
         @Size(max = 30, message = "Area code must not exceed 30 characters")
         String areaCode,
 
