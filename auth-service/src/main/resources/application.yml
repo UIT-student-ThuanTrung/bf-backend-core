@@ -36,8 +36,8 @@ jwt:
   issuer: ${JWT_ISSUER:bf-auth-service}
   key-id: ${JWT_KEY_ID:bf-auth-key-v1}
   expiration-seconds: ${JWT_EXPIRATION_SECONDS:28800}
-  private-key-path: ${JWT_PRIVATE_KEY_PATH:classpath:certs/private_key.pem}
-  public-key-path: ${JWT_PUBLIC_KEY_PATH:classpath:certs/public_key.pem}
+  private-key-path: ${JWT_PRIVATE_KEY_PATH:}
+  public-key-path: ${JWT_PUBLIC_KEY_PATH:}
   private-key-pem: ${JWT_PRIVATE_KEY_PEM:}
   public-key-pem: ${JWT_PUBLIC_KEY_PEM:}
 
