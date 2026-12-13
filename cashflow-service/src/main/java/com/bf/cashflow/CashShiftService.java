@@ -2,6 +2,7 @@ package com.bf.cashflow;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -78,6 +79,15 @@ public class CashShiftService {
     public Optional<ShiftView> findCurrentOpenShift(UUID tenantId, UUID branchId) {
         shifts.prepareScope(tenantId, branchId);
         return shifts.findCurrentOpen(tenantId, branchId).map(CashShiftService::view);
+    }
+
+    /** Internal close input only. Never return expected amounts to a blind count client. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    CashShiftStore.DrawerTotals lockedTotals(UUID tenantId, UUID branchId, UUID shiftId) {
+        shifts.prepareScope(tenantId, branchId);
+        return shifts.lockedDrawerTotals(tenantId, branchId, shiftId)
+                .orElseThrow(
+                        () -> new ResponseStatusException(HttpStatus.CONFLICT, "Shift is not OPEN"));
     }
 
     private static ShiftView view(CashShiftStore.ShiftRow row) {

@@ -10,6 +10,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.springframework.web.server.ResponseStatusException;
 
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
@@ -551,6 +552,13 @@ class CashbookPostgresTest {
                         OrderPaymentPostgresTest.branch,
                         ACTOR,
                         BigDecimal.valueOf(100000));
+        var tenant = OrderPaymentPostgresTest.tenant;
+        var branch = OrderPaymentPostgresTest.branch;
+        var id = shift.shiftId();
+        var empty = totals(tenant, branch, id);
+        assertThat(empty.opening()).isEqualByComparingTo("100000");
+        assertThat(empty.income()).isZero();
+        assertThat(empty.expense()).isZero();
         var m = manual("CASH", "OUT", "5000");
         assertThat(request("/manual", "POST", m).statusCode()).isEqualTo(409);
         assertThat(
@@ -568,6 +576,40 @@ class CashbookPostgresTest {
                                 shift.shiftId()))
                 .isEqualByComparingTo("5000");
         data(request("/manual", "POST", manual("BANK", "IN", "20")));
+        data(request("/manual", "POST", copy(manual("BANK", "OUT", "55"), "Rent", id, null)));
+        data(request("/manual", "POST", copy(manual("CASH", "IN", "750"), "Sale", id, null)));
+        data(request("/manual", "POST", copy(m, "Rent", id, null)));
+        var payment =
+                new OrderPaymentPostgresTest.Payment(
+                        UUID.randomUUID(),
+                        tenant,
+                        branch,
+                        id,
+                        UUID.randomUUID(),
+                        UUID.randomUUID(),
+                        "CASH",
+                        BigDecimal.valueOf(250),
+                        Instant.now());
+        OrderPaymentPostgresTest.receive(payment);
+        OrderPaymentPostgresTest.receive(payment);
+        OrderPaymentPostgresTest.receive(OrderPaymentPostgresTest.payment("CASH", "9100"));
+        var actual = totals(tenant, branch, id);
+        assertThat(actual.income()).isEqualByComparingTo("1000");
+        assertThat(actual.expense()).isEqualByComparingTo("5000");
+        assertThat(actual.opening().add(actual.income()).subtract(actual.expense()))
+                .isEqualByComparingTo("96000");
+        assertThatThrownBy(() -> totals(UUID.randomUUID(), branch, id))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> totals(tenant, UUID.randomUUID(), id))
+                .isInstanceOf(ResponseStatusException.class);
+        OrderPaymentPostgresTest.service.closeShift(tenant, branch, id, ACTOR, BigDecimal.valueOf(96000));
+        assertThatThrownBy(() -> totals(tenant, branch, id))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
+    private static CashShiftStore.DrawerTotals totals(UUID tenant, UUID branch, UUID id) {
+        return OrderPaymentPostgresTest.tx.execute(
+                ignored -> OrderPaymentPostgresTest.service.lockedTotals(tenant, branch, id));
     }
 
     @Test
