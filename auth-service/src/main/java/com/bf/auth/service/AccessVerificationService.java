@@ -221,6 +221,18 @@ public class AccessVerificationService {
                                 } catch (ParseException invalid) {
                                     throw new RevocationOperationException(401);
                                 }
+                                if (!c.support() && c.tenant() != null) {
+                                    try {
+                                        String branch = claims.getStringClaim("branch_id");
+                                        store.verifyPosBinding(
+                                                c.key(),
+                                                c.user(),
+                                                c.tenant(),
+                                                branch == null ? null : uuid(branch));
+                                    } catch (ParseException invalid) {
+                                        throw new RevocationOperationException(401);
+                                    }
+                                }
                                 Instant deadline = c.expiry();
                                 if (c.support()) {
                                     if (!c.user().equals(state.sessionAdmin())

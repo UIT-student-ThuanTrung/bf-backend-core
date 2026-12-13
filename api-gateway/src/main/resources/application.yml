@@ -34,6 +34,18 @@ spring:
                 - Path=/api/v1/ai/bill-ocr,/api/v1/ai/bill-ocr/review
                 - Method=POST
 
+            - id: cashflow-service-docs
+              uri: ${CASHFLOW_SERVICE_URL:http://localhost:8087}
+              predicates:
+                - Path=/v3/api-docs/cashflow-service
+              filters:
+                - RewritePath=/v3/api-docs/cashflow-service, /v3/api-docs
+
+            - id: cashflow-service-api
+              uri: ${CASHFLOW_SERVICE_URL:http://localhost:8087}
+              predicates:
+                - Path=/api/v1/cashbook,/api/v1/cashbook/**
+
             # Route 1: Chuyển tiếp OpenAPI Docs của Catalog Service
             - id: catalog-service-docs
               uri: ${CATALOG_SERVICE_URL:http://localhost:8081}

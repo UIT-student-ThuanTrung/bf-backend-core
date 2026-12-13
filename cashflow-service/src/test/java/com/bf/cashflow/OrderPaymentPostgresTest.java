@@ -195,6 +195,8 @@ class OrderPaymentPostgresTest {
         root.execute(
                 "TRUNCATE "
                         + schema
+                        + ".cashbook_attachments,"
+                        + schema
                         + ".cashflow_inbox,"
                         + schema
                         + ".cashbook_entries,"

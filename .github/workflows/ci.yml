@@ -199,6 +199,41 @@ jobs:
             build/reports/problems/
           retention-days: 7
 
+  required-pos-device-context:
+    name: Required POS device context (8 cases, zero skips)
+    needs: detect-changes
+    if: contains(needs.detect-changes.outputs.matrix, '"auth-service"') || contains(needs.detect-changes.outputs.matrix, '"api-gateway"') || needs.detect-changes.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: temurin
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable wrapper
+        run: chmod +x gradlew
+      - name: Verify owned fixture and execution evidence guards
+        shell: pwsh
+        run: |
+          ./infra/tests/test-required-auth-identity.ps1
+          python3 -B -m unittest discover -s .github/scripts/tests -p test_auth_identity_verification.py
+      - name: Prepare official isolated POS QA images
+        run: |
+          docker pull postgres:15-alpine
+          docker pull redis:7-alpine
+      - name: Run actual Auth Gateway POS device acceptance
+        shell: pwsh
+        run: ./infra/test-required-auth-identity.ps1 -Slice PosDevice -DockerPath docker -JavaHome $env:JAVA_HOME -GradleUserHome "$HOME/.gradle" -PythonPath python3 -Online
+      - name: Upload fresh POS device XML manifests and cleanup
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pos-device-context-results
+          path: build/qip-d02/posdevice/
+          if-no-files-found: error
+          retention-days: 7
+
   order-tenant-isolation:
     name: Order US-19 PostgreSQL (required, zero skips)
     needs: detect-changes
