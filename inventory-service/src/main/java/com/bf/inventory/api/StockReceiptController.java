@@ -6,6 +6,7 @@ import com.bf.inventory.api.PurchaseModels.Confirm;
 import com.bf.inventory.api.PurchaseModels.DraftInput;
 import com.bf.inventory.api.PurchaseModels.Quote;
 import com.bf.inventory.api.PurchaseModels.Receipt;
+import com.bf.inventory.api.PurchaseModels.ReceiptDrawer;
 import com.bf.inventory.api.PurchaseModels.ReceiptSummary;
 import com.bf.inventory.api.PurchaseModels.Settings;
 import com.bf.inventory.api.PurchaseModels.Supplier;
@@ -32,6 +33,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -94,6 +96,12 @@ public class StockReceiptController {
         return ResponseEntity.created(URI.create("/api/v1/stock-receipts/" + receipt.receiptId()))
                 .eTag(PurchaseService.etag(receipt))
                 .body(ApiResponse.created(receipt, "Draft created"));
+    }
+
+    @GetMapping("/stock-receipts/drawers")
+    public ApiResponse<List<ReceiptDrawer>> receiptDrawers(
+            @AuthenticationPrincipal InventoryIdentity who) {
+        return ApiResponse.success(service.drawers(who));
     }
 
     @GetMapping("/stock-receipts")
