@@ -32,7 +32,7 @@ class OrderTest {
         order.releaseTable();
         order.recordPayment(UUID.randomUUID(), "CASH", BigDecimal.ONE, null, actor, now);
         assertThat(order.holdsTable()).isFalse();
-        order.recordPayment(UUID.randomUUID(), "CARD", order.balanceDue(), null, actor, now);
+        order.recordPayment(UUID.randomUUID(), "CARD", order.balanceDue(), "card-ref", actor, now);
         assertThat(order.status()).isEqualTo(Order.Status.PAID);
         assertThat(order.holdsTable()).isFalse();
     }
@@ -45,7 +45,7 @@ class OrderTest {
         order.add(item());
         order.recordPayment(UUID.randomUUID(), "CASH", BigDecimal.ONE, null, actor, now);
         assertThat(order.holdsTable()).isFalse();
-        order.recordPayment(UUID.randomUUID(), "CARD", order.balanceDue(), null, actor, now);
+        order.recordPayment(UUID.randomUUID(), "CARD", order.balanceDue(), "card-ref", actor, now);
         assertThat(order.holdsTable()).isFalse();
         assertThat(order.tableId()).isNull();
     }
@@ -72,7 +72,8 @@ class OrderTest {
         assertThatThrownBy(() -> order.add(item())).hasMessage("FINANCIAL_DATA_LOCKED");
     }
 
-    @Test void incompleteCaptureDoesNotInventBaseAndLegacyShapeIsPreserved() {
+    @Test
+    void incompleteCaptureDoesNotInventBaseAndLegacyShapeIsPreserved() {
         var mapper = JsonMapper.builder().findAndAddModules().build();
         var variant = UUID.randomUUID();
         var capture = new RecipeReferenceSet.Capture(2, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), variant,
@@ -90,7 +91,8 @@ class OrderTest {
         assertThat(mapper.writeValueAsString(mapper.readValue(historical, RecipeReferenceSet.class))).isEqualTo(historical);
     }
 
-    @Test void incompleteCaptureRequiresExhaustiveTruthfulProblems() {
+    @Test
+    void incompleteCaptureRequiresExhaustiveTruthfulProblems() {
         var variant = UUID.randomUUID();
         var emptyComplete = new RecipeReferenceSet.Capture(2, UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), variant,
                 List.of(), List.of(), Instant.now(), "COMPLETE", List.of());
@@ -101,7 +103,9 @@ class OrderTest {
         assertThatThrownBy(() -> new RecipeReferenceSet(List.of(new RecipeReferenceSet.Reference(UUID.randomUUID(),
                 RecipeReferenceSet.OwnerType.PRODUCT_VARIANT, variant, 1)), missing)).hasMessage("INVALID_RECIPE_REFERENCE_CAPTURE");
     }
-    @Test void legacyQuoteJsonRetainsRouteAndRouteOnlyChangeIsNotSameSale() {
+
+    @Test
+    void legacyQuoteJsonRetainsRouteAndRouteOnlyChangeIsNotSameSale() {
         var mapper = JsonMapper.builder().findAndAddModules().build();
         var original = quote("legacy-revision");
         String historical = mapper.writeValueAsString(original);
@@ -113,6 +117,7 @@ class OrderTest {
         assertThat(original.sameSale(changed)).isFalse();
         assertThat(decoded.prepAreaId()).isEqualTo(area);
     }
+
     static final UUID tenant = UUID.randomUUID(),
             branch = UUID.randomUUID(),
             actor = UUID.randomUUID(),
@@ -182,7 +187,7 @@ class OrderTest {
                 List.of(
                         new Order.OpenShift(UUID.randomUUID(), tenant, branch, "CLOSED"),
                         new Order.OpenShift(UUID.randomUUID(), UUID.randomUUID(), branch, "OPEN"),
-                        new Order.OpenShift(UUID.randomUUID(), tenant, UUID.randomUUID(), "OPEN")))
+                        new Order.OpenShift(UUID.randomUUID(), tenant, UUID.randomUUID(), "OPEN"))) {
             assertThatThrownBy(
                             () ->
                                     new Order(
@@ -195,6 +200,7 @@ class OrderTest {
                                             now,
                                             Order.Source.POS))
                     .isInstanceOf(OrderFailure.class);
+        }
     }
 
     @Test
@@ -412,8 +418,9 @@ class OrderTest {
                         () -> order.applyDiscounts(null, List.of(), actor, now),
                         () ->
                                 order.applyServiceFee(
-                                        ServiceFeeCalculator.Mode.DISABLED, "v1", null, null, now)))
+                                        ServiceFeeCalculator.Mode.DISABLED, "v1", null, null, now))) {
             assertThatThrownBy(edit::run).hasMessage("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        }
         send(order, a);
         order.progress(a.orderItemId(), Order.Progress.IN_PROGRESS);
         order.progress(a.orderItemId(), Order.Progress.DONE);
