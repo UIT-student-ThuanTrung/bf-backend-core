@@ -16,6 +16,7 @@ import com.bf.table.dto.response.AreaResponse;
 import com.bf.table.dto.response.DiningTableResponse;
 import com.bf.table.dto.response.TableOverviewResponse;
 import com.bf.table.dto.response.TableQrResponse;
+import com.bf.table.entity.enums.TableShape;
 import com.bf.table.entity.enums.TableStatus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -324,6 +325,66 @@ class TableServiceIntegrationTest {
         assertThat(updatedList.get(0).posY()).isEqualTo(200);
         assertThat(updatedList.get(1).posX()).isEqualTo(300);
         assertThat(updatedList.get(1).posY()).isEqualTo(400);
+    }
+
+    @Test
+    @DisplayName("Floor plan: Batch update persists shape, normalized rotation, and chair transfer capacity")
+    void shouldBatchUpdateLayoutVisualFieldsAndChairTransfer() {
+        AreaResponse area = areaService.createArea(
+                new CreateAreaRequest("KV-PLAN", "Main Floor", 10),
+                branchId
+        );
+        DiningTableResponse table1 = tableService.createTable(
+                new CreateTableRequest(area.id(), "FP-01", "Bàn FP 1", 4, 0, 0),
+                branchId
+        );
+        DiningTableResponse table2 = tableService.createTable(
+                new CreateTableRequest(area.id(), "FP-02", "Bàn FP 2", 4, 200, 0),
+                branchId
+        );
+
+        List<DiningTableResponse> updatedList = tableService.updateTablePositions(
+                new UpdateTablePositionsRequest(List.of(
+                        new TablePositionItem(table1.id(), 120, 80, 3, TableShape.RECTANGLE, 45),
+                        new TablePositionItem(table2.id(), 360, 80, 5, TableShape.ROUND, -45)
+                )),
+                branchId
+        );
+
+        assertThat(updatedList).hasSize(2);
+        assertThat(updatedList.get(0).capacity()).isEqualTo(3);
+        assertThat(updatedList.get(0).shape()).isEqualTo(TableShape.RECTANGLE);
+        assertThat(updatedList.get(0).rotation()).isEqualTo(45);
+        assertThat(updatedList.get(1).capacity()).isEqualTo(5);
+        assertThat(updatedList.get(1).shape()).isEqualTo(TableShape.ROUND);
+        assertThat(updatedList.get(1).rotation()).isEqualTo(315);
+    }
+
+    @Test
+    @DisplayName("Floor plan: Reject reducing capacity on an occupied table")
+    void shouldRejectReducingChairsOnOccupiedTable() {
+        AreaResponse area = areaService.createArea(
+                new CreateAreaRequest("KV-OCC", "Occupied Floor", 11),
+                branchId
+        );
+        DiningTableResponse occupiedTable = tableService.createTable(
+                new CreateTableRequest(area.id(), "OCC-01", "Bàn Đang Ngồi", 4, 0, 0),
+                branchId
+        );
+        tableService.syncTableFromOrder(
+                occupiedTable.id(),
+                new InternalTableSyncRequest(TableStatus.OCCUPIED, UUID.randomUUID(), "HD-100", BigDecimal.TEN, Instant.now()),
+                branchId
+        );
+
+        assertThatThrownBy(() -> tableService.updateTablePositions(
+                new UpdateTablePositionsRequest(List.of(
+                        new TablePositionItem(occupiedTable.id(), 100, 100, 3, TableShape.SQUARE, 0)
+                )),
+                branchId
+        ))
+                .isInstanceOf(BadRequestException.class)
+                .hasMessageContaining("Cannot reduce chairs");
     }
 
     @Test

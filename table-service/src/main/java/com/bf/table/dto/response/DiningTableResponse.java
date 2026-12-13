@@ -1,5 +1,6 @@
 package com.bf.table.dto.response;
 
+import com.bf.table.entity.enums.TableShape;
 import com.bf.table.entity.enums.TableStatus;
 
 import java.math.BigDecimal;
@@ -17,6 +18,8 @@ public record DiningTableResponse(
         Integer capacity,
         Integer posX,
         Integer posY,
+        TableShape shape,
+        Integer rotation,
         TableStatus status,
         UUID currentOrderId,
         String currentOrderCode,

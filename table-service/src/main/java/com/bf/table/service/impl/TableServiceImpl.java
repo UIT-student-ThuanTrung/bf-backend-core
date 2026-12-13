@@ -22,6 +22,7 @@ import com.bf.table.dto.response.TableOverviewResponse;
 import com.bf.table.dto.response.TableQrResponse;
 import com.bf.table.entity.Area;
 import com.bf.table.entity.DiningTable;
+import com.bf.table.entity.enums.TableShape;
 import com.bf.table.entity.enums.TableStatus;
 import com.bf.table.mapper.TableMapper;
 import com.bf.table.repository.AreaRepository;
@@ -131,6 +132,8 @@ public class TableServiceImpl implements TableService {
                 .capacity(request.capacity() != null ? request.capacity() : 4)
                 .posX(request.posX() != null ? request.posX() : 0)
                 .posY(request.posY() != null ? request.posY() : 0)
+                .shape(request.shape() != null ? request.shape() : TableShape.SQUARE)
+                .rotation(normalizeRotation(request.rotation()))
                 .status(TableStatus.AVAILABLE)
                 .currentAmount(BigDecimal.ZERO)
                 .isActive(true)
@@ -167,6 +170,12 @@ public class TableServiceImpl implements TableService {
         }
         if (request.posY() != null) {
             table.setPosY(request.posY());
+        }
+        if (request.shape() != null) {
+            table.setShape(request.shape());
+        }
+        if (request.rotation() != null) {
+            table.setRotation(normalizeRotation(request.rotation()));
         }
         if (request.isActive() != null) {
             table.setActive(request.isActive());
@@ -215,6 +224,24 @@ public class TableServiceImpl implements TableService {
 
             table.setPosX(item.posX());
             table.setPosY(item.posY());
+            if (item.capacity() != null) {
+                if (item.capacity() < 1) {
+                    throw new BadRequestException("Table capacity must be at least 1");
+                }
+                if (item.capacity() < table.getCapacity() && table.getStatus() != TableStatus.AVAILABLE) {
+                    throw new BadRequestException(
+                            "Cannot reduce chairs on table '" + table.getTableName()
+                                    + "' while status is " + table.getStatus()
+                    );
+                }
+                table.setCapacity(item.capacity());
+            }
+            if (item.shape() != null) {
+                table.setShape(item.shape());
+            }
+            if (item.rotation() != null) {
+                table.setRotation(normalizeRotation(item.rotation()));
+            }
             DiningTable savedTable = diningTableRepository.save(table);
 
             DiningTableResponse res = toEnhancedTableResponse(savedTable);
@@ -411,5 +438,16 @@ public class TableServiceImpl implements TableService {
         }
 
         return new DurableAck(request.eventId(), true);
+    }
+
+    private int normalizeRotation(Integer rotation) {
+        if (rotation == null) {
+            return 0;
+        }
+        int normalized = rotation % 360;
+        if (normalized < 0) {
+            normalized += 360;
+        }
+        return normalized;
     }
 }
