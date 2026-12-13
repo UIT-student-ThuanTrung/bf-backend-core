@@ -173,6 +173,15 @@ public class OrderRepository {
                 && order.status() != Order.Status.REFUNDED) {
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED");
         }
+        if (!current.order().hasCompletedPayment()
+                && current.order().finalPayable().compareTo(order.finalPayable()) != 0) {
+            sql.update(
+                    """
+                    UPDATE orders SET bill_count=NULL, bills_confirmed_by=NULL, bills_confirmed_at=NULL
+                    WHERE tenant_id=? AND branch_id=? AND order_id=? AND bill_count IS NOT NULL
+                    """,
+                    scope.tenantId(), scope.branchId(), order.orderId());
+        }
         long epoch = current.claimEpoch();
         if (current.order().holdsTable() && !order.holdsTable()) {
             epoch = sql.queryForObject(

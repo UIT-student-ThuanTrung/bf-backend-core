@@ -5,6 +5,7 @@ import com.bf.order.api.OrderApi.ApplyDiscountInput;
 import com.bf.order.api.OrderApi.ApplyServiceFeeInput;
 import com.bf.order.api.OrderApi.CancelItemInput;
 import com.bf.order.api.OrderApi.Create;
+import com.bf.order.api.OrderApi.EqualBillRequest;
 import com.bf.order.api.OrderApi.ItemInput;
 import com.bf.order.api.OrderApi.MergeOrderInput;
 import com.bf.order.api.OrderApi.MoveTableInput;
@@ -17,6 +18,7 @@ import com.bf.order.api.OrderApi.TakeawayTicket;
 import com.bf.order.api.OrderApi.View;
 import com.bf.order.domain.OrderFailure;
 import com.bf.order.dto.request.RefundOrderRequest;
+import com.bf.order.persistence.BillAllocation;
 import com.bf.order.print.ReceiptPrintService;
 import com.bf.order.service.OrderService;
 
@@ -132,13 +134,35 @@ public class OrderController {
         return result(200, service.applyServiceFee(orderId, version(version), key, input));
     }
 
+    @GetMapping("/{orderId}/equal-bills")
+    @io.swagger.v3.oas.annotations.Operation(
+            description = "People is zero for an unsplit order. Paid totals are keyed by one-based bill"
+                    + " number. Missing entries have no completed payment.")
+    public ApiResponse<BillAllocation.Breakdown> bills(@PathVariable UUID orderId) {
+        return ApiResponse.success(service.bills(orderId));
+    }
+
+    @PostMapping("/{orderId}/equal-bills")
+    @io.swagger.v3.oas.annotations.Operation(
+            description = "Confirm the displayed whole-dong allocation on a dine-in order. Requires"
+                    + " If-Match. Earlier bills receive one extra dong until the remainder is exhausted."
+                    + " The first completed payment freezes the allocation.")
+    public ResponseEntity<ApiResponse<Result>> confirmBills(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody EqualBillRequest input) {
+        return result(200, service.confirmBills(orderId, version(version), key, input));
+    }
+
     @PostMapping("/{orderId}/pay")
     @io.swagger.v3.oas.annotations.Operation(
             summary = "Record one Order payment",
             description =
                     "Commits a payment and its Cashflow outbox event atomically, including partial"
-                        + " settlements. When the order reaches PAID, Inventory consumption outbox"
-                        + " events are committed in the same transaction. Retry the same"
+                        + " settlements. Select a bill number when equal bills are confirmed."
+                        + " VietQR requires bank reconciliation. Payment never triggers stock consumption."
+                        + " Retry the same"
                         + " Idempotency-Key and content to replay the original result. After the"
                         + " first completed payment, financial edits are locked; additional valid"
                         + " payments remain allowed. Downstream delivery is asynchronous.")

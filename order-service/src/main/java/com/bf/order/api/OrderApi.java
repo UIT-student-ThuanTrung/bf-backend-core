@@ -69,11 +69,16 @@ public final class OrderApi {
     public record TakeawayTicket(@NotNull UUID orderId, @NotBlank String queueNo) {}
 
     public record PaymentInput(
-            @NotNull @Pattern(regexp = "CASH|VIETQR|CARD|OTHER") String paymentMethod,
+            @NotNull @Pattern(regexp = "CASH|CARD|OTHER") String paymentMethod,
             @NotNull @DecimalMin("1") BigDecimal amount,
             @Schema(description = "Required nonblank external transaction ID for CARD and OTHER (up to 128 characters).")
                     String transactionReference,
-            @JsonInclude(JsonInclude.Include.NON_NULL) @Size(max = 255) String substituteReason) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Size(max = 255) String substituteReason,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Min(1) Integer billNumber) {
+        public PaymentInput(String paymentMethod, BigDecimal amount, String reference, String reason) {
+            this(paymentMethod, amount, reference, reason, null);
+        }
+
         public PaymentInput(String paymentMethod, BigDecimal amount, String transactionReference) {
             this(paymentMethod, amount, transactionReference, null);
         }
@@ -84,6 +89,8 @@ public final class OrderApi {
     public record MoveTableInput(@NotNull UUID targetTableId) {}
 
     public record MergeOrderInput(@NotNull UUID targetOrderId) {}
+
+    public record EqualBillRequest(@NotNull @Min(2) Integer people, @NotNull @DecimalMin("2") BigDecimal total) {}
 
     public record SplitOrderInput(
             @NotNull UUID newOrderId,

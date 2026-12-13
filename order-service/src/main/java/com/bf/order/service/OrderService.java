@@ -5,6 +5,7 @@ import com.bf.order.api.OrderApi.ApplyServiceFeeInput;
 import com.bf.order.api.OrderApi.CancelItemInput;
 import com.bf.order.api.OrderApi.Create;
 import com.bf.order.api.OrderApi.Delivery;
+import com.bf.order.api.OrderApi.EqualBillRequest;
 import com.bf.order.api.OrderApi.ItemInput;
 import com.bf.order.api.OrderApi.MergeOrderInput;
 import com.bf.order.api.OrderApi.MoveTableInput;
@@ -16,12 +17,14 @@ import com.bf.order.api.OrderApi.SplitOrderInput;
 import com.bf.order.api.OrderApi.TakeawayTicket;
 import com.bf.order.api.OrderApi.View;
 import com.bf.order.context.OrderScopeContext;
+import com.bf.order.domain.EqualBills;
 import com.bf.order.domain.Order;
 import com.bf.order.domain.OrderFailure;
 import com.bf.order.domain.RecipeReferenceSet;
 import com.bf.order.domain.TakeawayPolicy;
 import com.bf.order.dto.request.RefundOrderRequest;
 import com.bf.order.integration.OrderDependencies;
+import com.bf.order.persistence.BillAllocation;
 import com.bf.order.persistence.OrderRepository;
 import com.bf.order.persistence.OrderRepository.Stored;
 import com.bf.order.persistence.OrderShiftSeal;
@@ -401,7 +404,63 @@ public class OrderService {
         return commit(stored, version, key, hash, null);
     }
 
+    private void requireBillActor() {
+        var role = OrderScopeContext.require().role();
+        if (role != OrderScope.Role.CASHIER && role != OrderScope.Role.OWNER
+                && role != OrderScope.Role.MANAGER) {
+            throw new OrderFailure(403, "FORBIDDEN");
+        }
+    }
+
+    public BillAllocation.Breakdown bills(UUID id) {
+        requireBillActor();
+        return transactions.write(sql -> BillAllocation.read(sql, repository.load(sql, id, true)));
+    }
+
+    public Result confirmBills(UUID id, int version, String key, EqualBillRequest input) {
+        requireBillActor();
+        authorizeMutation(id);
+        var scope = OrderScopeContext.require();
+        String digest = hash("EQUAL_BILLS:" + id + ":" + scope.userId() + ":" + version, input);
+        return concurrentReplay(key, digest, () -> {
+            var prior = replay(key, digest);
+            if (prior != null) {
+                return prior;
+            }
+            var stored = prepare(id, version);
+            var order = stored.order();
+            if (order.orderType() != Order.Type.DINE_IN || order.items().isEmpty()
+                    || (order.status() != Order.Status.DRAFT && order.status() != Order.Status.PENDING)
+                    || order.hasCompletedPayment()) {
+                throw OrderFailure.conflict("ORDER_NOT_SPLITTABLE");
+            }
+            var bills = new EqualBills(input.total(), input.people());
+            if (order.finalPayable().compareTo(bills.total()) != 0) {
+                throw OrderFailure.conflict("BILL_PREVIEW_CHANGED");
+            }
+            var shift = verifyOpenShift(order.shiftId(), order.tenantId(), order.branchId());
+            if (shift.deviceId() != null && (!"ACTIVE".equals(shift.deviceStatus())
+                    || !shift.deviceId().equals(dependencies.currentPos()))) {
+                throw new OrderFailure(403, "ORIGINAL_POS_REQUIRED");
+            }
+            return transactions.write(sql -> {
+                lockKey(sql, key);
+                var repeated = replay(sql, key, digest);
+                if (repeated != null) {
+                    return repeated;
+                }
+                var saved = repository.save(sql, stored, version);
+                BillAllocation.confirm(sql, order, bills.people());
+                tableEvent(sql, saved, null);
+                return remember(sql, key, digest, new Result(View.of(saved), null));
+            });
+        });
+    }
+
     public Result pay(UUID id, int version, String key, PaymentInput input) {
+        if ("VIETQR".equals(input.paymentMethod())) {
+            throw new OrderFailure(400, "VIETQR_SESSION_REQUIRED");
+        }
         return submitPayment(id, version, key, input, false);
     }
 
@@ -496,6 +555,9 @@ public class OrderService {
                                 return repeated;
                             }
                             var saved = repository.save(sql, stored, version);
+                            BillAllocation.assign(
+                                    sql, saved, paymentId, payment.amount(),
+                                    input.billNumber(), bank);
                             if (pos != null
                                     && sql.update(
                                                     """
