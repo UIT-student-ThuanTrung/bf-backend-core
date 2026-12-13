@@ -1,4 +1,4 @@
--- Migration V3: Add visual floor-plan fields (shape, rotation) to tables
+-- Migration V4: Add visual floor-plan fields (shape, rotation) to tables
 
 ALTER TABLE tables
     ADD COLUMN IF NOT EXISTS shape VARCHAR(20) NOT NULL DEFAULT 'SQUARE'
