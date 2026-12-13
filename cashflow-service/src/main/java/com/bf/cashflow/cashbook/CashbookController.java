@@ -148,6 +148,24 @@ public class CashbookController {
         return ApiResponse.success(service.create(scope(actor), request));
     }
 
+    @Operation(operationId = "cashbookReversalStatus")
+    @GetMapping("/entries/{entryId}/reversal")
+    public ApiResponse<CashbookApi.ReversalStatus> reversalStatus(
+            Authentication actor, @PathVariable long entryId) {
+        return ApiResponse.success(service.reversalStatus(scope(actor), entryId));
+    }
+
+    @Operation(
+            operationId = "cashbookReverseManual",
+            summary = "Reverse one whole locked manual entry in the current period")
+    @PostMapping("/entries/{entryId}/reversal")
+    public ApiResponse<CashbookApi.Entry> reverse(
+            Authentication actor,
+            @PathVariable long entryId,
+            @Valid @RequestBody CashbookApi.Reversal input) {
+        return ApiResponse.success(service.reverse(scope(actor), entryId, input));
+    }
+
     @Operation(operationId = "cashbookGetEntry")
     @GetMapping("/entries/{entryId}")
     public ApiResponse<CashbookApi.Entry> entry(Authentication actor, @PathVariable long entryId) {

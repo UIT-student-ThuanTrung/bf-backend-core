@@ -16,6 +16,7 @@ import com.bf.order.domain.Order;
 import com.bf.order.domain.OrderFailure;
 import com.bf.order.dto.response.VietQrSessionResponse;
 import com.bf.order.integration.OrderDependencies;
+import com.bf.order.api.OrderApi.PaymentInput;
 import com.bf.order.repository.VietQrSessionRepository;
 import com.bf.order.security.OrderScope;
 import com.bf.order.security.TenantBranchScope;
@@ -57,6 +58,8 @@ class VietQrOrderPostgresTest {
     private static VietQrMerchantClient merchant;
 
     private static UUID shiftId;
+    private static OrderDependencies dependencies;
+    private static OrderService service;
 
     @BeforeAll
     static void start() {
@@ -77,13 +80,14 @@ class VietQrOrderPostgresTest {
         var transactions = new OrderTransactionExecutor(jdbc, new JdbcTransactionManager(source),
                 new OrderDatabaseRoleGuard(jdbc));
         orders = new OrderRepository(transactions, JsonMapper.builder().findAndAddModules().build());
-        var dependencies = mock(OrderDependencies.class);
+        dependencies = mock(OrderDependencies.class);
         shiftId = UUID.randomUUID();
         when(dependencies.verifyShift(shiftId))
                 .thenReturn(new Order.OpenShift(shiftId, SCOPE.tenantId(), SCOPE.branchId(), "OPEN"));
         merchant = mock(VietQrMerchantClient.class);
         when(merchant.generate(eq(SCOPE.tenantBranch()), any(VietQrGenerationRequest.class)))
                 .thenReturn(new VietQrCode("simulated-qr", "001234", null));
+        service = new OrderService(orders, transactions, dependencies);
         payments = new VietQrPaymentServiceImpl(transactions, orders, new VietQrSessionRepository(),
                 merchant, dependencies, new OrderService(orders, transactions, dependencies));
     }
@@ -116,6 +120,51 @@ class VietQrOrderPostgresTest {
         assertThat(as(() -> payments.receipts(session.orderId(), session.reference()))).hasSize(1);
         assertThat(admin.queryForObject("SELECT count(*) FROM " + SCHEMA
                 + ".order_outbox WHERE order_id=? AND target='CASHFLOW'", Integer.class, session.orderId())).isEqualTo(1);
+    }
+
+    @Test
+    void revokedCounterRequiresManagerReviewAtAnotherActivePos() {
+        var original = UUID.randomUUID();
+        var replacement = UUID.randomUUID();
+        var manager = new OrderScope(SCOPE.tenantId(), SCOPE.branchId(), UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var stored = order(false);
+        var id = stored.order().orderId();
+        var input = new PaymentInput("CASH", BigDecimal.valueOf(500), null);
+        try {
+            when(dependencies.verifyShift(shiftId)).thenReturn(new Order.OpenShift(
+                    shiftId, SCOPE.tenantId(), SCOPE.branchId(), "OPEN", original, "ACTIVE"));
+            when(dependencies.currentPos()).thenReturn(replacement);
+            assertThatThrownBy(() -> as(() -> service.pay(id, stored.version(), "wrong-pos", input)))
+                    .hasMessage("ORIGINAL_COUNTER_REQUIRED");
+            assertThatThrownBy(() -> as(() -> payments.create(id, "wrong-qr")))
+                    .hasMessage("ORIGINAL_COUNTER_REQUIRED");
+            when(dependencies.currentPos()).thenReturn(original);
+            var qr = as(() -> payments.create(id, "before-revoke"));
+            var incoming = transfer(qr, 500, "revoked-credit");
+            when(dependencies.verifyShift(shiftId)).thenReturn(new Order.OpenShift(
+                    shiftId, SCOPE.tenantId(), SCOPE.branchId(), "OPEN", original, "REVOKED"));
+            assertThat(receive(SCOPE.tenantBranch(), incoming)).isEqualTo("REVIEW_COUNTER_REVOKED");
+            assertThat(as(() -> orders.get(id).order().payments())).isEmpty();
+            when(merchant.lookup(eq(SCOPE.tenantBranch()), any())).thenReturn(List.of(incoming));
+            assertThatThrownBy(() -> OrderScopeContext.call(manager,
+                    () -> payments.reconcile(id, qr.reference(), "Checked"))).hasMessage("ACTIVE_POS_REQUIRED");
+            when(dependencies.currentPos()).thenReturn(replacement);
+            assertThatThrownBy(() -> OrderScopeContext.call(manager,
+                    () -> service.pay(id, stored.version(), "no-reason", input))).hasMessage("SUBSTITUTE_REASON_REQUIRED");
+            var receipts = OrderScopeContext.call(manager,
+                    () -> payments.reconcile(id, qr.reference(), "Checked"));
+            assertThat(receipts.getFirst().status()).isEqualTo("PAID");
+            assertThat(as(() -> orders.get(id).order().shiftId())).isEqualTo(shiftId);
+            assertThat(admin.queryForObject("SELECT count(*) FROM " + SCHEMA
+                    + ".order_payments WHERE order_id=? AND original_counter=? AND collecting_counter=?"
+                    + " AND paid_by=? AND substitute_reason='Checked'", Integer.class, id, original,
+                    replacement, manager.userId())).isEqualTo(1);
+            assertThat(receive(SCOPE.tenantBranch(), incoming)).isEqualTo("PAID");
+            assertThat(as(() -> orders.get(id).order().payments())).hasSize(1);
+        } finally {
+            when(dependencies.verifyShift(shiftId)).thenReturn(
+                    new Order.OpenShift(shiftId, SCOPE.tenantId(), SCOPE.branchId(), "OPEN"));
+        }
     }
 
     @Test

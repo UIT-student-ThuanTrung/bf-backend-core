@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.bf.cashflow.cashbook.CashbookService;
 import com.bf.cashflow.cashbook.CashbookStore;
+import com.bf.cashflow.shift.CounterService;
+import com.bf.cashflow.shift.Settlement;
+import com.bf.cashflow.shift.CounterStore;
 import com.bf.cashflow.shift.ShiftPolicyService;
 import com.bf.cashflow.shift.ShiftPolicyStore;
 
@@ -35,6 +38,9 @@ import java.util.Set;
             "cashflow.inventory-secret=test-cashflow-export-only"
         })
 class CashflowOpenApiTest {
+    @MockitoBean CounterService counterService;
+    @MockitoBean Settlement settlement;
+    @MockitoBean CounterStore counterStore;
     @MockitoBean ShiftPolicyStore policyStore;
     @MockitoBean ShiftPolicyService policyService;
     @MockitoBean CashbookStore cashbookStore;

@@ -1,6 +1,7 @@
 package com.bf.cashflow;
 
 import com.bf.cashflow.dto.request.OrderRefundPayload;
+import com.bf.cashflow.shift.CounterClient;
 import com.bf.common.dto.ApiResponse;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -13,6 +14,7 @@ import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -57,6 +59,7 @@ public class InternalCashflowController {
     public record DurableAck(UUID eventId, boolean durable) {}
 
     private final CashShiftService shiftService;
+    private final CounterClient counters;
     private final String orderSecret;
     private final JsonMapper json;
 
@@ -64,6 +67,16 @@ public class InternalCashflowController {
             CashShiftService shiftService,
             @Value("${cashflow.order-secret}") String orderSecret,
             JsonMapper json) {
+        this(shiftService, orderSecret, json, null);
+    }
+
+    @Autowired
+    public InternalCashflowController(
+            CashShiftService shiftService,
+            @Value("${cashflow.order-secret}") String orderSecret,
+            JsonMapper json,
+            CounterClient counters) {
+        this.counters = counters;
         if (orderSecret.isBlank()) {
             throw new IllegalArgumentException("Order service credential required");
         }
@@ -85,6 +98,23 @@ public class InternalCashflowController {
         }
 
         var shift = shiftService.verifyShift(tenantId, branchId, request.shiftId());
+        if (shift.deviceId() != null) {
+            var status = counters.deviceStatus(tenantId, branchId, shift.deviceId());
+            shift =
+                    new CashShiftService.ShiftView(
+                            shift.shiftId(),
+                            shift.tenantId(),
+                            shift.branchId(),
+                            shift.status(),
+                            shift.openedBy(),
+                            shift.openedAt(),
+                            shift.closedBy(),
+                            shift.closedAt(),
+                            shift.initialBalance(),
+                            shift.actualCashBalance(),
+                            shift.deviceId(),
+                            status);
+        }
         return ApiResponse.success(shift);
     }
 

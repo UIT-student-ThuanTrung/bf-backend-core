@@ -40,6 +40,10 @@ class RequiredXmlTests(unittest.TestCase):
     def valid(self, suite, task):
         for cls in verifier.TASKS[suite][task]:
             names = sorted(verifier.RECIPE_METHODS) if cls.endswith(".VersionedRecipeIntegrationTest") else verifier.RECEIPT_METHODS.get(task, {}).get(cls)
+            if cls.endswith(".VietQrOrderPostgresTest"):
+                names = ["revokedCounterRequiresManagerReviewAtAnotherActivePos"]
+            if cls.endswith(".OrderBusinessPostgresTest"):
+                names = ["closingBlocksOnDraftAndSerializesLateCreatesPerBranch"]
             if cls.endswith(".CashbookPostgresTest"):
                 names = sorted(verifier.CASHBOOK_METHODS)
             self.xml(task, cls, names)

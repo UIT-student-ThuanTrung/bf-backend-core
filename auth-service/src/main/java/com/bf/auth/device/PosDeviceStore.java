@@ -21,6 +21,11 @@ public class PosDeviceStore {
     }
 
     public void prepare(PosDeviceApi.Scope scope) {
+        prepareBranch(scope.tenant(), scope.branch());
+        validateActor(scope);
+    }
+
+    void prepareBranch(UUID tenant, UUID branch) {
         if (Boolean.TRUE.equals(
                 jdbc.queryForObject(
                         "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname=current_user",
@@ -30,11 +35,14 @@ public class PosDeviceStore {
         jdbc.queryForObject(
                 "SELECT set_config('app.tenant_id',?,true)",
                 String.class,
-                scope.tenant().toString());
+                tenant.toString());
         jdbc.queryForObject(
                 "SELECT set_config('app.branch_id',?,true)",
                 String.class,
-                scope.branch().toString());
+                branch.toString());
+    }
+
+    private void validateActor(PosDeviceApi.Scope scope) {
         Boolean valid =
                 jdbc.queryForObject(
                         """
@@ -55,12 +63,16 @@ public class PosDeviceStore {
     }
 
     public List<PosDeviceApi.Device> list(PosDeviceApi.Scope scope) {
+        return list(scope.tenant(), scope.branch());
+    }
+
+    List<PosDeviceApi.Device> list(UUID tenant, UUID branch) {
         return jdbc.query(
                 "SELECT * FROM auth_pos_devices WHERE tenant_id=? AND branch_id=? ORDER BY"
                         + " registered_at,device_id",
                 PosDeviceStore::map,
-                scope.tenant(),
-                scope.branch());
+                tenant,
+                branch);
     }
 
     public Optional<PosDeviceApi.Device> find(PosDeviceApi.Scope scope, UUID id, boolean lock) {

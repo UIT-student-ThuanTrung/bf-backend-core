@@ -23,6 +23,12 @@ public class PosDeviceService {
     }
 
     @Transactional(readOnly = true)
+    public List<PosDeviceApi.Device> branchDevices(UUID tenant, UUID branch) {
+        store.prepareBranch(tenant, branch);
+        return store.list(tenant, branch);
+    }
+
+    @Transactional(readOnly = true)
     public List<PosDeviceApi.Device> list(String authorization) {
         var scope = scope(authorization, "GET", "/api/v1/auth/pos-devices");
         return store.list(scope);
