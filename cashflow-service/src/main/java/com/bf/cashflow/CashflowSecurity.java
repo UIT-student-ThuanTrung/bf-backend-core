@@ -53,6 +53,37 @@ public class CashflowSecurity {
                                                 "/internal/receipt-expenses",
                                                 "/internal/cashflow/**")
                                         .permitAll()
+                                        .requestMatchers(
+                                                HttpMethod.GET, "/api/v1/cashbook/order-counters")
+                                        .access(
+                                                (authentication, request) ->
+                                                        new AuthorizationDecision(
+                                                                canReadShift(
+                                                                        authentication.get(),
+                                                                        request.getRequest(),
+                                                                        gatewaySecret)))
+                                        .requestMatchers(
+                                                "/api/v1/cashbook/counter",
+                                                "/api/v1/cashbook/counter/**")
+                                        .access(
+                                                (authentication, request) ->
+                                                        new AuthorizationDecision(
+                                                                canReadShift(
+                                                                                authentication
+                                                                                        .get(),
+                                                                                request
+                                                                                        .getRequest(),
+                                                                                gatewaySecret)
+                                                                        && authentication
+                                                                                .get()
+                                                                                .getAuthorities()
+                                                                                .stream()
+                                                                                .anyMatch(
+                                                                                        grant ->
+                                                                                                "ROLE_CASHIER"
+                                                                                                        .equals(
+                                                                                                                grant
+                                                                                                                        .getAuthority()))))
                                         .requestMatchers("/api/v1/cashbook/**")
                                         .access(
                                                 (authentication, request) ->

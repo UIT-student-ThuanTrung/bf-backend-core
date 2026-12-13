@@ -69,7 +69,12 @@ public final class OrderApi {
     public record PaymentInput(
             @NotNull @Pattern(regexp = "CASH|VIETQR|CARD|OTHER") String paymentMethod,
             @NotNull @DecimalMin("1") BigDecimal amount,
-            String transactionReference) {}
+            String transactionReference,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Size(max = 255) String substituteReason) {
+        public PaymentInput(String paymentMethod, BigDecimal amount, String transactionReference) {
+            this(paymentMethod, amount, transactionReference, null);
+        }
+    }
 
     public record CancelItemInput(@NotBlank String reason) {}
 
@@ -120,9 +125,15 @@ public final class OrderApi {
             BigDecimal paidTotal,
             BigDecimal balanceDue) {
         public View {
-            if (orderType == null && tableId != null) orderType = Order.Type.DINE_IN;
-            if (lineDiscounts == null) lineDiscounts = List.of();
-            if (payments == null) payments = List.of();
+            if (orderType == null && tableId != null) {
+                orderType = Order.Type.DINE_IN;
+            }
+            if (lineDiscounts == null) {
+                lineDiscounts = List.of();
+            }
+            if (payments == null) {
+                payments = List.of();
+            }
         }
 
         public View(

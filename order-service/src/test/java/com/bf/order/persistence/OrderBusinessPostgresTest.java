@@ -1,5 +1,6 @@
 package com.bf.order.persistence;
 
+import java.util.concurrent.CyclicBarrier;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
@@ -523,6 +524,8 @@ class OrderBusinessPostgresTest {
         root.execute(
                 "GRANT SELECT,INSERT,UPDATE,DELETE ON " + schema + ".order_contacts TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_contact_audit TO " + role);
+        root.execute("GRANT SELECT,INSERT ON " + schema + ".order_shift_seals TO " + role);
+        root.execute("GRANT SELECT ON " + schema + ".order_refunds TO " + role);
         root.execute(
                 "GRANT SELECT,INSERT,UPDATE,DELETE ON "
                         + schema
@@ -544,6 +547,7 @@ class OrderBusinessPostgresTest {
                                 "--spring.datasource.password=" + runtimePassword,
                                 "--spring.flyway.enabled=false",
                                 "--order.gateway-secret=qa-business-gateway",
+                                "--order.dependencies.cashflow.secret=qa-shift-pair",
                                 "--order.outbox.authorities=",
                                 "--order.job-scopes=" + tenant + ":" + branch,
                                 "--order.contact-cleanup.authorities="
@@ -588,6 +592,8 @@ class OrderBusinessPostgresTest {
                         + ".order_service_fees,"
                         + schema
                         + ".order_payments,"
+                        + schema
+                        + ".order_shift_seals,"
                         + schema
                         + ".order_refunds,"
                         + schema
@@ -715,7 +721,60 @@ class OrderBusinessPostgresTest {
                 "order_vietqr_sessions",
                 "order_vietqr_requests",
                 "order_vietqr_transfers",
+                "order_shift_seals",
                 "order_refunds");
+    }
+
+    @Test
+    void closingBlocksOnDraftAndSerializesLateCreatesPerBranch() throws Exception {
+        var url = "/internal/v1/orders/shifts/" + UUID.randomUUID() + "/seal";
+        mvc.perform(post(url).header("X-Internal-Secret", "qa-business-gateway")
+                        .header("X-Tenant-Id", tenant).header("X-Branch-Id", branch))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(url).header("X-Internal-Secret", "qa-business-gateway")
+                        .header("X-Tenant-Id", tenant).header("X-Branch-Id", branch)
+                        .header("X-Cashflow-Credential", "qa-shift-pair"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.orders").value(0));
+        var gate = app.getBean(OrderShiftSeal.class);
+        var active = UUID.randomUUID();
+        assertThat(as(scope, () -> gate.summary(active, false)).orders()).isZero();
+        takeaway(active);
+        assertThatThrownBy(() -> as(scope, () -> gate.seal(active))).hasMessage("SHIFT_ORDERS_PENDING");
+        takeaway(active);
+        var empty = UUID.randomUUID();
+        var first = as(scope, () -> gate.seal(empty));
+        assertThat(first.orders()).isZero();
+        assertThat(as(scope, () -> gate.seal(empty))).isEqualTo(first);
+        assertThatThrownBy(() -> takeaway(empty)).hasMessage("SHIFT_SEALED");
+        var race = UUID.randomUUID();
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var start = new CyclicBarrier(2);
+            var submit = pool.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                try {
+                    takeaway(race);
+                    return "CREATED";
+                } catch (OrderFailure failure) {
+                    return failure.getMessage();
+                }
+            });
+            var close = pool.submit(() -> {
+                start.await(5, TimeUnit.SECONDS);
+                try {
+                    as(scope, () -> gate.seal(race));
+                    return "SEALED";
+                } catch (OrderFailure failure) {
+                    return failure.getMessage();
+                }
+            });
+            assertThat(submit.get() + "/" + close.get())
+                    .isIn("CREATED/SHIFT_ORDERS_PENDING", "SHIFT_SEALED/SEALED");
+        }
+        var foreign = new OrderScope(tenant, UUID.randomUUID(), actor, scope.role());
+        as(foreign, () -> transactions.write(sql -> {
+            OrderShiftSeal.requireWritable(sql, empty);
+            return true;
+        }));
     }
 
     @Test

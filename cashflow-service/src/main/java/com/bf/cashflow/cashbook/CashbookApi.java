@@ -50,6 +50,18 @@ public final class CashbookApi {
                     UUID shiftId,
             @Schema(description = "Optional private PNG/JPEG evidence") @Valid Image attachment) {}
 
+    @Schema(name = "ManualReversal")
+    public record Reversal(
+            @NotNull UUID operationId,
+            @NotBlank @Size(max = 1000) String reason,
+            @Schema(description = "Required OPEN drawer for CASH. Omit for BANK.") UUID shiftId) {}
+
+    @Schema(name = "ManualReversalStatus")
+    public record ReversalStatus(
+            @Schema(requiredMode = Schema.RequiredMode.REQUIRED) boolean eligible,
+            @Schema(types = {"string", "null"}) String originalId,
+            @Schema(types = {"string", "null"}) String reversalId) {}
+
     @Schema(name = "CashbookEntryView")
     public record Entry(
             @JsonFormat(shape = JsonFormat.Shape.STRING)

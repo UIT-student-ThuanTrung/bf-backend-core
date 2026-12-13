@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.bf.cashflow.cashbook.CashbookApi;
+import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -17,7 +18,9 @@ import tools.jackson.databind.JsonNode;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.math.BigDecimal;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -25,12 +28,14 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import javax.imageio.ImageIO;
 
@@ -39,9 +44,187 @@ import javax.imageio.ImageIO;
 class CashbookPostgresTest {
     private static final UUID ACTOR = UUID.randomUUID();
 
+    private static HttpServer providers;
+    private static final UUID FIRST = UUID.randomUUID();
+    private static final UUID SECOND = UUID.randomUUID();
+    private static final AtomicBoolean LOSE_ACK = new AtomicBoolean();
+
     @BeforeAll
-    static void start() {
-        OrderPaymentPostgresTest.start();
+    static void start() throws IOException {
+        providers = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        providers.createContext(
+                "/api/v1/auth/pos-devices/current",
+                exchange -> {
+                    var device =
+                            "Bearer second"
+                                            .equals(
+                                                    exchange.getRequestHeaders()
+                                                            .getFirst("Authorization"))
+                                    ? SECOND
+                                    : FIRST;
+                    var tenant = OrderPaymentPostgresTest.tenant;
+                    var branch = OrderPaymentPostgresTest.branch;
+                    var result =
+                            OrderPaymentPostgresTest.json.writeValueAsBytes(
+                                    Map.of(
+                                            "success",
+                                            true,
+                                            "data",
+                                            Map.of(
+                                                    "actorId",
+                                                    ACTOR,
+                                                    "tenantId",
+                                                    tenant,
+                                                    "branchId",
+                                                    branch,
+                                                    "device",
+                                                    Map.of(
+                                                            "deviceId",
+                                                            device,
+                                                            "tenantId",
+                                                            tenant,
+                                                            "branchId",
+                                                            branch,
+                                                            "label",
+                                                            "Desk",
+                                                            "deviceType",
+                                                            "POS",
+                                                            "status",
+                                                            "ACTIVE"))));
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, result.length);
+                    try (var output = exchange.getResponseBody()) {
+                        output.write(result);
+                    }
+                });
+        providers.createContext(
+                "/internal/inventory/receipt-drawers",
+                exchange -> {
+                    var input = OrderPaymentPostgresTest.json.readTree(exchange.getRequestBody());
+                    var result =
+                            OrderPaymentPostgresTest.json.writeValueAsBytes(
+                                    Map.of("success", true, "data", input));
+                    var status =
+                            "OPEN".equals(input.path("phase").asText()) && LOSE_ACK.getAndSet(false)
+                                    ? 503
+                                    : 200;
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(status, result.length);
+                    try (var output = exchange.getResponseBody()) {
+                        output.write(result);
+                    }
+                });
+        providers.createContext(
+                "/internal/v1/orders/shifts/",
+                exchange -> {
+                    var payload = new HashMap<String, Object>();
+                    payload.put("tenantId", OrderPaymentPostgresTest.tenant);
+                    payload.put("branchId", OrderPaymentPostgresTest.branch);
+                    payload.put("shiftId", exchange.getRequestURI().getPath().split("/")[5]);
+                    for (String key :
+                            List.of(
+                                    "orders",
+                                    "cancelled",
+                                    "cash",
+                                    "vietqr",
+                                    "other",
+                                    "card",
+                                    "discounts",
+                                    "refunds")) {
+                        payload.put(key, 0);
+                    }
+                    byte[] body =
+                            OrderPaymentPostgresTest.json.writeValueAsBytes(
+                                    Map.of("success", true, "data", payload));
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(BLOCK_CLOSE.get() ? 409 : 200, body.length);
+                    try (var output = exchange.getResponseBody()) {
+                        output.write(body);
+                    }
+                });
+        providers.createContext(
+                "/internal/cashflow/shift-pin",
+                exchange -> {
+                    var input = OrderPaymentPostgresTest.json.readTree(exchange.getRequestBody());
+                    var decision =
+                            input.path("closer").isNull() || input.path("closer").isMissingNode()
+                                    ? "FORCE_CLOSE_VERIFIED"
+                                    : "VARIANCE_VERIFIED";
+                    if (!"1234".equals(input.path("pin").asText())) {
+                        decision = "DENIED";
+                    }
+                    byte[] body =
+                            OrderPaymentPostgresTest.json.writeValueAsBytes(
+                                    Map.of(
+                                            "success",
+                                            true,
+                                            "data",
+                                            Map.of(
+                                                    "actorId",
+                                                    exchange.getRequestHeaders()
+                                                            .getFirst("Authorization")
+                                                            .substring(7),
+                                                    "tenantId",
+                                                    OrderPaymentPostgresTest.tenant,
+                                                    "branchId",
+                                                    OrderPaymentPostgresTest.branch,
+                                                    "shiftId",
+                                                    input.path("shiftId").asText(),
+                                                    "decision",
+                                                    decision)));
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    try (var output = exchange.getResponseBody()) {
+                        output.write(body);
+                    }
+                });
+        providers.createContext(
+                "/internal/cashflow/branch-devices",
+                exchange -> {
+                    var tenant = OrderPaymentPostgresTest.tenant;
+                    var branch = OrderPaymentPostgresTest.branch;
+                    byte[] body =
+                            OrderPaymentPostgresTest.json.writeValueAsBytes(
+                                    Map.of(
+                                            "success",
+                                            true,
+                                            "data",
+                                            List.of(
+                                                    Map.of(
+                                                            "tenantId",
+                                                            tenant,
+                                                            "branchId",
+                                                            branch,
+                                                            "deviceId",
+                                                            FIRST,
+                                                            "label",
+                                                            "Desk",
+                                                            "deviceType",
+                                                            "POS",
+                                                            "status",
+                                                            "ACTIVE"),
+                                                    Map.of(
+                                                            "tenantId",
+                                                            tenant,
+                                                            "branchId",
+                                                            branch,
+                                                            "deviceId",
+                                                            SECOND,
+                                                            "label",
+                                                            "Other",
+                                                            "deviceType",
+                                                            "POS",
+                                                            "status",
+                                                            "REVOKED"))));
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    try (var output = exchange.getResponseBody()) {
+                        output.write(body);
+                    }
+                });
+        providers.start();
+        OrderPaymentPostgresTest.startWithCounterProviders(
+                "http://127.0.0.1:" + providers.getAddress().getPort());
         OrderPaymentPostgresTest.root.execute(
                 "GRANT SELECT,INSERT ON "
                         + OrderPaymentPostgresTest.schema
@@ -55,11 +238,12 @@ class CashbookPostgresTest {
     void clear() {
         new OrderPaymentPostgresTest().clear();
         OrderPaymentPostgresTest.root.execute(
-                "TRUNCATE " + OrderPaymentPostgresTest.schema + ".shift_policy_revisions");
+                "TRUNCATE " + OrderPaymentPostgresTest.schema + ".shift_policy_revisions CASCADE");
     }
 
     @AfterAll
     static void stop() {
+        providers.stop(0);
         OrderPaymentPostgresTest.stop();
     }
 
@@ -204,6 +388,324 @@ class CashbookPostgresTest {
                 .isEqualTo(400);
         assertThat(deliver(branch, UUID.randomUUID(), UUID.randomUUID(), null, "CASH"))
                 .isEqualTo(400);
+    }
+
+    private static final AtomicBoolean BLOCK_CLOSE = new AtomicBoolean();
+
+    private static HttpResponse<byte[]> counter(String token, Object input) throws Exception {
+        return counter(token, input, "");
+    }
+
+    private static HttpResponse<byte[]> counter(String token, Object input, String suffix)
+            throws Exception {
+        var builder =
+                HttpRequest.newBuilder(
+                                URI.create(
+                                        OrderPaymentPostgresTest.base
+                                                + "/api/v1/cashbook/counter"
+                                                + suffix))
+                        .timeout(Duration.ofSeconds(10))
+                        .header("Authorization", "Bearer " + token)
+                        .header("X-Internal-Secret", OrderPaymentPostgresTest.secret)
+                        .header("X-Tenant-Id", OrderPaymentPostgresTest.tenant.toString())
+                        .header("X-Branch-Id", OrderPaymentPostgresTest.branch.toString())
+                        .header("X-User-Id", ACTOR.toString())
+                        .header("X-User-Role", "CASHIER");
+        if (input != null) {
+            builder.header("Content-Type", "application/json")
+                    .POST(
+                            HttpRequest.BodyPublishers.ofString(
+                                    OrderPaymentPostgresTest.json.writeValueAsString(input)));
+        }
+        return OrderPaymentPostgresTest.client.send(
+                builder.build(), HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    @Test
+    void counterOpeningPinsBranchPolicyAndResumesAtConfirmedPhase() throws Exception {
+        var id = UUID.randomUUID();
+        var a = Map.of("operationId", id, "amount", "10000");
+        assertThat(counter("first", a).statusCode()).isEqualTo(409);
+        assertThat(request("/counter", "GET", null).statusCode()).isEqualTo(403);
+        var policyId = UUID.randomUUID();
+        data(request(POLICY, "POST", policy(policyId, "55")));
+        LOSE_ACK.set(true);
+        assertThat(counter("first", a).statusCode()).isEqualTo(503);
+        assertThat(data(counter("first", null)).path("status").asText()).isEqualTo("PREPARED");
+        assertThat(data(counter("first", a)).path("status").asText()).isEqualTo("OPEN");
+        assertThat(data(counter("first", a)).path("shiftId").asText()).isEqualTo(id.toString());
+        assertThat(
+                        counter("first", Map.of("operationId", UUID.randomUUID(), "amount", "0"))
+                                .statusCode())
+                .isEqualTo(409);
+        data(
+                request(
+                        POLICY,
+                        "POST",
+                        Map.of(
+                                "operationId",
+                                UUID.randomUUID(),
+                                "previousRevision",
+                                policyId,
+                                "blind",
+                                false,
+                                "threshold",
+                                "0")));
+        var other = Map.of("operationId", UUID.randomUUID(), "amount", "200");
+        assertThat(data(counter("second", other)).path("deviceId").asText())
+                .isEqualTo(SECOND.toString());
+        assertThat(data(counter("second", null, "/closing")).path("expectedCash").asText())
+                .isEqualTo("200");
+        assertThat(data(counter("first", null, "/closing")).path("blind").asBoolean()).isTrue();
+        assertThat(
+                        OrderPaymentPostgresTest.root.queryForObject(
+                                "SELECT policy_revision FROM "
+                                        + OrderPaymentPostgresTest.schema
+                                        + ".cash_shifts WHERE shift_id=?",
+                                UUID.class,
+                                id))
+                .isEqualTo(policyId);
+        var m = copy(manual("CASH", "OUT", "250"), "Rent", id, null);
+        data(request("/manual", "POST", m));
+        var totals = totals(OrderPaymentPostgresTest.tenant, OrderPaymentPostgresTest.branch, id);
+        assertThat(totals.opening().add(totals.income()).subtract(totals.expense()))
+                .isEqualByComparingTo("9750");
+        assertThatThrownBy(
+                        () ->
+                                OrderPaymentPostgresTest.service.closeShift(
+                                        OrderPaymentPostgresTest.tenant,
+                                        OrderPaymentPostgresTest.branch,
+                                        id,
+                                        ACTOR,
+                                        BigDecimal.ZERO))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test
+    void closeUsesPostedDrawerBlocksUnpaidAndLocksAgainstEdits() throws Exception {
+        data(request(POLICY, "POST", policy(UUID.randomUUID(), "55")));
+        var id = UUID.randomUUID();
+        data(counter("first", Map.of("operationId", id, "amount", "10000")));
+        data(request("/manual", "POST", copy(manual("CASH", "OUT", "250"), "Rent", id, null)));
+        var count = Map.of("shiftId", id, "counted", "9750");
+        assertThat(data(counter("first", null)).has("expected")).isFalse();
+        assertThat(counter("second", count, "/close").statusCode()).isEqualTo(409);
+        var preview = data(counter("first", null, "/closing"));
+        assertThat(preview.path("blind").asBoolean()).isTrue();
+        assertThat(
+                        preview.path("expectedCash").isNull()
+                                || preview.path("expectedCash").isMissingNode())
+                .isTrue();
+        BLOCK_CLOSE.set(true);
+        try {
+            assertThat(counter("first", count, "/close").statusCode()).isEqualTo(409);
+        } finally {
+            BLOCK_CLOSE.set(false);
+        }
+        assertThat(data(counter("first", null)).path("status").asText()).isEqualTo("OPEN");
+        var locked = data(counter("first", count, "/close"));
+        assertThat(locked.path("status").asText()).isEqualTo("LOCKED");
+        assertThat(locked.path("statement").path("expected").asText()).isEqualTo("9750");
+        assertThat(data(counter("first", count, "/close"))).isEqualTo(locked);
+        assertThat(data(counter("first", null, "/reports")).get(0)).isEqualTo(locked);
+        assertThat(data(counter("second", null, "/reports")).size()).isZero();
+        assertThat(counter("first", Map.of("shiftId", id, "counted", "0"), "/close").statusCode())
+                .isEqualTo(409);
+        assertThat(data(counter("first", null)).path("suggestedCash").asText()).isEqualTo("9750");
+        var next = UUID.randomUUID();
+        assertThat(counter("first", Map.of("operationId", next, "amount", "0")).statusCode())
+                .isEqualTo(409);
+        data(counter("first", Map.of("operationId", next, "amount", "9750")));
+        assertThat(
+                        counter("first", Map.of("shiftId", next, "counted", "9806"), "/close")
+                                .statusCode())
+                .isEqualTo(409);
+        var review =
+                data(
+                        counter(
+                                "first",
+                                Map.of("shiftId", next, "counted", "9806", "note", "Counted twice"),
+                                "/close"));
+        assertThat(review.path("status").asText()).isEqualTo("VARIANCE_REVIEW");
+    }
+
+    private static HttpResponse<byte[]> intervene(UUID actor, String path, Object body)
+            throws Exception {
+        var request =
+                HttpRequest.newBuilder(
+                                URI.create(
+                                        OrderPaymentPostgresTest.base
+                                                + "/api/v1/cashbook/branch-shifts/"
+                                                + path))
+                        .timeout(Duration.ofSeconds(10))
+                        .header("Authorization", "Bearer " + actor)
+                        .header("X-Internal-Secret", OrderPaymentPostgresTest.secret)
+                        .header("X-Tenant-Id", OrderPaymentPostgresTest.tenant.toString())
+                        .header("X-Branch-Id", OrderPaymentPostgresTest.branch.toString())
+                        .header("X-User-Id", actor.toString())
+                        .header("X-User-Role", "MANAGER")
+                        .header("Content-Type", "application/json")
+                        .POST(
+                                HttpRequest.BodyPublishers.ofString(
+                                        OrderPaymentPostgresTest.json.writeValueAsString(body)))
+                        .build();
+        return OrderPaymentPostgresTest.client.send(
+                request, HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    @Test
+    void independentPinApprovalLocksOriginalCountAfterSubstituteClose() throws Exception {
+        var id = UUID.randomUUID();
+        data(request(POLICY, "POST", policy(UUID.randomUUID(), "0")));
+        data(counter("first", Map.of("operationId", id, "amount", "100")));
+        var closer = UUID.randomUUID();
+        var reviewer = UUID.randomUUID();
+        assertThat(
+                        intervene(
+                                        closer,
+                                        "force-close",
+                                        Map.of(
+                                                "shiftId", id, "counted", "90", "reason", "Absent",
+                                                "pin", "9999"))
+                                .statusCode())
+                .isEqualTo(403);
+        var pending =
+                data(
+                        intervene(
+                                closer,
+                                "force-close",
+                                Map.of(
+                                        "shiftId", id, "counted", "90", "reason", "Absent", "pin",
+                                        "1234")));
+        assertThat(pending.path("status").asText()).isEqualTo("VARIANCE_REVIEW");
+        assertThat(pending.path("statement").path("openedBy").asText()).isEqualTo(ACTOR.toString());
+        assertThat(pending.path("statement").path("closedBy").asText())
+                .isEqualTo(closer.toString());
+        var decision = Map.of("shiftId", id, "pin", "1234", "reason", "Verified");
+        assertThat(intervene(closer, "approve", decision).statusCode()).isEqualTo(409);
+        var approved = data(intervene(reviewer, "approve", decision));
+        assertThat(approved.path("status").asText()).isEqualTo("LOCKED");
+        assertThat(approved.path("statement")).isEqualTo(pending.path("statement"));
+        assertThat(data(intervene(reviewer, "approve", decision))).isEqualTo(approved);
+        assertThat(data(request("/branch-shifts", "GET", null)).get(0).path("approvedBy").asText())
+                .isEqualTo(reviewer.toString());
+        assertThat(data(counter("first", null)).path("suggestedCash").asText()).isEqualTo("90");
+    }
+
+    @Test
+    void waiterSeesOnlyShiftAndLabelOfOpenActiveCounter() throws Exception {
+        data(request(POLICY, "POST", policy(UUID.randomUUID(), "55")));
+        var first = UUID.randomUUID();
+        data(counter("first", Map.of("operationId", first, "amount", "10000")));
+        data(counter("second", Map.of("operationId", UUID.randomUUID(), "amount", "30000")));
+        var choices =
+                data(
+                        request(
+                                "/order-counters",
+                                "GET",
+                                null,
+                                "WAITER",
+                                OrderPaymentPostgresTest.tenant,
+                                OrderPaymentPostgresTest.branch));
+        assertThat(choices.size()).isEqualTo(1);
+        assertThat(choices.get(0).size()).isEqualTo(2);
+        assertThat(choices.get(0).path("shiftId").asText()).isEqualTo(first.toString());
+        assertThat(choices.get(0).path("label").asText()).isEqualTo("Desk");
+        assertThat(
+                        request(
+                                        "/branch-shifts",
+                                        "GET",
+                                        null,
+                                        "WAITER",
+                                        OrderPaymentPostgresTest.tenant,
+                                        OrderPaymentPostgresTest.branch)
+                                .statusCode())
+                .isEqualTo(403);
+    }
+
+    @Test
+    void manualReversalIsWholeOnceInTodaysDrawerWithoutChangingLockedStatement() throws Exception {
+        data(request(POLICY, "POST", policy(UUID.randomUUID(), "0")));
+        var old = UUID.randomUUID();
+        data(counter("first", Map.of("operationId", old, "amount", "10000")));
+        var expense =
+                data(
+                        request(
+                                "/manual",
+                                "POST",
+                                copy(manual("CASH", "OUT", "250"), "Rent", old, null)));
+        var path = "/entries/" + expense.path("entryId").asText() + "/reversal";
+        assertThat(data(request(path, "GET", null)).path("eligible").asBoolean()).isFalse();
+        var report = data(counter("first", Map.of("shiftId", old, "counted", "9750"), "/close"));
+        assertThat(data(request(path, "GET", null)).path("eligible").asBoolean()).isTrue();
+        var next = UUID.randomUUID();
+        data(counter("first", Map.of("operationId", next, "amount", "9750")));
+        var op = UUID.randomUUID();
+        var body = Map.of("operationId", op, "reason", "Duplicate rent", "shiftId", next);
+        assertThat(
+                        request(
+                                        path,
+                                        "POST",
+                                        body,
+                                        "CASHIER",
+                                        OrderPaymentPostgresTest.tenant,
+                                        OrderPaymentPostgresTest.branch)
+                                .statusCode())
+                .isEqualTo(403);
+        assertThat(
+                        request(
+                                        path,
+                                        "POST",
+                                        body,
+                                        "MANAGER",
+                                        OrderPaymentPostgresTest.tenant,
+                                        UUID.randomUUID())
+                                .statusCode())
+                .isEqualTo(404);
+        assertThat(
+                        request(path, "POST", Map.of("operationId", op, "reason", "Duplicate rent"))
+                                .statusCode())
+                .isEqualTo(409);
+        assertThat(
+                        request(
+                                        path,
+                                        "POST",
+                                        Map.of("operationId", op, "reason", " ", "shiftId", next))
+                                .statusCode())
+                .isEqualTo(400);
+        var reversal = data(request(path, "POST", body));
+        assertThat(data(request(path, "POST", body))).isEqualTo(reversal);
+        assertThat(reversal.path("direction").asText()).isEqualTo("IN");
+        assertThat(reversal.path("amount").asText()).isEqualTo("250");
+        assertThat(reversal.path("shiftId").asText()).isEqualTo(next.toString());
+        assertThat(
+                        request(
+                                        path,
+                                        "POST",
+                                        Map.of(
+                                                "operationId",
+                                                UUID.randomUUID(),
+                                                "reason",
+                                                "Again",
+                                                "shiftId",
+                                                next))
+                                .statusCode())
+                .isEqualTo(409);
+        assertThat(data(request(path, "GET", null)).path("reversalId").asText())
+                .isEqualTo(reversal.path("entryId").asText());
+        var back = "/entries/" + reversal.path("entryId").asText() + "/reversal";
+        assertThat(data(request(back, "GET", null)).path("originalId").asText())
+                .isEqualTo(expense.path("entryId").asText());
+        assertThat(request(back, "POST", body).statusCode()).isEqualTo(409);
+        assertThat(data(counter("first", null, "/reports")).get(0)).isEqualTo(report);
+        assertThat(
+                        data(counter(
+                                        "first",
+                                        Map.of("shiftId", next, "counted", "10000"),
+                                        "/close"))
+                                .path("status")
+                                .asText())
+                .isEqualTo("LOCKED");
     }
 
     private static final String POLICY = "/shift-policy";
@@ -602,7 +1104,8 @@ class CashbookPostgresTest {
                 .isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> totals(tenant, UUID.randomUUID(), id))
                 .isInstanceOf(ResponseStatusException.class);
-        OrderPaymentPostgresTest.service.closeShift(tenant, branch, id, ACTOR, BigDecimal.valueOf(96000));
+        OrderPaymentPostgresTest.service.closeShift(
+                tenant, branch, id, ACTOR, BigDecimal.valueOf(96000));
         assertThatThrownBy(() -> totals(tenant, branch, id))
                 .isInstanceOf(ResponseStatusException.class);
     }

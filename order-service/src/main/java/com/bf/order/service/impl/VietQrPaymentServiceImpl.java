@@ -21,15 +21,18 @@ import com.bf.order.repository.VietQrSessionRepository.Transfer;
 import com.bf.order.security.OrderScope;
 import com.bf.order.service.OrderService;
 import com.bf.order.service.VietQrPaymentService;
+
+import lombok.RequiredArgsConstructor;
+
+import org.springframework.jdbc.core.JdbcOperations;
+import org.springframework.stereotype.Service;
+
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.UUID;
-import lombok.RequiredArgsConstructor;
-import org.springframework.jdbc.core.JdbcOperations;
-import org.springframework.stereotype.Service;
 
 @Service
 @RequiredArgsConstructor
@@ -56,35 +59,66 @@ public class VietQrPaymentServiceImpl implements VietQrPaymentService {
             throw new OrderFailure(400, "INVALID_IDEMPOTENCY_KEY");
         }
         OrderScope scope = OrderScopeContext.require();
-        return transactions.write(sql -> {
-            var current = orders.load(sql, orderId, true);
-            if (current.order().orderType() == Order.Type.TAKEAWAY && scope.role() != OrderScope.Role.CASHIER) {
-                throw new OrderFailure(403, "FORBIDDEN");
-            }
-            var previous = sessions.requested(sql, orderId, key);
-            if (previous.isPresent()) {
-                return response(previous.get(), visibleStatus(previous.get(), current.version()));
-            }
-            long amount = remaining(current.order());
-            var existing = sessions.active(sql, orderId).orElse(null);
-            Instant now = Instant.now();
-            if (existing != null) {
-                String state = effectiveStatus(existing, now);
-                if (PENDING.equals(state) && existing.version() == current.version()) {
-                    sessions.remember(sql, orderId, key, existing.reference());
-                    return response(existing, state);
-                }
-                sessions.status(sql, existing.reference(), PENDING.equals(state) ? "CANCELED" : state);
-            }
-            String reference = VietQrReference.newPayment();
-            var qr = merchant.generate(scope.tenantBranch(), new VietQrGenerationRequest(reference, amount));
-            Instant created = Instant.now().truncatedTo(ChronoUnit.MILLIS);
-            var session = new Session(orderId, current.version(), reference, key, scope.userId(), scope.role(), amount,
-                    qr.bankAccount(), qr.callbackAccount(), qr.qrCode(), created, created.plusSeconds(600), PENDING);
-            sessions.insert(sql, session);
-            sessions.remember(sql, orderId, key, reference);
-            return response(session, PENDING);
-        });
+        return transactions.write(
+                sql -> {
+                    var current = orders.load(sql, orderId, true);
+                    if (current.order().orderType() == Order.Type.TAKEAWAY
+                            && scope.role() != OrderScope.Role.CASHIER) {
+                        throw new OrderFailure(403, "FORBIDDEN");
+                    }
+                    var active = dependencies.verifyShift(current.order().shiftId());
+                    active.require(scope.tenantId(), scope.branchId());
+                    if (!active.shiftId().equals(current.order().shiftId())
+                            || (active.deviceId() != null
+                                    && (!"ACTIVE".equals(active.deviceStatus())
+                                            || !active.deviceId()
+                                                    .equals(dependencies.currentPos())))) {
+                        throw new OrderFailure(403, "ORIGINAL_COUNTER_REQUIRED");
+                    }
+                    var previous = sessions.requested(sql, orderId, key);
+                    if (previous.isPresent()) {
+                        return response(
+                                previous.get(), visibleStatus(previous.get(), current.version()));
+                    }
+                    long amount = remaining(current.order());
+                    var existing = sessions.active(sql, orderId).orElse(null);
+                    Instant now = Instant.now();
+                    if (existing != null) {
+                        String state = effectiveStatus(existing, now);
+                        if (PENDING.equals(state) && existing.version() == current.version()) {
+                            sessions.remember(sql, orderId, key, existing.reference());
+                            return response(existing, state);
+                        }
+                        sessions.status(
+                                sql,
+                                existing.reference(),
+                                PENDING.equals(state) ? "CANCELED" : state);
+                    }
+                    String reference = VietQrReference.newPayment();
+                    var qr =
+                            merchant.generate(
+                                    scope.tenantBranch(),
+                                    new VietQrGenerationRequest(reference, amount));
+                    Instant created = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+                    var session =
+                            new Session(
+                                    orderId,
+                                    current.version(),
+                                    reference,
+                                    key,
+                                    scope.userId(),
+                                    scope.role(),
+                                    amount,
+                                    qr.bankAccount(),
+                                    qr.callbackAccount(),
+                                    qr.qrCode(),
+                                    created,
+                                    created.plusSeconds(600),
+                                    PENDING);
+                    sessions.insert(sql, session);
+                    sessions.remember(sql, orderId, key, reference);
+                    return response(session, PENDING);
+                });
     }
 
     @Override
@@ -190,12 +224,36 @@ public class VietQrPaymentServiceImpl implements VietQrPaymentService {
         }
         if (PAID.equals(status)) {
             // Use the same payment transaction and Cashflow workflow as the cashier API.
-            String key = "vietqr-" + UUID.nameUUIDFromBytes(
-                    (orderId + ":" + transfer.bankReference()).getBytes(StandardCharsets.UTF_8));
+            String key =
+                    "vietqr-"
+                            + UUID.nameUUIDFromBytes(
+                                    (orderId + ":" + transfer.bankReference())
+                                            .getBytes(StandardCharsets.UTF_8));
             var branch = OrderScopeContext.requireTenantBranch();
-            var originator = new OrderScope(branch.tenantId(), branch.branchId(), session.actorId(), session.actorRole());
-            OrderScopeContext.call(originator, () -> payments.pay(orderId, current.version(), key,
-                    new PaymentInput("VIETQR", BigDecimal.valueOf(transfer.amount()), transfer.bankReference())));
+            var originator =
+                    new OrderScope(
+                            branch.tenantId(),
+                            branch.branchId(),
+                            session.actorId(),
+                            session.actorRole());
+            var shift = dependencies.verifyShift(current.order().shiftId());
+            boolean substitute = shift.deviceId() != null && "REVOKED".equals(shift.deviceStatus());
+            if (substitute && reviewReason == null) {
+                throw OrderFailure.conflict("COUNTER_CHANGED");
+            }
+            var payer = substitute ? OrderScopeContext.require() : originator;
+            OrderScopeContext.call(
+                    payer,
+                    () ->
+                            payments.applyBankTransfer(
+                                    orderId,
+                                    current.version(),
+                                    key,
+                                    new PaymentInput(
+                                            "VIETQR",
+                                            BigDecimal.valueOf(transfer.amount()),
+                                            transfer.bankReference(),
+                                            substitute ? reviewReason : null)));
             sessions.status(sql, transfer.reference(), PAID);
             if (reviewReason != null) {
                 sessions.recordReview(sql, transfer.bankReference(), PAID, reviewReason);
@@ -223,19 +281,29 @@ public class VietQrPaymentServiceImpl implements VietQrPaymentService {
         if (transfer.amount() != session.amount()) {
             return transfer.amount() < session.amount() ? "REVIEW_UNDERPAID" : "REVIEW_OVERPAID";
         }
-        if (order.version() != session.version() || !canPay(order.order())
-                || order.order().finalPayable().subtract(order.order().paidTotal())
-                        .compareTo(BigDecimal.valueOf(transfer.amount())) != 0) {
+        if (order.version() != session.version()
+                || !canPay(order.order())
+                || order.order()
+                                .finalPayable()
+                                .subtract(order.order().paidTotal())
+                                .compareTo(BigDecimal.valueOf(transfer.amount()))
+                        != 0) {
             return "REVIEW_ORDER_CHANGED";
         }
         var scope = OrderScopeContext.requireTenantBranch();
         var shift = dependencies.verifyShift(order.order().shiftId());
         if (!shift.shiftId().equals(order.order().shiftId())
-                || !scope.tenantId().equals(shift.tenantId()) || !scope.branchId().equals(shift.branchId())) {
+                || !scope.tenantId().equals(shift.tenantId())
+                || !scope.branchId().equals(shift.branchId())) {
             throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
         }
         if (!"OPEN".equals(shift.status())) {
             return "REVIEW_SHIFT_CLOSED";
+        }
+        if (shift.deviceId() != null && !"ACTIVE".equals(shift.deviceStatus())) {
+            if (!"REVOKED".equals(shift.deviceStatus()) || !reviewed) {
+                return "REVIEW_COUNTER_REVOKED";
+            }
         }
         return PAID;
     }
@@ -276,7 +344,9 @@ public class VietQrPaymentServiceImpl implements VietQrPaymentService {
     }
 
     private static String effectiveStatus(Session session, Instant now) {
-        return PENDING.equals(session.status()) && !now.isBefore(session.expiresAt()) ? "EXPIRED" : session.status();
+        return PENDING.equals(session.status()) && !now.isBefore(session.expiresAt())
+                ? "EXPIRED"
+                : session.status();
     }
 
     private static String visibleStatus(Session session, int version) {

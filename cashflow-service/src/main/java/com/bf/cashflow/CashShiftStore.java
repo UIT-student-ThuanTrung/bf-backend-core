@@ -23,7 +23,35 @@ public class CashShiftStore {
             UUID closedBy,
             Instant closedAt,
             BigDecimal initialBalance,
-            BigDecimal actualCashBalance) {}
+            BigDecimal actualCashBalance,
+            UUID deviceId,
+            String deviceStatus) {
+        public ShiftRow(
+                UUID shiftId,
+                UUID tenantId,
+                UUID branchId,
+                String status,
+                UUID openedBy,
+                Instant openedAt,
+                UUID closedBy,
+                Instant closedAt,
+                BigDecimal initialBalance,
+                BigDecimal actualCashBalance) {
+            this(
+                    shiftId,
+                    tenantId,
+                    branchId,
+                    status,
+                    openedBy,
+                    openedAt,
+                    closedBy,
+                    closedAt,
+                    initialBalance,
+                    actualCashBalance,
+                    null,
+                    null);
+        }
+    }
 
     private final JdbcTemplate jdbc;
 
@@ -48,8 +76,9 @@ public class CashShiftStore {
         var list =
                 jdbc.query(
                         "SELECT shift_id, tenant_id, branch_id, status, opened_by, opened_at,"
-                            + " closed_by, closed_at, initial_balance, actual_cash_balance FROM"
-                            + " cash_shifts WHERE shift_id = ? AND tenant_id = ? AND branch_id = ?",
+                            + " closed_by, closed_at, initial_balance, actual_cash_balance,"
+                            + " device_id FROM cash_shifts WHERE shift_id = ? AND tenant_id = ? AND"
+                            + " branch_id = ?",
                         CashShiftStore::mapRow,
                         shiftId,
                         tenantId,
@@ -61,17 +90,34 @@ public class CashShiftStore {
         var list =
                 jdbc.query(
                         "SELECT shift_id, tenant_id, branch_id, status, opened_by, opened_at,"
-                                + " closed_by, closed_at, initial_balance, actual_cash_balance FROM"
-                                + " cash_shifts WHERE tenant_id = ? AND branch_id = ? AND status ="
-                                + " 'OPEN'",
+                            + " closed_by, closed_at, initial_balance, actual_cash_balance,"
+                            + " device_id FROM cash_shifts WHERE tenant_id = ? AND branch_id = ?"
+                            + " AND status = 'OPEN' AND device_id IS NULL",
                         CashShiftStore::mapRow,
                         tenantId,
                         branchId);
         return list.isEmpty() ? Optional.empty() : Optional.of(list.getFirst());
     }
 
+    private void guardLegacyOpening(UUID tenant, UUID branch) {
+        jdbc.queryForObject(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
+                Object.class,
+                "shift-policy:" + tenant + ":" + branch);
+        if (Boolean.TRUE.equals(
+                jdbc.queryForObject(
+                        "SELECT EXISTS(SELECT 1 FROM cash_shifts WHERE tenant_id=? AND branch_id=?"
+                                + " AND device_id IS NOT NULL AND status<>'LOCKED')",
+                        Boolean.class,
+                        tenant,
+                        branch))) {
+            throw new IllegalStateException("A managed counter is in use");
+        }
+    }
+
     public int insertOpen(
             UUID shiftId, UUID tenantId, UUID branchId, UUID userId, BigDecimal balance) {
+        guardLegacyOpening(tenantId, branchId);
         return jdbc.update(
                 "INSERT INTO cash_shifts(shift_id, tenant_id, branch_id, opened_by,"
                         + " initial_balance, status) VALUES (?, ?, ?, ?, ?, 'OPEN')",
@@ -87,7 +133,7 @@ public class CashShiftStore {
         return jdbc.update(
                 "UPDATE cash_shifts SET status = 'CLOSED', closed_by = ?, closed_at ="
                     + " CURRENT_TIMESTAMP, actual_cash_balance = ? WHERE shift_id = ? AND tenant_id"
-                    + " = ? AND branch_id = ? AND status = 'OPEN'",
+                    + " = ? AND branch_id = ? AND status = 'OPEN' AND device_id IS NULL",
                 userId,
                 actualCashBalance,
                 shiftId,
@@ -105,7 +151,7 @@ public class CashShiftStore {
                 shift).isEmpty();
     }
 
-    record DrawerTotals(BigDecimal opening, BigDecimal income, BigDecimal expense) {}
+    public record DrawerTotals(BigDecimal opening, BigDecimal income, BigDecimal expense) {}
 
     /**
      * UC-36. Lock the shift in the scoped transaction. Read committed movements
@@ -115,7 +161,8 @@ public class CashShiftStore {
         if (!lockOpen(tenant, branch, shift)) {
             return Optional.empty();
         }
-        return jdbc.query(
+        return jdbc
+                .query(
                         """
                         SELECT s.initial_balance,
                                coalesce(sum(e.amount) FILTER (WHERE e.direction='IN'),0),
@@ -129,7 +176,9 @@ public class CashShiftStore {
                         """,
                         (rs, index) ->
                                 new DrawerTotals(
-                                        rs.getBigDecimal(1), rs.getBigDecimal(2), rs.getBigDecimal(3)),
+                                        rs.getBigDecimal(1),
+                                        rs.getBigDecimal(2),
+                                        rs.getBigDecimal(3)),
                         tenant,
                         branch,
                         shift)
@@ -152,6 +201,8 @@ public class CashShiftStore {
                         ? rs.getTimestamp("closed_at").toInstant()
                         : null,
                 rs.getBigDecimal("initial_balance"),
-                rs.getBigDecimal("actual_cash_balance"));
+                rs.getBigDecimal("actual_cash_balance"),
+                rs.getObject("device_id", UUID.class),
+                null);
     }
 }
