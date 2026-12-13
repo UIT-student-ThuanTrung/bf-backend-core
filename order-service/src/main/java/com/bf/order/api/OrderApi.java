@@ -69,7 +69,8 @@ public final class OrderApi {
     public record PaymentInput(
             @NotNull @Pattern(regexp = "CASH|VIETQR|CARD|OTHER") String paymentMethod,
             @NotNull @DecimalMin("1") BigDecimal amount,
-            String transactionReference,
+            @Schema(description = "Required nonblank external transaction ID for CARD and OTHER (up to 128 characters).")
+                    String transactionReference,
             @JsonInclude(JsonInclude.Include.NON_NULL) @Size(max = 255) String substituteReason) {
         public PaymentInput(String paymentMethod, BigDecimal amount, String transactionReference) {
             this(paymentMethod, amount, transactionReference, null);

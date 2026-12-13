@@ -192,6 +192,41 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void mixedExternalPaymentsRequireReferencesWithoutPartialEffects() throws Exception {
+        var ready = add(create(UUID.randomUUID()));
+        var id = ready.order().orderId();
+        int version = ready.order().version();
+        int payments = count("order_payments");
+        int events = count("order_outbox");
+        for (var method : List.of("CARD", "OTHER")) {
+            for (String reference : new String[] {null, "  ", "x".repeat(129)}) {
+                var rejected = lifecycleHttp(id, "pay", version, UUID.randomUUID().toString(),
+                        new PaymentInput(method, BigDecimal.ONE, reference), scope);
+                assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(400);
+                assertThat(rejected.body()).contains("INVALID_TRANSACTION_REFERENCE");
+            }
+        }
+        assertThat(count("order_payments")).isEqualTo(payments);
+        assertThat(count("order_outbox")).isEqualTo(events);
+        var card = new PaymentInput("CARD", BigDecimal.ONE, "terminal-01");
+        var partial = lifecycleResult(lifecycleHttp(id, "pay", version, "first-card", card, scope));
+        assertThat(partial.order().status()).isNotEqualTo(Order.Status.PAID);
+        var wallet = new PaymentInput("OTHER", partial.order().balanceDue(), "wallet-01");
+        int next = partial.order().version();
+        var finalOrder = lifecycleResult(lifecycleHttp(id, "pay", next, "wallet", wallet, scope));
+        assertThat(finalOrder.order().status()).isEqualTo(Order.Status.PAID);
+        assertThat(finalOrder.order().balanceDue()).isZero();
+        lifecycleResult(lifecycleHttp(id, "pay", next, "wallet", wallet, scope));
+        assertThat(count("order_payments")).isEqualTo(payments + 2);
+        assertThat(root.queryForList("SELECT transaction_reference FROM " + schema
+                + ".order_payments WHERE order_id=?", String.class, id))
+                .containsExactlyInAnyOrder("terminal-01", "wallet-01");
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_outbox WHERE order_id=? AND target='CASHFLOW'", Integer.class, id))
+                .isEqualTo(2);
+    }
+
+    @Test
     void paymentsPreserveReleasedAndTakeawayClaimsInPostgres() throws Exception {
         var ready = add(create(UUID.randomUUID()));
         var released = lifecycleResult(lifecycleHttp(ready.order().orderId(), "release-table",
@@ -200,7 +235,7 @@ class OrderBusinessPostgresTest {
         var partial = lifecycleResult(lifecycleHttp(ready.order().orderId(), "pay", released.order().version(),
                 "released-partial", new PaymentInput("CASH", BigDecimal.ONE, null), scope));
         var paid = lifecycleResult(lifecycleHttp(ready.order().orderId(), "pay", partial.order().version(),
-                "released-final", new PaymentInput("CARD", partial.order().balanceDue(), null), scope));
+                "released-final", new PaymentInput("CARD", partial.order().balanceDue(), "terminal-01"), scope));
         assertThat(partial.order().holdsTable()).isFalse();
         assertThat(paid.order().holdsTable()).isFalse();
         assertThat(as(scope, () -> repository.get(ready.order().orderId()).claimEpoch())).isEqualTo(epoch);

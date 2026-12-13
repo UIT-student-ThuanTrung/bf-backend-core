@@ -970,6 +970,11 @@ public final class Order {
                 .contains(paymentMethod == null ? "" : paymentMethod)) {
             throw new OrderFailure(400, "INVALID_PAYMENT_METHOD");
         }
+        if (("CARD".equals(paymentMethod) || "OTHER".equals(paymentMethod))
+                && (reference == null || reference.isBlank()
+                        || reference.codePointCount(0, reference.length()) > 128)) {
+            throw new OrderFailure(400, "INVALID_TRANSACTION_REFERENCE");
+        }
         amount = VatCalculator.money(amount);
 
         BigDecimal totalPayable = finalPayable();
