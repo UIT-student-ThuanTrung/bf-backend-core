@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.bf.cashflow.cashbook.CashbookApi;
+import com.bf.cashflow.shift.Settlement;
 import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.AfterAll;
@@ -133,6 +134,10 @@ class CashbookPostgresTest {
                                     "refunds")) {
                         payload.put(key, 0);
                     }
+                    payload.put("orders", 3);
+                    payload.put("cancelled", 1);
+                    payload.put("dineInOrders", 1);
+                    payload.put("takeawayOrders", 2);
                     byte[] body =
                             OrderPaymentPostgresTest.json.writeValueAsBytes(
                                     Map.of("success", true, "data", payload));
@@ -505,6 +510,18 @@ class CashbookPostgresTest {
         assertThat(data(counter("first", null)).path("status").asText()).isEqualTo("OPEN");
         var locked = data(counter("first", count, "/close"));
         assertThat(locked.path("status").asText()).isEqualTo("LOCKED");
+        assertThat(locked.path("statement").path("dineInOrders").asInt()).isEqualTo(1);
+        assertThat(locked.path("statement").path("takeawayOrders").asInt()).isEqualTo(2);
+        var mapper = OrderPaymentPostgresTest.json;
+        var legacy = mapper.createObjectNode();
+        legacy.setAll((tools.jackson.databind.node.ObjectNode) locked.path("statement"));
+        legacy.remove("dineInOrders");
+        legacy.remove("takeawayOrders");
+        var restored = mapper.treeToValue(legacy, Settlement.Statement.class);
+        var serialized = mapper.readTree(mapper.writeValueAsBytes(restored));
+        assertThat(serialized.has("dineInOrders")).isFalse();
+        assertThat(serialized.has("takeawayOrders")).isFalse();
+        assertThat(serialized).isEqualTo(legacy);
         assertThat(locked.path("statement").path("expected").asText()).isEqualTo("9750");
         assertThat(data(counter("first", count, "/close"))).isEqualTo(locked);
         assertThat(data(counter("first", null, "/reports")).get(0)).isEqualTo(locked);

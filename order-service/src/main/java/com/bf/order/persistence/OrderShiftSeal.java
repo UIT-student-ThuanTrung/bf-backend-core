@@ -24,6 +24,8 @@ public class OrderShiftSeal {
             UUID shiftId,
             long orders,
             long cancelled,
+            long dineInOrders,
+            long takeawayOrders,
             BigDecimal cash,
             BigDecimal vietqr,
             BigDecimal card,
@@ -91,11 +93,13 @@ public class OrderShiftSeal {
                     return sql.queryForObject(
                             """
                             WITH scoped AS (
-                                SELECT tenant_id,branch_id,order_id,status FROM orders
+                                SELECT tenant_id,branch_id,order_id,status,order_type FROM orders
                                 WHERE tenant_id=? AND branch_id=? AND shift_id=?
                             ), paid AS (SELECT * FROM scoped WHERE status IN ('PAID','PARTIALLY_REFUNDED','REFUNDED'))
                             SELECT (SELECT count(*) FROM scoped),
                                    (SELECT count(*) FROM scoped WHERE status='CANCELLED'),
+                                   (SELECT count(*) FROM scoped WHERE order_type='DINE_IN'),
+                                   (SELECT count(*) FROM scoped WHERE order_type='TAKEAWAY'),
                                    coalesce(sum(amount) FILTER (WHERE payment_method='CASH'),0),
                                    coalesce(sum(amount) FILTER (WHERE payment_method='VIETQR'),0),
                                    coalesce(sum(amount) FILTER (WHERE payment_method='CARD'),0),
@@ -114,12 +118,14 @@ public class OrderShiftSeal {
                                             shift,
                                             rs.getLong(1),
                                             rs.getLong(2),
-                                            rs.getBigDecimal(3),
-                                            rs.getBigDecimal(4),
+                                            rs.getLong(3),
+                                            rs.getLong(4),
                                             rs.getBigDecimal(5),
                                             rs.getBigDecimal(6),
                                             rs.getBigDecimal(7),
-                                            rs.getBigDecimal(8)),
+                                            rs.getBigDecimal(8),
+                                            rs.getBigDecimal(9),
+                                            rs.getBigDecimal(10)),
                             scope.tenantId(),
                             scope.branchId(),
                             shift);

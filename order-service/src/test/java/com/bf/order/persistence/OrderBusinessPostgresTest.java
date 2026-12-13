@@ -819,6 +819,16 @@ class OrderBusinessPostgresTest {
         var empty = UUID.randomUUID();
         var first = as(scope, () -> gate.seal(empty));
         assertThat(first.orders()).isZero();
+        assertThat(first.dineInOrders()).isZero();
+        assertThat(first.takeawayOrders()).isZero();
+        create(UUID.randomUUID());
+        takeaway(shift);
+        root.update("UPDATE " + schema + ".orders SET status='CANCELLED' WHERE shift_id=?", shift);
+        var mixed = as(scope, () -> gate.seal(shift));
+        assertThat(mixed.orders()).isEqualTo(2);
+        assertThat(mixed.cancelled()).isEqualTo(2);
+        assertThat(mixed.dineInOrders()).isOne();
+        assertThat(mixed.takeawayOrders()).isOne();
         assertThat(as(scope, () -> gate.seal(empty))).isEqualTo(first);
         assertThatThrownBy(() -> takeaway(empty)).hasMessage("SHIFT_SEALED");
         var race = UUID.randomUUID();
