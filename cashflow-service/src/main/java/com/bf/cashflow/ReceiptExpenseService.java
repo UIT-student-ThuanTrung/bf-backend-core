@@ -27,6 +27,35 @@ public class ReceiptExpenseService {
             @NotNull @DecimalMin(value = "0", inclusive = false) @Digits(integer = 14, fraction = 0)
                     BigDecimal amount) {}
 
+    public record DrawerExpense(
+            @Min(2) @Max(2) int schemaVersion,
+            @NotNull UUID eventId,
+            @NotNull UUID tenantId,
+            @NotNull UUID branchId,
+            @NotNull UUID receiptId,
+            @NotNull @Pattern(regexp = "CASH") String fund,
+            @NotNull @DecimalMin(value = "0", inclusive = false) @Digits(integer = 14, fraction = 0)
+                    BigDecimal amount,
+            @NotNull UUID shiftId) {}
+
+    @Transactional
+    public void receiveDrawer(DrawerExpense event) {
+        store.requireNonBypassRuntime();
+        store.prepareScope(event.tenantId(), event.branchId());
+        store.lockReceipt(event.tenantId(), event.receiptId());
+        var prior = store.drawerReplay(event);
+        if (prior.isPresent()) {
+            if (!prior.get()) {
+                throw new ConflictException("Expense conflicts with original drawer posting");
+            }
+            return;
+        }
+        if (!store.lockOpenDrawer(event)) {
+            throw new ConflictException("Drawer unavailable in this branch");
+        }
+        store.insertDrawerExpense(event);
+    }
+
     private final ReceiptExpenseStore store;
 
     public ReceiptExpenseService(ReceiptExpenseStore store) {

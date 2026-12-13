@@ -40,6 +40,16 @@ class MergeOpenApiTest(unittest.TestCase):
         self.assertEqual(result['paths'], {})
         self.assertEqual(excluded['auth'], ['/.well-known/jwks.json'])
 
+    def test_cashbook_routes_do_not_publish_legacy_shifts_or_internal_payment_authority(self):
+        cashflow = document('/api/v1/cashbook/entries')
+        for path in ['/api/v1/shifts/open', '/internal/cashflow/receive', '/internal/receipt-expenses']:
+            cashflow['paths'][path] = copy.deepcopy(cashflow['paths']['/api/v1/cashbook/entries'])
+        result, excluded = merge({'cashflow': cashflow})
+        self.assertEqual(set(result['paths']), {'/api/v1/cashbook/entries'})
+        self.assertEqual(len(excluded['cashflow']), 3)
+        self.assertEqual(result['paths']['/api/v1/cashbook/entries']['get']['operationId'], 'Cashflow_lookup')
+        self.assertIn('Cashflow_Item', result['components']['schemas'])
+
     def test_rejects_duplicate_paths(self):
         with self.assertRaisesRegex(ValueError, 'Duplicate path'):
             self.duplicate_path()

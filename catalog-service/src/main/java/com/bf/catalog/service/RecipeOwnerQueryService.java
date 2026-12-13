@@ -1,6 +1,10 @@
 package com.bf.catalog.service;
 
+import com.bf.catalog.dto.response.OptionDefinition;
+import com.bf.catalog.dto.response.OptionGroupDefinition;
+import com.bf.catalog.dto.response.RecipeOwnerResponse;
 import com.bf.catalog.entity.enums.ProductStatus;
+import com.bf.catalog.entity.enums.RecipeOwnerType;
 import com.bf.catalog.repository.OptionItemRepository;
 import com.bf.catalog.repository.ProductOptionGroupRepository;
 import com.bf.catalog.repository.ProductVariantRepository;
@@ -12,6 +16,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -53,6 +58,72 @@ public class RecipeOwnerQueryService {
             allowedOptionItemIds = List.copyOf(allowedOptionItemIds);
             optionGroups = List.copyOf(optionGroups);
         }
+    }
+
+    /** Public display metadata only; internal reference records retain their exact wire shape. */
+    @Transactional(readOnly = true)
+    public RecipeOwnerResponse presentation(OwnerType type, UUID ownerId) {
+        var owner = get(type, ownerId);
+        var definitions = new ArrayList<OptionGroupDefinition>();
+        if (type == OwnerType.PRODUCT_VARIANT) {
+            UUID tenant = TenantContextHolder.requireTenantId();
+            var linked = groups.findScopedOwnerGroups(tenant, owner.productId());
+            for (var group : owner.optionGroups()) {
+                var entity =
+                        linked.stream()
+                                .map(link -> link.getOptionGroup())
+                                .filter(
+                                        candidate ->
+                                                tenant.equals(candidate.getTenantId())
+                                                        && candidate.isActive()
+                                                        && group.optionGroupId()
+                                                                .equals(candidate.getId()))
+                                .findFirst()
+                                .orElseThrow(
+                                        () ->
+                                                new ResourceNotFoundException(
+                                                        "Nhóm tùy chọn đã thay đổi; tải lại"));
+                var items = new ArrayList<OptionDefinition>();
+                for (var option : group.options()) {
+                    var item =
+                            entity.getItems().stream()
+                                    .filter(
+                                            candidate ->
+                                                    tenant.equals(candidate.getTenantId())
+                                                            && candidate.isActive()
+                                                            && option.optionItemId()
+                                                                    .equals(candidate.getId()))
+                                    .findFirst()
+                                    .orElseThrow(
+                                            () ->
+                                                    new ResourceNotFoundException(
+                                                            "Tùy chọn đã thay đổi; tải lại"));
+                    items.add(
+                            new OptionDefinition(
+                                    option.optionItemId(),
+                                    option.topping(),
+                                    item.getItemCode(),
+                                    item.getItemName()));
+                }
+                definitions.add(
+                        new OptionGroupDefinition(
+                                group.optionGroupId(),
+                                group.selectionType(),
+                                group.minSelect(),
+                                group.maxSelect(),
+                                group.required(),
+                                List.copyOf(items),
+                                entity.getGroupCode(),
+                                entity.getGroupName()));
+            }
+        }
+        return new RecipeOwnerResponse(
+                RecipeOwnerType.valueOf(type.name()),
+                owner.ownerId(),
+                owner.productId(),
+                owner.active(),
+                owner.allowedOptionItemIds(),
+                List.copyOf(definitions));
     }
 
     @Transactional(readOnly = true)

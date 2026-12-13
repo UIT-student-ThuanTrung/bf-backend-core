@@ -39,7 +39,9 @@ class RequiredXmlTests(unittest.TestCase):
 
     def valid(self, suite, task):
         for cls in verifier.TASKS[suite][task]:
-            names = sorted(verifier.RECIPE_METHODS) if cls.endswith(".VersionedRecipeIntegrationTest") else None
+            names = sorted(verifier.RECIPE_METHODS) if cls.endswith(".VersionedRecipeIntegrationTest") else verifier.RECEIPT_METHODS.get(task, {}).get(cls)
+            if cls.endswith(".CashbookPostgresTest"):
+                names = sorted(verifier.CASHBOOK_METHODS)
             self.xml(task, cls, names)
         return verifier.verify(self.root, suite, task, self.start)
 
@@ -78,6 +80,33 @@ class RequiredXmlTests(unittest.TestCase):
         self.xml(task, cls, sorted(verifier.RECIPE_METHODS)[1:])
         with self.assertRaises(ValueError):
             verifier.verify(self.root, "inventory-receipts-recipe", task, self.start)
+
+    def test_each_required_receipt_method_cannot_be_silently_omitted(self):
+        for task, classes in verifier.RECEIPT_METHODS.items():
+            for cls, names in classes.items():
+                for missing in names:
+                    with self.subTest(task=task, method=missing):
+                        self.valid("inventory-receipts-recipe", task)
+                        self.xml(task, cls, [n for n in names if n != missing])
+                        with self.assertRaisesRegex(ValueError, "receipt acceptance"):
+                            verifier.verify(self.root, "inventory-receipts-recipe", task, self.start)
+
+    def test_receipt_duplicate_mandatory_method_is_not_complete_coverage(self):
+        for task, classes in verifier.RECEIPT_METHODS.items():
+            for cls, names in classes.items():
+                self.valid("inventory-receipts-recipe", task)
+                self.xml(task, cls, names + [names[0]])
+                with self.assertRaisesRegex(ValueError, "receipt acceptance"):
+                    verifier.verify(self.root, "inventory-receipts-recipe", task, self.start)
+
+    def test_receipt_cases_skipped_even_with_green_summary_fail(self):
+        for task, classes in verifier.RECEIPT_METHODS.items():
+            for cls in classes:
+                self.valid("inventory-receipts-recipe", task)
+                path=self.root / task.split(":")[0] / "build/test-results" / task.split(":")[1] / ("TEST-"+cls+".xml")
+                tree=ET.parse(path);ET.SubElement(tree.getroot().find("testcase"), "skipped");tree.write(path)
+                with self.assertRaises(ValueError):
+                    verifier.verify(self.root, "inventory-receipts-recipe", task, self.start)
 
     def test_zero_inconsistent_and_unsuccessful_counts_fail(self):
         task, cls = "catalog-service:evidencePostgresTest", "com.bf.catalog.evidence.EvidencePostgresTest"
@@ -133,6 +162,22 @@ class RequiredXmlTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         self.assertEqual(json.loads(result.stdout)["tests"], 1)
+
+    def test_each_cashbook_acceptance_method_cannot_be_omitted_or_duplicated(self):
+        task, cls = "cashflow-service:orderPaymentPostgresTest", "com.bf.cashflow.CashbookPostgresTest"
+        for name in verifier.CASHBOOK_METHODS:
+            for invalid in ([n for n in verifier.CASHBOOK_METHODS if n != name],
+                            sorted(verifier.CASHBOOK_METHODS) + [name]):
+                self.valid("cashflow-income", task)
+                self.xml(task, cls, invalid)
+                with self.assertRaisesRegex(ValueError, "cashbook acceptance"):
+                    verifier.verify(self.root, "cashflow-income", task, self.start)
+
+    def test_cashbook_required_methods_exist_in_actual_source(self):
+        path = ROOT / "cashflow-service/src/test/java/com/bf/cashflow/CashbookPostgresTest.java"
+        text = path.read_text(encoding="utf-8")
+        import re
+        self.assertEqual(set(re.findall(r"@Test\s+void (\w+)\(", text)), verifier.CASHBOOK_METHODS)
 
     def test_source_manifest_still_names_existing_classes_and_recipe_methods(self):
         for tasks in verifier.TASKS.values():

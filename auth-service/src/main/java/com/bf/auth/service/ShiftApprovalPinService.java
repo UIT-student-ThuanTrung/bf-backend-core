@@ -1,0 +1,86 @@
+package com.bf.auth.service;
+
+import com.bf.common.multitenancy.TenantContextHolder;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.util.UUID;
+
+@Service
+public class ShiftApprovalPinService {
+    private final ReceiptApprovalService attempts;
+    private final JdbcTemplate jdbc;
+    private final PasswordEncoder encoder;
+
+    public ShiftApprovalPinService(
+            ReceiptApprovalService attempts, JdbcTemplate jdbc, PasswordEncoder encoder) {
+        this.attempts = attempts;
+        this.jdbc = jdbc;
+        this.encoder = encoder;
+    }
+
+    public enum Decision {
+        VARIANCE_VERIFIED,
+        FORCE_CLOSE_VERIFIED,
+        DENIED,
+        LOCKED
+    }
+
+    // Only the authenticated closer may confirm a close on behalf of another cashier.
+    @Transactional
+    public Decision verifyForceClose(UUID authenticatedCloser, String pin, String reason) {
+        if (reason == null || reason.isBlank()) {
+            return Decision.DENIED;
+        }
+        return registeredPin(authenticatedCloser, pin, Decision.FORCE_CLOSE_VERIFIED);
+    }
+
+    // Cashflow supplies the stored closer. No portable approval is issued.
+    @Transactional
+    public Decision verifyVariance(UUID actor, UUID closer, String pin) {
+        if (closer == null || closer.equals(actor)) {
+            return Decision.DENIED;
+        }
+        return registeredPin(actor, pin, Decision.VARIANCE_VERIFIED);
+    }
+
+    private Decision registeredPin(UUID actor, String pin, Decision success) {
+        if (actor == null || pin == null || !pin.matches("[0-9]{4}")) {
+            return Decision.DENIED;
+        }
+        attempts.scope();
+        UUID tenant = TenantContextHolder.requireTenantId();
+        UUID branch = TenantContextHolder.requireBranchId();
+        if (attempts.lockApprover(tenant, actor)) {
+            return Decision.LOCKED;
+        }
+        var hashes =
+                jdbc.query(
+                        """
+                        select p.pin_hash from receipt_approver_pins p
+                        join users u on u.id=p.user_id and u.status='ACTIVE'
+                        join tenants t on t.id=p.tenant_id and t.status='ACTIVE'
+                        join branches b on b.tenant_id=t.id and b.id=? and b.status='ACTIVE'
+                        where p.tenant_id=? and p.user_id=? and
+                        ((u.role_code='OWNER' and t.owner_id=u.id) or
+                         (u.role_code='MANAGER' and u.tenant_id=t.id and u.branch_id=b.id))
+                        for share of u,t,b,p
+                        """,
+                        (rs, n) -> rs.getString(1),
+                        branch,
+                        tenant,
+                        actor);
+        if (hashes.size() != 1) {
+            return Decision.DENIED;
+        }
+        if (!encoder.matches(pin, hashes.getFirst())) {
+            attempts.recordFailure(tenant, actor);
+            return Decision.DENIED;
+        }
+        attempts.clearFailures(tenant, actor);
+        return success;
+    }
+}

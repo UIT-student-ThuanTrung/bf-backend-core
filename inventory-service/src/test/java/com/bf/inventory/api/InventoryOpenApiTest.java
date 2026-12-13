@@ -14,12 +14,14 @@ import com.bf.inventory.repository.PurchaseRepository;
 import com.bf.inventory.repository.StockQueryRepository;
 import com.bf.inventory.security.InventoryIdentity;
 import com.bf.inventory.service.InventoryService;
+import com.bf.inventory.service.PurchaseService;
+import com.bf.inventory.service.ReceiptAttachmentService;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
+import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -31,6 +33,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
@@ -47,6 +50,8 @@ class InventoryOpenApiTest {
     @MockitoBean InventoryService service;
     @MockitoBean StockQueryRepository stockQueries;
     @MockitoBean PurchaseRepository purchases;
+    @MockitoBean PurchaseService purchaseService;
+    @MockitoBean ReceiptAttachmentService attachments;
 
     @Value("${local.server.port}")
     int port;
@@ -277,5 +282,142 @@ class InventoryOpenApiTest {
                 }
             }
         }
+    }
+
+    @Test
+    void receiptAndImageContractsMatchExistingHttpSemantics() throws Exception {
+        try (var client = HttpClient.newHttpClient()) {
+            var response =
+                    client.send(
+                            HttpRequest.newBuilder(
+                                            URI.create("http://127.0.0.1:" + port + "/v3/api-docs"))
+                                    .GET()
+                                    .build(),
+                            HttpResponse.BodyHandlers.ofString());
+            var doc = JsonMapper.builder().build().readTree(response.body());
+            var paths = doc.path("paths");
+            var create = paths.path("/api/v1/stock-receipts").path("post").path("responses");
+            assertThat(create.has("201")).isTrue();
+            assertThat(create.has("200")).isFalse();
+            assertThat(create.path("201").path("headers").has("ETag")).isTrue();
+            assertThat(create.path("201").path("headers").has("Location")).isTrue();
+            assertThat(create.path("201").toString()).contains("ApiResponsePurchaseReceipt");
+            for (String method : new String[] {"get", "put"}) {
+                assertThat(
+                                paths.path("/api/v1/stock-receipts/{id}")
+                                        .path(method)
+                                        .path("responses")
+                                        .path("200")
+                                        .path("headers")
+                                        .has("ETag"))
+                        .isTrue();
+            }
+            assertThat(
+                            paths.path("/api/v1/inventory/attachments")
+                                    .path("post")
+                                    .path("requestBody")
+                                    .path("required")
+                                    .asBoolean())
+                    .isTrue();
+            var image =
+                    paths.path("/api/v1/inventory/attachments/{id}")
+                            .path("get")
+                            .path("responses")
+                            .path("200")
+                            .path("content");
+            assertThat(image.size()).isEqualTo(2);
+            for (String type : new String[] {"image/png", "image/jpeg"}) {
+                assertThat(image.path(type).path("schema").path("format").asText())
+                        .isEqualTo("binary");
+            }
+            assertThat(
+                            paths.path("/api/v1/inventory/attachments")
+                                    .path("post")
+                                    .path("requestBody")
+                                    .toString())
+                    .contains("multipart/form-data", "required", "file");
+        }
+    }
+
+    @Test
+    void receiptAndImageHttpReturnActualStatusesAndHeaders() throws Exception {
+        UUID tenant = UUID.randomUUID(),
+                branch = UUID.randomUUID(),
+                user = UUID.randomUUID(),
+                id = UUID.randomUUID();
+        var identity = new InventoryIdentity(tenant, branch, user, "OWNER");
+        var draft =
+                new PurchaseModels.Receipt(
+                        id,
+                        tenant,
+                        branch,
+                        null,
+                        "MANUAL",
+                        "DRAFT",
+                        "PAID",
+                        "CASH",
+                        BigDecimal.ZERO,
+                        0,
+                        null,
+                        user,
+                        Instant.now(),
+                        null,
+                        null,
+                        List.of(),
+                        "NONE",
+                        null,
+                        null,
+                        null);
+        when(purchaseService.create(eq(identity), any(), any())).thenReturn(draft);
+        byte[] image = new byte[] {(byte) 137, 'P', 'N', 'G', 13, 10, 26, 10};
+        when(attachments.download(identity, id))
+                .thenReturn(new ReceiptAttachmentService.Download("image/png", image));
+        try (var client = HttpClient.newHttpClient()) {
+            var create =
+                    client.send(
+                            inventoryRequest("/api/v1/stock-receipts", tenant, branch, user)
+                                    .header("Idempotency-Key", UUID.randomUUID().toString())
+                                    .header("Content-Type", "application/json")
+                                    .POST(
+                                            HttpRequest.BodyPublishers.ofString(
+                                                    "{\"paymentMode\":\"PAID\",\"fund\":\"CASH\",\"lines\":[]}"))
+                                    .build(),
+                            HttpResponse.BodyHandlers.ofString());
+            assertThat(create.statusCode()).isEqualTo(201);
+            assertThat(create.headers().firstValue("ETag")).contains(PurchaseService.etag(draft));
+            assertThat(create.headers().firstValue("Location"))
+                    .contains("/api/v1/stock-receipts/" + id);
+            assertThat(
+                            JsonMapper.builder()
+                                    .build()
+                                    .readTree(create.body())
+                                    .at("/data/receiptId")
+                                    .asText())
+                    .isEqualTo(id.toString());
+            var download =
+                    client.send(
+                            inventoryRequest(
+                                            "/api/v1/inventory/attachments/" + id,
+                                            tenant,
+                                            branch,
+                                            user)
+                                    .GET()
+                                    .build(),
+                            HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(download.statusCode()).isEqualTo(200);
+            assertThat(download.body()).isEqualTo(image);
+            assertThat(download.headers().firstValue("Content-Type")).contains("image/png");
+            assertThat(download.headers().firstValue("Cache-Control")).contains("no-store");
+            assertThat(download.headers().firstValue("X-Content-Type-Options")).contains("nosniff");
+        }
+    }
+
+    private HttpRequest.Builder inventoryRequest(String path, UUID tenant, UUID branch, UUID user) {
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("X-Internal-Secret", "test-gateway-only")
+                .header("X-Tenant-Id", tenant.toString())
+                .header("X-Branch-Id", branch.toString())
+                .header("X-User-Id", user.toString())
+                .header("X-User-Role", "OWNER");
     }
 }

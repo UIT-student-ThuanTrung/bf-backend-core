@@ -1,31 +1,73 @@
 package com.bf.auth.config;
 
-import org.junit.jupiter.api.DisplayName;
-import org.junit.jupiter.api.Test;
-import org.springframework.core.io.DefaultResourceLoader;
-
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Base64;
 
 class RsaKeyProviderTest {
+    private final JwtProperties properties = new JwtProperties();
+    private final RsaKeyProvider provider = new RsaKeyProvider(properties);
+    private final String signing =
+            Base64.getEncoder().encodeToString(TestJwtKeys.PAIR.getPrivate().getEncoded());
+    private final String verification =
+            Base64.getEncoder().encodeToString(TestJwtKeys.PAIR.getPublic().getEncoded());
 
     @Test
-    @DisplayName("RSA: Should load valid RSA key pair and JWK Set from classpath PEM files")
-    void init_ShouldLoadKeysFromClasspathSuccessfully() {
-        JwtProperties properties = new JwtProperties();
-        properties.setKeyId("bf-auth-key-v1");
+    void externalFilesAndPublicOnlyJwks(@TempDir Path temp) throws Exception {
+        properties.setPrivateKeyPath(
+                Files.writeString(temp.resolve("signing.pem"), signing).toUri().toString());
+        properties.setPublicKeyPath(
+                Files.writeString(temp.resolve("verify.pem"), verification).toString());
+        provider.init();
+        assertThat(provider.getPrivateKey()).isEqualTo(TestJwtKeys.PAIR.getPrivate());
+        assertThat(provider.getJwkSet().getKeys()).hasSize(1);
+        assertThat(provider.getJwkSet().getKeys().getFirst().isPrivate()).isFalse();
+        assertThat(provider.getJwkSet().getKeys().getFirst().getKeyID())
+                .isEqualTo(properties.getKeyId());
+    }
+
+    @Test
+    void injectedKeysTakePriority() {
+        properties.setPrivateKeyPem(signing);
+        properties.setPublicKeyPem(verification);
+        properties.setPrivateKeyPath("classpath:invalid");
+        provider.init();
+        assertThat(provider.getPublicKey()).isEqualTo(TestJwtKeys.PAIR.getPublic());
+    }
+
+    @Test
+    void missingPartialAndClasspathFailClosed() {
+        reject();
+        properties.setPublicKeyPem(verification);
+        reject();
         properties.setPrivateKeyPath("classpath:certs/private_key.pem");
-        properties.setPublicKeyPath("classpath:certs/public_key.pem");
+        reject();
+        properties.setPrivateKeyPath("relative.pem");
+        reject();
+    }
 
-        RsaKeyProvider keyProvider = new RsaKeyProvider(properties, new DefaultResourceLoader());
-        keyProvider.init();
+    @Test
+    void mismatchAndBadEncodingNeverExposeInput() {
+        properties.setPrivateKeyPem(signing);
+        properties.setPublicKeyPem(
+                Base64.getEncoder()
+                        .encodeToString(TestJwtKeys.generate().getPublic().getEncoded()));
+        reject();
+        properties.setPrivateKeyPem("invalid!" + signing);
+        reject();
+    }
 
-        assertThat(keyProvider.getPrivateKey()).isNotNull();
-        assertThat(keyProvider.getPublicKey()).isNotNull();
-        assertThat(keyProvider.getRsaKey()).isNotNull();
-        assertThat(keyProvider.getJwkSet()).isNotNull();
-
-        assertThat(keyProvider.getRsaKey().getKeyID()).isEqualTo("bf-auth-key-v1");
-        assertThat(keyProvider.getJwkSet().getKeys()).hasSize(1);
+    private void reject() {
+        assertThatThrownBy(provider::init)
+                .isInstanceOf(IllegalStateException.class)
+                .hasNoCause()
+                .hasMessageNotContaining(signing);
+        assertThat(provider.getJwkSet()).isNull();
     }
 }
-

@@ -13,7 +13,7 @@ spring:
       resourceserver:
         jwt:
           jwk-set-uri: ${AUTH_JWKS_URI:}
-          public-key-location: ${JWT_PUBLIC_KEY_LOCATION:classpath:certs/public_key.pem}
+          public-key-location: ${JWT_PUBLIC_KEY_LOCATION:}
 
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:recipe_db}

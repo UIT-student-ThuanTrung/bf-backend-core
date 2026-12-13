@@ -348,26 +348,14 @@ Khi triển khai lên môi trường Production / Staging, cấu hình cặp kh�
 | `JWT_ISSUER` | `bf-auth-service` | Tên định danh tổ chức phát hành token (ví dụ: `https://auth.businessplatform.com`). |
 | `JWT_KEY_ID` | `bf-auth-key-v1` | Mã nhận diện phiên bản khóa trong JWKS (ví dụ: `bf-auth-key-2026-v1`). |
 | `JWT_EXPIRATION_SECONDS` | `28800` (8 giờ) | Thời hạn hiệu lực của Access Token tính theo giây (hỗ trợ điều chỉnh theo ca trực của nhân viên). |
-| `JWT_PRIVATE_KEY_PEM` | *(Trống)* | **Bắt buộc trên Production:** Chuỗi PEM đầy đủ của Private Key PKCS#8 (hoặc Base64 encode). |
-| `JWT_PUBLIC_KEY_PEM` | *(Trống)* | **Bắt buộc trên Production:** Chuỗi PEM đầy đủ của Public Key X.509 (hoặc Base64 encode). |
-| `JWT_PRIVATE_KEY_PATH`| `classpath:certs/private_key.pem` | Đường dẫn file Private Key (dùng fallback nếu không set `JWT_PRIVATE_KEY_PEM`). |
-| `JWT_PUBLIC_KEY_PATH` | `classpath:certs/public_key.pem` | Đường dẫn file Public Key (dùng fallback nếu không set `JWT_PUBLIC_KEY_PEM`). |
+| `JWT_PRIVATE_KEY_PEM` | Trống | Khóa ký RSA PKCS#8 do kho bí mật cấp riêng cho Auth. |
+| `JWT_PUBLIC_KEY_PEM` | Trống | Khóa xác minh X.509 SubjectPublicKeyInfo tương ứng. |
+| `JWT_PRIVATE_KEY_PATH` | Trống | Tệp ngoài repo, đường dẫn tuyệt đối hoặc URI file. |
+| `JWT_PUBLIC_KEY_PATH` | Trống | Tệp ngoài repo, đường dẫn tuyệt đối hoặc URI file. |
 
-> [!IMPORTANT]
-> **Bảo mật tuyệt đối Private Key**:
-> - Không commit Private Key production lên Git repository.
-> - Trên môi trường Production / Kubernetes, nạp `JWT_PRIVATE_KEY_PEM` và `JWT_PUBLIC_KEY_PEM` từ Kubernetes Secret, AWS Secrets Manager, hoặc Vault.
-> - `RsaKeyProvider` sẽ tự động ưu tiên nạp từ chuỗi biến môi trường `JWT_PRIVATE_KEY_PEM` / `JWT_PUBLIC_KEY_PEM`. Nếu để trống, hệ thống sẽ fallback về đường dẫn `classpath:certs/*.pem` phục vụ kiểm thử nội bộ.
+### 6.3. Quản lý cặp khóa
 
-### 6.3. Lệnh Sinh Cặp Khóa RSA 2048-bit Chuẩn Cho Production (OpenSSL)
-Nếu cần sinh cặp khóa mới cho môi trường Production:
-```bash
-# 1. Sinh Private Key RSA 2048-bit (PKCS#8 format)
-openssl genpkey -algorithm RSA -out private_key.pem -pkeyopt rsa_keygen_bits:2048
-
-# 2. Trích xuất Public Key (X.509 SubjectPublicKeyInfo)
-openssl rsa -pubout -in private_key.pem -out public_key.pem
-```
+Auth ưu tiên PEM được cấp trực tiếp cho từng khóa. Nếu thiếu PEM, phải cấu hình tệp tương ứng. Dùng cùng một cặp khóa mới và `JWT_KEY_ID` mới cho mọi replica Auth trong cùng môi trường. Đọc [quy trình thay khóa JWT](../security/06_AUTH_RSA_KEY_PROVIDER.md) trước khi vận hành.
 
 ### 6.4. Ví Dụ Cấu Hình Docker Compose / Kubernetes Secret
 

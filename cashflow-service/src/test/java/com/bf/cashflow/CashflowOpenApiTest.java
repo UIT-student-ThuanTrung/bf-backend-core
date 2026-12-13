@@ -2,6 +2,11 @@ package com.bf.cashflow;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.bf.cashflow.cashbook.CashbookService;
+import com.bf.cashflow.cashbook.CashbookStore;
+import com.bf.cashflow.shift.ShiftPolicyService;
+import com.bf.cashflow.shift.ShiftPolicyStore;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
@@ -30,6 +35,11 @@ import java.util.Set;
             "cashflow.inventory-secret=test-cashflow-export-only"
         })
 class CashflowOpenApiTest {
+    @MockitoBean ShiftPolicyStore policyStore;
+    @MockitoBean ShiftPolicyService policyService;
+    @MockitoBean CashbookStore cashbookStore;
+    @MockitoBean CashbookService cashbookService;
+
     @MockitoBean private CashShiftStore shiftStore;
 
     @MockitoBean private ReceiptExpenseStore receiptStore;
@@ -106,6 +116,69 @@ class CashflowOpenApiTest {
                 }
             }
             assertThat(scopeHeaders).containsExactlyInAnyOrder("X-Tenant-Id", "X-Branch-Id");
+            for (String endpoint :
+                    Set.of(
+                            "entries/get",
+                            "categories/get",
+                            "shift-policy/get",
+                            "shift-policy/post",
+                            "manual/post",
+                            "entries~1{entryId}/get",
+                            "entries~1{entryId}~1attachment/get")) {
+                var operation = doc.at("/paths/~1api~1v1~1cashbook~1" + endpoint);
+                assertThat(operation.at("/responses/200/content").isMissingNode()).isFalse();
+                assertThat(operation.path("parameters").toString())
+                        .doesNotContain("X-Tenant-Id", "X-Branch-Id", "X-User-Id");
+                assertThat(operation.at("/responses/409/content/*~1*/schema/$ref").asText())
+                        .isEqualTo("#/components/schemas/ApiResponse");
+            }
+            assertThat(doc.at("/components/schemas/CashbookBalances/properties/cash/type").asText())
+                    .isEqualTo("string");
+            assertThat(
+                            doc.at("/components/schemas/CashbookEntryView/properties/entryId/type")
+                                    .asText())
+                    .isEqualTo("string");
+            assertThat(
+                            doc.at("/components/schemas/CashbookEntryView/properties/amount/type")
+                                    .asText())
+                    .isEqualTo("string");
+            assertThat(
+                            doc.at(
+                                            "/components/schemas/ManualCashbookEntry/properties/attachment/anyOf/0/$ref")
+                                    .asText())
+                    .isEqualTo("#/components/schemas/CashbookAttachmentInput");
+            assertThat(
+                            doc.at(
+                                            "/components/schemas/ManualCashbookEntry/properties/attachment/anyOf/1/type")
+                                    .asText())
+                    .isEqualTo("null");
+            assertThat(
+                            doc.at(
+                                            "/components/schemas/CashbookAttachmentInput/properties/content/maxLength")
+                                    .asInt())
+                    .isEqualTo(5592408);
+            assertThat(
+                            doc.at(
+                                            "/paths/~1api~1v1~1cashbook~1manual/post/security/0/cashbookBearer")
+                                    .isArray())
+                    .isTrue();
+            assertThat(
+                            doc.at(
+                                            "/paths/~1api~1v1~1cashbook~1manual/post/responses/403/content/*~1*/schema/$ref")
+                                    .asText())
+                    .isEqualTo("#/components/schemas/ApiResponse");
+            assertThat(doc.at("/components/schemas/ShiftPolicyRevision/required").toString())
+                    .contains("blind", "revision", "threshold");
+            assertThat(
+                            doc.at(
+                                            "/components/schemas/ShiftPolicyChange/properties/threshold/pattern")
+                                    .asText())
+                    .isEqualTo("^(0|[1-9][0-9]*)$");
+            assertThat(
+                            doc.at(
+                                            "/paths/~1api~1v1~1cashbook~1shift-policy/post/responses/200/content/*~1*/schema/$ref")
+                                    .asText())
+                    .isEqualTo("#/components/schemas/ApiResponseShiftPolicyRevision");
             String output = System.getProperty("cashflow.openapi.output");
             if (output != null) {
                 Files.writeString(Path.of(output), response.body());

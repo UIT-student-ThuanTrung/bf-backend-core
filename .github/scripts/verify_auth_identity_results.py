@@ -114,7 +114,24 @@ TASKS[BRANCH_TASK] = ("com.bf.auth.identity.BranchContextProvidersPostgresTest",
 PROVIDER_TASKS.add(BRANCH_TASK)
 
 
+POS_DEVICE_TASK = "auth-service:posDeviceProvidersTest"
+POS_DEVICE_METHODS = {
+    'anonymousOtherRolesAndInvalidRegistrationNeverCreateDevices',
+    'concurrentBindHasOneStableFamilyDeviceAndNoDuplicateAudit',
+    'deviceRevocationRejectsBoundAccessAndRefreshAcrossReplicasOnlyForThatDevice',
+    'failedAuditRollsBackRegistrationAndSameOperationCanSafelyRetry',
+    'foreignTenantBranchAndSpoofedHeadersCannotSelectDeviceAuthority',
+    'managementRegistrationIsIdempotentAndCashierCannotRegisterOrRevoke',
+    'nativeRlsAndImmutableBindingAuditProtectDeviceContext',
+    'serverBindingSurvivesRefreshRotationWithoutMintingOrExtendingCredentials',
+}
+TASKS[POS_DEVICE_TASK] = ("com.bf.auth.identity.PosDeviceProvidersPostgresTest", POS_DEVICE_METHODS)
+PROVIDER_TASKS.add(POS_DEVICE_TASK)
+
+
 def expected_tasks(slice_name):
+    if slice_name == "PosDevice":
+        return [POS_DEVICE_TASK]
     if slice_name == "Registration":
         return ["auth-service:registrationLifecyclePostgresTest", "auth-service:identityProvidersTest"]
     if slice_name == "All":
@@ -146,7 +163,7 @@ def verify_cleanup(path, started, run_id, ended=None):
     return cleanup
 
 def verify(root, task, started, slice_name, run_id=None, evidence=None, ended=None):
-    if task not in TASKS or slice_name not in {"Registration", "All"}:
+    if task not in TASKS or slice_name not in {"Registration", "All", "PosDevice"}:
         raise ValueError("Unknown identity task/mode")
     if task not in expected_tasks(slice_name):
         raise ValueError("Task is not permitted in identity slice")
@@ -188,9 +205,11 @@ def verify(root, task, started, slice_name, run_id=None, evidence=None, ended=No
         raise ValueError("Unexpected platform tenant methods")
     if task == BRANCH_TASK and discovered != methods:
         raise ValueError("Unexpected branch context methods")
+    if task == POS_DEVICE_TASK and discovered != methods:
+        raise ValueError("Unexpected POS device methods")
     if task in PROVIDER_TASKS:
         if evidence is None:
-            if task in {STAFF_TASK, PLATFORM_TASK, BRANCH_TASK}:
+            if task in {STAFF_TASK, PLATFORM_TASK, BRANCH_TASK, POS_DEVICE_TASK}:
                 raise ValueError("Task-attributed provider cleanup evidence required")
             cleanup_path = Path(root) / "build/qip-d02/providers" / run_id / "process-cleanup.json" if run_id else Path(root) / "missing"
             verify_cleanup(cleanup_path, started, run_id, ended)
@@ -245,7 +264,7 @@ def verify_suite(root, ledger_path, slice_name, run_id):
             if hashlib.sha256(archive.read_bytes()).hexdigest() != report.get("archiveSha256"):
                 raise ValueError("Archived identity report differs")
         total += count
-    if total != (76 if slice_name == "All" else 20):
+    if total != (8 if slice_name == "PosDevice" else 76 if slice_name == "All" else 20):
         raise ValueError("Unexpected identity suite discovery")
     return total
 
@@ -258,7 +277,7 @@ def main():
     parser.add_argument("--evidence", type=Path)
     parser.add_argument("--suite-ledger", type=Path)
     parser.add_argument("--run-id", required=True)
-    parser.add_argument("--slice", choices=["Registration", "All"], required=True)
+    parser.add_argument("--slice", choices=["Registration", "All", "PosDevice"], required=True)
     args = parser.parse_args()
     if args.suite_ledger:
         if args.task or args.started or args.ended or args.evidence:
