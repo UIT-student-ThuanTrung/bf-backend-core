@@ -32,6 +32,8 @@ import tools.jackson.databind.json.JsonMapper;
 public class GeminiVisionBillOcrProvider {
     public static final String PIPELINE_MODE = "GEMINI_VISION";
 
+    private static final long OVERLOAD_RETRY_DELAY_MS = 750;
+
     private final RestClient geminiRestClient;
     private final GeminiProperties properties;
     private final JsonMapper jsonMapper;
@@ -61,12 +63,15 @@ public class GeminiVisionBillOcrProvider {
         Map<String, Object> payload = buildGenerateContentRequest(image.contentType(), base64Image);
 
         long startNanos = System.nanoTime();
-        HttpResult http = generateWithConnectionRetry(model, payload);
+        HttpResult http = generateWithRetry(model, payload);
         long latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
 
         if (http.statusCode() < 200 || http.statusCode() >= 300) {
             String apiError = extractGeminiError(http.body());
-            int status = http.statusCode() == 429 ? 429 : 502;
+            int status = switch (http.statusCode()) {
+                case 429, 503 -> http.statusCode();
+                default -> 502;
+            };
             throw new OcrException(status,
                     "Gemini API returned HTTP " + http.statusCode()
                             + " for model '" + model + "': " + apiError);
@@ -103,9 +108,14 @@ public class GeminiVisionBillOcrProvider {
         );
     }
 
-    private HttpResult generateWithConnectionRetry(String model, Map<String, Object> payload) {
+    private HttpResult generateWithRetry(String model, Map<String, Object> payload) {
         try {
-            return generate(model, payload);
+            HttpResult result = generate(model, payload);
+            if (result.statusCode() != 503) {
+                return result;
+            }
+            log.warn("Gemini returned HTTP 503. Retrying once after a short delay.");
+            waitBeforeOverloadRetry();
         } catch (RestClientException first) {
             if (!first.contains(HttpConnectTimeoutException.class)) {
                 throw classifyTransportFailure(first);
@@ -116,6 +126,15 @@ public class GeminiVisionBillOcrProvider {
             return generate(model, payload);
         } catch (RestClientException second) {
             throw classifyTransportFailure(second);
+        }
+    }
+
+    private void waitBeforeOverloadRetry() {
+        try {
+            TimeUnit.MILLISECONDS.sleep(OVERLOAD_RETRY_DELAY_MS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new OcrException(503, "OCR retry was interrupted", interrupted);
         }
     }
 

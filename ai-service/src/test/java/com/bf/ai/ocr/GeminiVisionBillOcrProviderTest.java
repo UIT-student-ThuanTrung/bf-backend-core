@@ -31,6 +31,9 @@ class GeminiVisionBillOcrProviderTest {
     private final AtomicReference<String> capturedBody = new AtomicReference<>();
     private final AtomicReference<String> capturedApiKey = new AtomicReference<>();
     private final AtomicReference<String> capturedPath = new AtomicReference<>();
+    private final AtomicInteger upstreamFailures = new AtomicInteger();
+    private final AtomicInteger upstreamRequests = new AtomicInteger();
+    private int upstreamFailureStatus = 503;
 
     @BeforeEach
     void setUp() throws IOException {
@@ -39,6 +42,11 @@ class GeminiVisionBillOcrProviderTest {
             capturedPath.set(exchange.getRequestURI().getPath());
             capturedApiKey.set(exchange.getRequestHeaders().getFirst("x-goog-api-key"));
             capturedBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            if (upstreamRequests.incrementAndGet() <= upstreamFailures.get()) {
+                exchange.sendResponseHeaders(upstreamFailureStatus, -1);
+                exchange.close();
+                return;
+            }
 
             String modelJson = """
                     {
@@ -160,6 +168,41 @@ class GeminiVisionBillOcrProviderTest {
     void capsConnectionRetriesAndDoesNotRetryResponseTimeouts() {
         assertTimeoutAttempts(new HttpConnectTimeoutException("connection timeout"), 2, "connecting");
         assertTimeoutAttempts(new HttpTimeoutException("response timeout"), 1, "response");
+    }
+
+    @Test
+    void retriesAnOverloadedProviderAndReturnsTheExtraction() {
+        upstreamFailures.set(1);
+        var image = new ProcessedImage(
+                "image/jpeg", "sha", 10, 10, 500, 600, 500, 600, false, new byte[]{1, 2, 3, 4}
+        );
+
+        assertThat(provider.extract(image, null).extraction().invoiceNumber()).isEqualTo("HD010222-0134");
+        assertThat(upstreamRequests).hasValue(2);
+    }
+
+    @Test
+    void returns503AfterTheOnlyOverloadRetryFails() {
+        upstreamFailures.set(2);
+        assertUpstreamFailure(503, 2);
+    }
+
+    @Test
+    void doesNotRetryProviderRateLimits() {
+        upstreamFailureStatus = 429;
+        upstreamFailures.set(1);
+        assertUpstreamFailure(429, 1);
+    }
+
+    private void assertUpstreamFailure(int expectedStatus, int expectedAttempts) {
+        var image = new ProcessedImage(
+                "image/jpeg", "sha", 10, 10, 500, 600, 500, 600, false, new byte[]{1, 2, 3, 4}
+        );
+
+        assertThatThrownBy(() -> provider.extract(image, null))
+                .isInstanceOfSatisfying(OcrException.class,
+                        exception -> assertThat(exception.status()).isEqualTo(expectedStatus));
+        assertThat(upstreamRequests).hasValue(expectedAttempts);
     }
 
     private void assertTimeoutAttempts(IOException failure, int expectedAttempts, String message) {
