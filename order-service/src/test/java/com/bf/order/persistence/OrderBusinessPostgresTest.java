@@ -446,7 +446,7 @@ class OrderBusinessPostgresTest {
         volatile int recipeVersion = 1;
         volatile BigDecimal unitPrice = new BigDecimal("108000");
         volatile String shiftStatus = "OPEN";
-        volatile UUID revokedCounter, currentCounter;
+        volatile UUID revokedCounter, currentCounter, activeCounter;
 
         public UUID currentPos() {
             if (currentCounter == null) {
@@ -471,6 +471,9 @@ class OrderBusinessPostgresTest {
             var s = OrderScopeContext.require();
             if (revokedCounter != null) {
                 return new Order.OpenShift(id, s.tenantId(), s.branchId(), shiftStatus, revokedCounter, "REVOKED");
+            }
+            if (activeCounter != null) {
+                return new Order.OpenShift(id, s.tenantId(), s.branchId(), shiftStatus, activeCounter, "ACTIVE");
             }
             return new Order.OpenShift(id, s.tenantId(), s.branchId(), shiftStatus);
         }
@@ -689,7 +692,7 @@ class OrderBusinessPostgresTest {
         owners.recipeVersion = 1;
         owners.unitPrice = new BigDecimal("108000");
         owners.shiftStatus = "OPEN";
-        owners.revokedCounter = owners.currentCounter = null;
+        owners.revokedCounter = owners.currentCounter = owners.activeCounter = null;
         OrderScopeContext.clear();
         owners.takeawayEnabled = true;
         owners.contactPublished = false;
@@ -1254,6 +1257,23 @@ class OrderBusinessPostgresTest {
         var second = takeaway(UUID.randomUUID());
         assertThat(first.order().queueNo()).isEqualTo("001");
         assertThat(second.order().queueNo()).isEqualTo("002");
+        owners.currentCounter = owners.activeCounter = UUID.randomUUID();
+        var queue = as(scope, service::takeawayQueue);
+        assertThat(queue).extracting(row -> row.queueNo()).containsExactly("001", "002");
+        assertThat(as(role(OrderScope.Role.OWNER), service::takeawayQueue)).isEmpty();
+        assertThatThrownBy(() -> as(role(OrderScope.Role.WAITER), service::takeawayQueue))
+                .hasMessage("FORBIDDEN");
+        var foreign = new OrderScope(tenant, UUID.randomUUID(), actor, scope.role());
+        assertThat(as(foreign, service::takeawayQueue)).isEmpty();
+        owners.currentCounter = UUID.randomUUID();
+        assertThat(as(scope, service::takeawayQueue)).isEmpty();
+        owners.revokedCounter = owners.activeCounter;
+        assertThat(as(role(OrderScope.Role.MANAGER), service::takeawayQueue)).isEqualTo(queue);
+        assertThat(as(scope, service::takeawayQueue)).isEmpty();
+        owners.shiftStatus = "CLOSED";
+        assertThat(as(role(OrderScope.Role.OWNER), service::takeawayQueue)).isEmpty();
+        owners.shiftStatus = "OPEN";
+        owners.revokedCounter = owners.currentCounter = owners.activeCounter = null;
         assertThat(first.order().tableId()).isNull();
         assertThat(first.order().holdsTable()).isFalse();
         assertThat(count("order_table_epochs")).isZero();

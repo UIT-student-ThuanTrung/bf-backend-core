@@ -13,6 +13,7 @@ import com.bf.order.api.OrderApi.PaymentInput;
 import com.bf.order.api.OrderApi.Result;
 import com.bf.order.api.OrderApi.Send;
 import com.bf.order.api.OrderApi.SplitOrderInput;
+import com.bf.order.api.OrderApi.TakeawayTicket;
 import com.bf.order.api.OrderApi.View;
 import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.Order;
@@ -73,6 +74,40 @@ public class OrderService {
         this.transactions = transactions;
         this.dependencies = dependencies;
         this.outbox = outbox;
+    }
+
+    public List<TakeawayTicket> takeawayQueue() {
+        var scope = OrderScopeContext.require();
+        boolean cashier = scope.role() == OrderScope.Role.CASHIER;
+        if (!cashier && scope.role() != OrderScope.Role.OWNER && scope.role() != OrderScope.Role.MANAGER) {
+            throw new OrderFailure(403, "FORBIDDEN");
+        }
+        UUID pos = dependencies.currentPos();
+        if (pos == null) {
+            throw new OrderFailure(403, "ACTIVE_POS_REQUIRED");
+        }
+        var shifts = new HashMap<UUID, Order.OpenShift>();
+        var tickets = new ArrayList<TakeawayTicket>();
+        for (var candidate : repository.takeawayQueue()) {
+            if (!cashier && candidate.paid()) {
+                continue;
+            }
+            var shift = shifts.computeIfAbsent(candidate.shiftId(), dependencies::verifyShift);
+            if (!candidate.shiftId().equals(shift.shiftId())
+                    || !scope.tenantId().equals(shift.tenantId())
+                    || !scope.branchId().equals(shift.branchId())) {
+                throw new OrderFailure(503, "INVALID_SHIFT_AUTHORITY");
+            }
+            if (!"OPEN".equals(shift.status()) || shift.deviceId() == null) {
+                continue;
+            }
+            boolean original = pos.equals(shift.deviceId());
+            if (cashier ? original && "ACTIVE".equals(shift.deviceStatus())
+                    : !original && "REVOKED".equals(shift.deviceStatus())) {
+                tickets.add(new TakeawayTicket(candidate.orderId(), candidate.queueNo()));
+            }
+        }
+        return tickets;
     }
 
     public View get(UUID id) {

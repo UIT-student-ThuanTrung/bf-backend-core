@@ -13,6 +13,7 @@ import com.bf.order.api.OrderApi.PaymentInput;
 import com.bf.order.api.OrderApi.Result;
 import com.bf.order.api.OrderApi.Send;
 import com.bf.order.api.OrderApi.SplitOrderInput;
+import com.bf.order.api.OrderApi.TakeawayTicket;
 import com.bf.order.api.OrderApi.View;
 import com.bf.order.domain.OrderFailure;
 import com.bf.order.dto.request.RefundOrderRequest;
@@ -35,6 +36,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -53,6 +55,11 @@ public class OrderController {
     public ResponseEntity<ApiResponse<Result>> create(
             @RequestHeader("Idempotency-Key") String key, @Valid @RequestBody Create input) {
         return result(201, service.create(key, input));
+    }
+
+    @GetMapping("/takeaway-queue")
+    public ApiResponse<List<TakeawayTicket>> takeawayQueue() {
+        return ApiResponse.success(service.takeawayQueue());
     }
 
     @GetMapping("/{orderId}")

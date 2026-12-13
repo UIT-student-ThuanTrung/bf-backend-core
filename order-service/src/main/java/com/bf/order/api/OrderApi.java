@@ -66,6 +66,8 @@ public final class OrderApi {
             BigDecimal rate,
             String basisLabel) {}
 
+    public record TakeawayTicket(@NotNull UUID orderId, @NotBlank String queueNo) {}
+
     public record PaymentInput(
             @NotNull @Pattern(regexp = "CASH|VIETQR|CARD|OTHER") String paymentMethod,
             @NotNull @DecimalMin("1") BigDecimal amount,

@@ -132,6 +132,23 @@ public class OrderRepository {
         }
     }
 
+    public record QueueCandidate(UUID orderId, String queueNo, UUID shiftId, boolean paid) {}
+
+    public List<QueueCandidate> takeawayQueue() {
+        var scope = OrderScopeContext.require();
+        return transactions.read(sql -> sql.query("""
+                SELECT o.order_id, o.queue_no, o.shift_id, o.status='PAID' AS paid
+                FROM orders o
+                WHERE o.tenant_id=? AND o.branch_id=? AND o.order_type='TAKEAWAY'
+                  AND (o.status IN ('DRAFT','PENDING') OR (o.status='PAID' AND o.completed_at IS NULL))
+                  AND NOT EXISTS (SELECT 1 FROM order_shift_seals s
+                      WHERE s.tenant_id=o.tenant_id AND s.branch_id=o.branch_id AND s.shift_id=o.shift_id)
+                ORDER BY o.business_date, o.queue_no::bigint, o.order_id
+                """, (rs, index) -> new QueueCandidate(rs.getObject("order_id", UUID.class),
+                        rs.getString("queue_no"), rs.getObject("shift_id", UUID.class), rs.getBoolean("paid")),
+                scope.tenantId(), scope.branchId()));
+    }
+
     public Stored get(UUID orderId) {
         return transactions.read(sql -> load(sql, orderId, false));
     }
