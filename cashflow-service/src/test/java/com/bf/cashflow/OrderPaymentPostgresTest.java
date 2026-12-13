@@ -118,6 +118,10 @@ class OrderPaymentPostgresTest {
 
     @BeforeAll
     static void start() {
+        startWithCounterProviders("");
+    }
+
+    static void startWithCounterProviders(String urlBase) {
         String url = System.getenv("CASHFLOW_TEST_JDBC_URL"),
                 user = System.getenv("CASHFLOW_TEST_DB_USER"),
                 password = System.getenv("CASHFLOW_TEST_DB_PASSWORD");
@@ -178,6 +182,9 @@ class OrderPaymentPostgresTest {
                                 "--spring.datasource.username=" + role,
                                 "--spring.datasource.password=" + runtimePassword,
                                 "--spring.flyway.enabled=false",
+                                "--services.inventory.url=" + urlBase,
+                                "--services.auth.url=" + urlBase,
+                                "--services.order.url=" + urlBase,
                                 "--cashflow.order-secret=" + secret,
                                 "--security.internal.secret-key=" + secret,
                                 "--server.address=127.0.0.1",

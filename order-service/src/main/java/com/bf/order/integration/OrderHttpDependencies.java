@@ -8,7 +8,20 @@ import com.bf.order.domain.RecipeReferenceSet;
 import com.bf.order.domain.TakeawayPolicy;
 import com.bf.order.security.OrderDownstreamHeaders;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
 import jakarta.annotation.PreDestroy;
+
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.core.env.Environment;
+import org.springframework.stereotype.Component;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.URI;
@@ -26,13 +39,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.stream.Collectors;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.env.Environment;
-import org.springframework.stereotype.Component;
-import tools.jackson.core.JacksonException;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
-import tools.jackson.databind.node.ObjectNode;
 
 /** Disabled until each owner accepts the integration contract; no fallback values or ACKs. */
 @Component
@@ -61,17 +67,83 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
     }
 
     @Override
+    public UUID currentPos() {
+        var scope = OrderScopeContext.require();
+        if (!(RequestContextHolder.getRequestAttributes()
+                instanceof ServletRequestAttributes attributes)) {
+            throw new OrderFailure(403, "POS_SESSION_REQUIRED");
+        }
+        var token = attributes.getRequest().getHeader("Authorization");
+        if (token == null || !token.startsWith("Bearer ")) {
+            throw new OrderFailure(403, "POS_SESSION_REQUIRED");
+        }
+        try {
+            var base = URI.create(environment.getProperty("services.auth.url", ""));
+            if (base.getHost() == null
+                    || base.getUserInfo() != null
+                    || !("https".equals(base.getScheme())
+                            || ("http".equals(base.getScheme())
+                                    && List.of("localhost", "127.0.0.1", "[::1]")
+                                            .contains(base.getHost())))) {
+                throw new OrderFailure(503, "POS_NOT_CONFIGURED");
+            }
+            var request =
+                    HttpRequest.newBuilder(base.resolve("/api/v1/auth/pos-devices/current"))
+                            .header("Authorization", token)
+                            .timeout(Duration.ofSeconds(4))
+                            .GET()
+                            .build();
+            var response = client.send(request, HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() == 401 || response.statusCode() == 403) {
+                throw new OrderFailure(403, "POS_SESSION_REQUIRED");
+            }
+            if (response.statusCode() != 200) {
+                throw new OrderFailure(503, "POS_CHECK_UNAVAILABLE");
+            }
+            var result = json.readTree(response.body());
+            var context = result.path("data");
+            var device = context.path("device");
+            if (!result.path("success").asBoolean()
+                    || !scope.userId().toString().equals(context.path("actorId").asText())
+                    || !scope.tenantId().toString().equals(context.path("tenantId").asText())
+                    || !scope.branchId().toString().equals(context.path("branchId").asText())
+                    || !scope.tenantId().toString().equals(device.path("tenantId").asText())
+                    || !scope.branchId().toString().equals(device.path("branchId").asText())
+                    || !"POS".equals(device.path("deviceType").asText())
+                    || !"ACTIVE".equals(device.path("status").asText())) {
+                throw new OrderFailure(403, "POS_SESSION_REQUIRED");
+            }
+            return UUID.fromString(device.path("deviceId").asText());
+        } catch (InterruptedException failed) {
+            Thread.currentThread().interrupt();
+            throw new OrderFailure(503, "POS_CHECK_UNAVAILABLE");
+        } catch (IOException | JacksonException | IllegalArgumentException failed) {
+            throw new OrderFailure(503, "POS_CHECK_UNAVAILABLE");
+        }
+    }
+
+    @Override
     public Order.OpenShift verifyShift(UUID id) {
         var shift = call("cashflow", "verify-shift", Map.of("shiftId", id), ShiftAuthority.class);
         return new Order.OpenShift(
-                shift.shiftId(), shift.tenantId(), shift.branchId(), shift.status());
+                shift.shiftId(),
+                shift.tenantId(),
+                shift.branchId(),
+                shift.status(),
+                shift.deviceId(),
+                shift.deviceStatus());
     }
 
     // Cashflow's published ShiftView also includes opening/closing/accounting metadata.
     // Ignore additive owner metadata at this boundary, not unknown fields in public Order requests.
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record ShiftAuthority(UUID shiftId, UUID tenantId, UUID branchId, String status) {
-    }
+    public record ShiftAuthority(
+            UUID shiftId,
+            UUID tenantId,
+            UUID branchId,
+            String status,
+            UUID deviceId,
+            String deviceStatus) {}
 
     @Override
     public TakeawayPolicy takeawayPolicy() {
@@ -435,10 +507,13 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                     environment.getProperty(
                             "bf.service-trust.qa-run-id", envQaRunId == null ? "" : envQaRunId);
             boolean qa =
-                    environment.getProperty("bf.service-trust.allow-loopback-http", Boolean.class, false)
-                            && "isolated-qa".equals(environment.getProperty("bf.service-trust.environment"))
+                    environment.getProperty(
+                                    "bf.service-trust.allow-loopback-http", Boolean.class, false)
+                            && "isolated-qa"
+                                    .equals(environment.getProperty("bf.service-trust.environment"))
                             && qaRunId.matches("[a-f0-9]{32}")
-                            && List.of("127.0.0.1", "localhost", "::1", "[::1]").contains(uri.getHost());
+                            && List.of("127.0.0.1", "localhost", "::1", "[::1]")
+                                    .contains(uri.getHost());
             if (!qa) {
                 throw new OrderFailure(503, "DEPENDENCY_CONFIGURATION_INVALID");
             }
@@ -457,9 +532,11 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
             // existing event payload; forwarding X-User-Id would claim Gateway delegation.
             boolean legacyService =
                     "cashflow".equals(owner)
-                            || ("table".equals(owner) && List.of("verify-table", "receive").contains(action))
+                            || ("table".equals(owner)
+                                    && List.of("verify-table", "receive").contains(action))
                             || ("kitchen".equals(owner)
-                                    && List.of("cancel-item", "modify-item", "move-table").contains(action));
+                                    && List.of("cancel-item", "modify-item", "move-table")
+                                            .contains(action));
             var outgoing = service ? headers.forServiceTarget(secret) : headers.forTarget(secret);
             if (legacyService) {
                 outgoing.remove("X-User-Id");
@@ -480,9 +557,14 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 if (service) {
                     if (response.statusCode() == 401 || response.statusCode() == 403) {
-                        throw new OrderFailure(response.statusCode(), "SERVICE_AUTHORIZATION_REJECTED");
+                        throw new OrderFailure(
+                                response.statusCode(), "SERVICE_AUTHORIZATION_REJECTED");
                     }
-                    var error = json.readTree(response.body()).path("errors").path("errorCode").asText();
+                    var error =
+                            json.readTree(response.body())
+                                    .path("errors")
+                                    .path("errorCode")
+                                    .asText();
                     if ("recipe".equals(owner)) {
                         List<String> clientCodes =
                                 List.of(

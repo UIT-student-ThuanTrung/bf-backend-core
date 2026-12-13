@@ -61,6 +61,61 @@ public class CashbookStore {
         return rows.stream().findFirst();
     }
 
+    public Optional<CashbookApi.ReversalStatus> reversalStatus(CashbookApi.Scope scope, long id) {
+        return jdbc
+                .query(
+                        """
+                        SELECT e.source_type='MANUAL' AND s.status='LOCKED' AND r.entry_id IS NULL,
+                               e.original_entry_id,r.entry_id
+                        FROM cashbook_entries e
+                        LEFT JOIN cash_shifts s ON s.tenant_id=e.tenant_id AND s.branch_id=e.branch_id AND s.shift_id=e.shift_id
+                        LEFT JOIN cashbook_entries r ON r.tenant_id=e.tenant_id AND r.branch_id=e.branch_id
+                          AND r.original_entry_id=e.entry_id
+                        WHERE e.tenant_id=? AND e.branch_id=? AND e.entry_id=?
+                        """,
+                        (rs, n) ->
+                                new CashbookApi.ReversalStatus(
+                                        rs.getBoolean(1), rs.getString(2), rs.getString(3)),
+                        scope.tenant(),
+                        scope.branch(),
+                        id)
+                .stream()
+                .findFirst();
+    }
+
+    public void lockReversal(CashbookApi.Scope scope, long id) {
+        jdbc.queryForObject(
+                "SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
+                Object.class,
+                "reverse:" + scope.tenant() + ":" + scope.branch() + ":" + id);
+    }
+
+    public long reverse(CashbookApi.Scope scope, long original, CashbookApi.Reversal input) {
+        var id =
+                jdbc.queryForObject(
+                        """
+                        INSERT INTO cashbook_entries(tenant_id,branch_id,source_type,source_id,event_id,fund,
+                            direction,amount,category,note,shift_id,created_by,original_entry_id)
+                        SELECT tenant_id,branch_id,'MANUAL_REVERSAL',?,?,fund,
+                            CASE WHEN direction='IN' THEN 'OUT' ELSE 'IN' END,amount,category,?,?,?,entry_id
+                        FROM cashbook_entries WHERE tenant_id=? AND branch_id=? AND entry_id=? AND source_type='MANUAL'
+                        RETURNING entry_id
+                        """,
+                        Long.class,
+                        input.operationId(),
+                        input.operationId(),
+                        input.reason().strip(),
+                        input.shiftId(),
+                        scope.actor(),
+                        scope.tenant(),
+                        scope.branch(),
+                        original);
+        if (id == null) {
+            throw new IllegalStateException("Missing reversal");
+        }
+        return id;
+    }
+
     public List<UUID> openShiftIds(CashbookApi.Scope scope) {
         return jdbc.query(
                 "SELECT shift_id FROM cash_shifts WHERE tenant_id=? AND branch_id=?"

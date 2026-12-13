@@ -220,7 +220,17 @@ public final class Order {
         }
     }
 
-    public record OpenShift(UUID shiftId, UUID tenantId, UUID branchId, String status) {
+    public record OpenShift(
+            UUID shiftId,
+            UUID tenantId,
+            UUID branchId,
+            String status,
+            UUID deviceId,
+            String deviceStatus) {
+        public OpenShift(UUID shiftId, UUID tenantId, UUID branchId, String status) {
+            this(shiftId, tenantId, branchId, status, null, null);
+        }
+
         public void require(UUID tenant, UUID branch) {
             if (shiftId == null
                     || !tenant.equals(tenantId)

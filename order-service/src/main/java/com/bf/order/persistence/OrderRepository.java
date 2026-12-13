@@ -46,6 +46,7 @@ public class OrderRepository {
         try {
             return transactions.write(sql -> {
                 var scope = OrderScopeContext.require();
+                OrderShiftSeal.requireWritable(sql, order.shiftId());
                 long epoch = 0;
                 if (order.orderType() == Order.Type.DINE_IN) {
                     sql.update(

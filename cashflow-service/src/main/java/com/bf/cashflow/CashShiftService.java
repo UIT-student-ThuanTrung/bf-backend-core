@@ -27,7 +27,35 @@ public class CashShiftService {
             UUID closedBy,
             Instant closedAt,
             BigDecimal initialBalance,
-            BigDecimal actualCashBalance) {}
+            BigDecimal actualCashBalance,
+            UUID deviceId,
+            String deviceStatus) {
+        public ShiftView(
+                UUID shiftId,
+                UUID tenantId,
+                UUID branchId,
+                String status,
+                UUID openedBy,
+                Instant openedAt,
+                UUID closedBy,
+                Instant closedAt,
+                BigDecimal initialBalance,
+                BigDecimal actualCashBalance) {
+            this(
+                    shiftId,
+                    tenantId,
+                    branchId,
+                    status,
+                    openedBy,
+                    openedAt,
+                    closedBy,
+                    closedAt,
+                    initialBalance,
+                    actualCashBalance,
+                    null,
+                    null);
+        }
+    }
 
     private final CashShiftStore shifts;
     private final OrderPaymentStore payments;
@@ -83,11 +111,13 @@ public class CashShiftService {
 
     /** Internal close input only. Never return expected amounts to a blind count client. */
     @Transactional(propagation = Propagation.MANDATORY)
-    CashShiftStore.DrawerTotals lockedTotals(UUID tenantId, UUID branchId, UUID shiftId) {
+    public CashShiftStore.DrawerTotals lockedTotals(UUID tenantId, UUID branchId, UUID shiftId) {
         shifts.prepareScope(tenantId, branchId);
         return shifts.lockedDrawerTotals(tenantId, branchId, shiftId)
                 .orElseThrow(
-                        () -> new ResponseStatusException(HttpStatus.CONFLICT, "Shift is not OPEN"));
+                        () ->
+                                new ResponseStatusException(
+                                        HttpStatus.CONFLICT, "Shift is not OPEN"));
     }
 
     private static ShiftView view(CashShiftStore.ShiftRow row) {
@@ -101,7 +131,9 @@ public class CashShiftService {
                 row.closedBy(),
                 row.closedAt(),
                 row.initialBalance(),
-                row.actualCashBalance());
+                row.actualCashBalance(),
+                row.deviceId(),
+                null);
     }
 
     @Transactional(readOnly = true)

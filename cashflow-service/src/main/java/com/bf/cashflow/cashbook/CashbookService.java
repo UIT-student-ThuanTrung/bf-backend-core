@@ -14,6 +14,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Objects;
 
 import javax.imageio.ImageIO;
 import javax.imageio.stream.MemoryCacheImageInputStream;
@@ -85,6 +86,47 @@ public class CashbookService {
         return store.entry(scope, id)
                 .orElseThrow(
                         () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Entry not found"));
+    }
+
+    @Transactional(readOnly = true)
+    public CashbookApi.ReversalStatus reversalStatus(CashbookApi.Scope scope, long id) {
+        store.prepare(scope);
+        return store.reversalStatus(scope, id)
+                .orElseThrow(
+                        () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Entry not found"));
+    }
+
+    @Transactional
+    public CashbookApi.Entry reverse(CashbookApi.Scope scope, long id, CashbookApi.Reversal input) {
+        store.prepare(scope);
+        store.lockReversal(scope, id);
+        var state = reversalStatus(scope, id);
+        if (state.reversalId() != null) {
+            var prior = entry(scope, Long.parseLong(state.reversalId()));
+            if (input.operationId().equals(prior.operationId())
+                    && scope.actor().equals(prior.createdBy())
+                    && input.reason().strip().equals(prior.note())
+                    && Objects.equals(input.shiftId(), prior.shiftId())) {
+                return prior;
+            }
+            throw conflict("Entry already reversed");
+        }
+        if (!state.eligible()) {
+            throw conflict("Only manual entries from locked shifts can be reversed");
+        }
+        var original = entry(scope, id);
+        if ("CASH".equals(original.fund())) {
+            if (input.shiftId() == null || !store.openShiftIds(scope).contains(input.shiftId())) {
+                throw conflict("Select an open cash drawer in this branch");
+            }
+        } else if (input.shiftId() != null) {
+            throw conflict("Bank entries do not use a cash drawer");
+        }
+        try {
+            return entry(scope, store.reverse(scope, id, input));
+        } catch (DataIntegrityViolationException duplicate) {
+            throw conflict("Reversal identity conflicts");
+        }
     }
 
     @Transactional(readOnly = true)

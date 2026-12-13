@@ -12,6 +12,9 @@ import static org.mockito.Mockito.when;
 
 import com.bf.cashflow.cashbook.CashbookService;
 import com.bf.cashflow.cashbook.CashbookStore;
+import com.bf.cashflow.shift.CounterService;
+import com.bf.cashflow.shift.Settlement;
+import com.bf.cashflow.shift.CounterStore;
 import com.bf.cashflow.shift.ShiftPolicyService;
 import com.bf.cashflow.shift.ShiftPolicyStore;
 import com.bf.common.multitenancy.TenantContextHolder;
@@ -65,6 +68,9 @@ class CashShiftReadSecurityTest {
     @Value("${local.server.port}")
     int port;
 
+    @MockitoBean CounterService counterService;
+    @MockitoBean Settlement settlement;
+    @MockitoBean CounterStore counterStore;
     @MockitoBean ShiftPolicyStore policyStore;
     @MockitoBean ShiftPolicyService policyService;
     @MockitoBean CashbookStore cashbookStore;

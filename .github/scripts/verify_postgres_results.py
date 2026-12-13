@@ -35,6 +35,11 @@ CASHBOOK_METHODS = {
 
     'attachmentFailureRollsBackManualMoneyAndSameIdentityCanRetry',
     'cashMovementInAnOpenShiftRequiresExplicitScopedShiftAndAffectsExpectedCash',
+    'counterOpeningPinsBranchPolicyAndResumesAtConfirmedPhase',
+    'manualReversalIsWholeOnceInTodaysDrawerWithoutChangingLockedStatement',
+    'waiterSeesOnlyShiftAndLabelOfOpenActiveCounter',
+    'independentPinApprovalLocksOriginalCountAfterSubstituteClose',
+    'closeUsesPostedDrawerBlocksUnpaidAndLocksAgainstEdits',
     'categoriesDateFundAndPaginationUseHalfOpenPeriodWithoutLosingOverallBalances',
     'changedBranchCannotReplayOrDiscloseAnExistingOperation',
     'exactAndConcurrentRetryCreateOneImmutableBusinessEffect',
@@ -113,6 +118,14 @@ def verify(root, suite, task, started):
     for cls, required in RECEIPT_METHODS.get(task, {}).items():
         if any(occurrences.get((cls, method), 0) != 1 for method in required):
             raise ValueError("Required receipt acceptance methods missing")
+    if task == "order-service:tenantIsolationTest" and occurrences.get((
+            "com.bf.order.persistence.VietQrOrderPostgresTest",
+            "revokedCounterRequiresManagerReviewAtAnotherActivePos"), 0) != 1:
+        raise ValueError("Required revoked POS credit acceptance missing or duplicated")
+    if task == "order-service:tenantIsolationTest" and occurrences.get((
+            "com.bf.order.persistence.OrderBusinessPostgresTest",
+            "closingBlocksOnDraftAndSerializesLateCreatesPerBranch"), 0) != 1:
+        raise ValueError("Required shift closing acceptance missing or duplicated")
     if task == "cashflow-service:orderPaymentPostgresTest":
         if any(occurrences.get(("com.bf.cashflow.CashbookPostgresTest", method), 0) != 1
                for method in CASHBOOK_METHODS):

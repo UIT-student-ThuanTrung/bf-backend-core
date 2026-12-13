@@ -23,6 +23,7 @@ import com.bf.order.dto.request.RefundOrderRequest;
 import com.bf.order.integration.OrderDependencies;
 import com.bf.order.persistence.OrderRepository;
 import com.bf.order.persistence.OrderRepository.Stored;
+import com.bf.order.persistence.OrderShiftSeal;
 import com.bf.order.persistence.OrderTransactionExecutor;
 import com.bf.order.security.OrderScope;
 
@@ -101,6 +102,12 @@ public class OrderService {
             throw new OrderFailure(400, "INVALID_ORDER_TYPE_TABLE");
         }
         var shift = verifyOpenShift(input.shiftId(), scope.tenantId(), scope.branchId());
+        if (shift.deviceId() != null
+                && (!"ACTIVE".equals(shift.deviceStatus())
+                        || (scope.role() != OrderScope.Role.WAITER
+                                && !shift.deviceId().equals(dependencies.currentPos())))) {
+            throw new OrderFailure(403, "ACTIVE_ORIGINAL_COUNTER_REQUIRED");
+        }
         TakeawayPolicy policy;
         if (input.effectiveType() == Order.Type.DINE_IN) {
             dependencies.verifyTable(input.tableId());
@@ -360,19 +367,74 @@ public class OrderService {
     }
 
     public Result pay(UUID id, int version, String key, PaymentInput input) {
-        authorizeMutation(id);
-        return concurrentReplay(
-                key, hash("PAY:" + id, input), () -> payOnce(id, version, key, input));
+        return submitPayment(id, version, key, input, false);
     }
 
-    private Result payOnce(UUID id, int version, String key, PaymentInput input) {
+    /** Only reached from the validated bank transfer workflow, never from the POS pay endpoint. */
+    public Result applyBankTransfer(UUID id, int version, String key, PaymentInput input) {
+        if (!"VIETQR".equals(input.paymentMethod())) {
+            throw new OrderFailure(400, "INVALID_PAYMENT_METHOD");
+        }
+        return submitPayment(id, version, key, input, true);
+    }
+
+    private Result submitPayment(
+            UUID id, int version, String key, PaymentInput input, boolean bank) {
+        var role = OrderScopeContext.require().role();
+        if (role != OrderScope.Role.OWNER
+                && role != OrderScope.Role.MANAGER
+                && role != OrderScope.Role.CASHIER) {
+            throw new OrderFailure(403, "FORBIDDEN");
+        }
+        if (input.substituteReason() == null) {
+            authorizeMutation(id);
+        }
+        return concurrentReplay(
+                key, hash("PAY:" + id, input), () -> payOnce(id, version, key, input, bank));
+    }
+
+    private Result payOnce(UUID id, int version, String key, PaymentInput input, boolean bank) {
         String hash = hash("PAY:" + id, input);
         var replay = replay(key, hash);
         if (replay != null) {
             return replay;
         }
         var stored = prepare(id, version);
-        verifyOpenShift(stored.order().shiftId(), stored.order().tenantId(), stored.order().branchId());
+        var order = stored.order();
+        var shift = verifyOpenShift(order.shiftId(), order.tenantId(), order.branchId());
+        var role = OrderScopeContext.require().role();
+        boolean manager = role == OrderScope.Role.OWNER || role == OrderScope.Role.MANAGER;
+        if (!manager && role != OrderScope.Role.CASHIER) {
+            throw new OrderFailure(403, "FORBIDDEN");
+        }
+        boolean replacing = shift.deviceId() != null && "REVOKED".equals(shift.deviceStatus());
+
+        UUID collecting = null;
+        if (shift.deviceId() != null) {
+            if (replacing) {
+                if (!manager
+                        || input.substituteReason() == null
+                        || input.substituteReason().isBlank()
+                        || input.substituteReason().length() > 255) {
+                    throw new OrderFailure(403, "SUBSTITUTE_REASON_REQUIRED");
+                }
+                collecting = dependencies.currentPos();
+                if (collecting == null || shift.deviceId().equals(collecting)) {
+                    throw new OrderFailure(403, "ACTIVE_POS_REQUIRED");
+                }
+            } else {
+                if (!"ACTIVE".equals(shift.deviceStatus())
+                        || (!bank && !shift.deviceId().equals(dependencies.currentPos()))) {
+                    throw new OrderFailure(403, "ORIGINAL_COUNTER_REQUIRED");
+                }
+                collecting = shift.deviceId();
+            }
+        }
+        if (!replacing && input.substituteReason() != null) {
+            throw new OrderFailure(400, "UNEXPECTED_SUBSTITUTE_REASON");
+        }
+        UUID pos = collecting;
+        var checked = shift;
         UUID paymentId = UUID.randomUUID();
         var scope = OrderScopeContext.require();
         var payment =
@@ -394,9 +456,27 @@ public class OrderService {
                                 return repeated;
                             }
                             var saved = repository.save(sql, stored, version);
+                            if (pos != null
+                                    && sql.update(
+                                                    """
+                                                    UPDATE order_payments SET original_counter=?, collecting_counter=?, substitute_reason=?
+                                                    WHERE tenant_id=? AND branch_id=? AND order_id=? AND payment_id=?
+                                                    AND original_counter IS NULL
+                                                    """,
+                                                    checked.deviceId(),
+                                                    pos,
+                                                    input.substituteReason(),
+                                                    scope.tenantId(),
+                                                    scope.branchId(),
+                                                    id,
+                                                    paymentId)
+                                            != 1) {
+                                throw OrderFailure.conflict("PAYMENT_COUNTER_CONFLICT");
+                            }
                             tableEvent(sql, saved, paymentId);
 
-                            // Each committed payment is a cashbook source, including a partial settlement.
+                            // Each committed payment is a cashbook source, including a partial
+                            // settlement.
                             // Keep the legacy wire shape; PAID is not the delivery trigger.
                             UUID eventId = UUID.randomUUID();
                             var paidEvent =
@@ -418,7 +498,8 @@ public class OrderService {
                                     "CASHFLOW",
                                     paidEvent);
 
-                            // US-18: Deduct inventory atomically via outbox when Order reaches PAID.
+                            // US-18: Deduct inventory atomically via outbox when Order reaches
+                            // PAID.
                             if (saved.order().status() == Order.Status.PAID) {
                                 for (var item : saved.order().items()) {
                                     if (item.status() == Order.Progress.CANCELLED) {
@@ -482,6 +563,7 @@ public class OrderService {
                             if (repeated != null) {
                                 return repeated;
                             }
+                            OrderShiftSeal.requireWritable(sql, stored.order().shiftId());
                             var saved = repository.save(sql, stored, version);
                             tableEvent(sql, saved, refundOpId);
 
@@ -492,9 +574,9 @@ public class OrderService {
                                 UUID refundId = UUID.randomUUID();
                                 sql.update(
                                         "INSERT INTO order_refunds"
-                                                + " (refund_id,tenant_id,branch_id,order_id,shift_id,"
-                                                + "payment_method,amount,reason,refunded_by,refunded_at)"
-                                                + " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                            + " (refund_id,tenant_id,branch_id,order_id,shift_id,"
+                                            + "payment_method,amount,reason,refunded_by,refunded_at)"
+                                            + " VALUES(?,?,?,?,?,?,?,?,?,?)",
                                         refundId,
                                         scope.tenantId(),
                                         scope.branchId(),
