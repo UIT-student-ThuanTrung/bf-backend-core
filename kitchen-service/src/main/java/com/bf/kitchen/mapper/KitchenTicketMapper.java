@@ -119,6 +119,7 @@ public class KitchenTicketMapper {
                 .ticketId(item.getTicket() != null ? item.getTicket().getId() : null)
                 .orderId(item.getOrderId())
                 .orderItemId(item.getOrderItemId())
+                .servingTableName(item.getServingTableName())
                 .productName(item.getProductName())
                 .variantId(item.getVariantId())
                 .variantName(item.getVariantName())

@@ -227,7 +227,7 @@ public class OrderRepository {
                         quantity=excluded.quantity,unit_price_snapshot=excluded.unit_price_snapshot,
                         vat_rate=excluded.vat_rate,quote=excluded.quote,note=excluded.note,status=excluded.status
                     WHERE order_items.tenant_id=excluded.tenant_id AND order_items.branch_id=excluded.branch_id
-                        AND order_items.order_id=excluded.order_id
+                        AND coalesce(order_items.billing_order_id,order_items.order_id)=excluded.order_id
                     """,
                     item.orderItemId(),
                     scope.tenantId(),
@@ -415,7 +415,7 @@ public class OrderRepository {
         }
         var header = rows.getFirst();
         var items = sql.query(
-                "SELECT * FROM order_items WHERE tenant_id=? AND branch_id=? AND order_id=? "
+                "SELECT * FROM order_items WHERE tenant_id=? AND branch_id=? AND coalesce(billing_order_id,order_id)=? "
                         + "ORDER BY created_at,order_item_id",
                 (rs, n) -> new Order.Item(
                         rs.getObject("order_item_id", UUID.class),
@@ -429,13 +429,23 @@ public class OrderRepository {
                 scope.branchId(),
                 id);
         var batches = sql.query(
-                "SELECT * FROM order_send_batches WHERE tenant_id=? AND branch_id=? AND order_id=? "
-                        + "ORDER BY committed_at,batch_id",
+                """
+                SELECT b.* FROM order_send_batches b WHERE b.tenant_id=? AND b.branch_id=?
+                AND EXISTS (SELECT 1 FROM order_send_parts p
+                    JOIN order_items i USING(tenant_id,branch_id,order_id,order_item_id)
+                    WHERE p.tenant_id=b.tenant_id AND p.branch_id=b.branch_id AND p.batch_id=b.batch_id
+                    AND coalesce(i.billing_order_id,i.order_id)=?)
+                ORDER BY b.committed_at,b.batch_id
+                """,
                 (rs, n) -> {
                     UUID batchId = rs.getObject("batch_id", UUID.class);
                     var parts = sql.query(
-                            "SELECT * FROM order_send_parts WHERE tenant_id=? AND branch_id=? "
-                                    + "AND order_id=? AND batch_id=? ORDER BY part_id",
+                            """
+                            SELECT p.* FROM order_send_parts p
+                            JOIN order_items i USING(tenant_id,branch_id,order_id,order_item_id)
+                            WHERE p.tenant_id=? AND p.branch_id=? AND coalesce(i.billing_order_id,i.order_id)=?
+                            AND p.batch_id=? ORDER BY p.part_id
+                            """,
                             (part, p) -> new Order.Part(
                                     part.getObject("part_id", UUID.class),
                                     part.getObject("order_item_id", UUID.class),

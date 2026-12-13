@@ -24,6 +24,10 @@ public interface OrderDependencies {
 
     void verifyTable(UUID tableId);
 
+    default String transferTableName(UUID tableId, boolean vacant) {
+        throw new OrderFailure(503, "TABLE_NAME_UNAVAILABLE");
+    }
+
     Order.Quote quote(ItemInput input);
 
     RecipeReferenceSet references(Order.Item item);

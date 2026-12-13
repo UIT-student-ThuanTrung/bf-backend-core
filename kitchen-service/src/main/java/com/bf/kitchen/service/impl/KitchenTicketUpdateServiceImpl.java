@@ -176,22 +176,71 @@ public class KitchenTicketUpdateServiceImpl implements KitchenTicketUpdateServic
     @Override
     @Transactional
     public void moveTable(UUID tenantId, UUID branchId, MoveTableKitchenDto event) {
+        boolean byLine = event.orderItemId() != null;
+        if (byLine && (event.revision() == null || event.revision() < 1 || event.oldTableId() == null
+                || event.newTableName() == null || event.newTableName().isBlank()
+                || event.oldTableName() == null || event.oldTableName().isBlank())) {
+            throw new IllegalArgumentException("Missing table routing information");
+        }
         if (!recordEvent(event.eventId(), event.orderId(), event.newTableId(), "MOVE_TABLE")) {
             return;
         }
 
+        if (byLine) {
+            inboxRepository.acquireReceiptLock(event.orderId().getLeastSignificantBits());
+        }
         var tickets = findOrderTickets(tenantId, branchId, event.orderId());
+        if (byLine && tickets.stream().flatMap(t -> t.getItems().stream())
+                .noneMatch(i -> event.orderItemId().equals(i.getOrderItemId()))) {
+            // Roll the inbox back so an earlier send can arrive before the retry.
+            throw new IllegalStateException("Kitchen line has not arrived");
+        }
         for (var ticket : tickets) {
             if (ticket.getStatus() == KitchenTicketStatus.SERVED
                     || ticket.getStatus() == KitchenTicketStatus.CANCELLED) {
                 continue;
             }
             String oldTableName = ticket.getTableName();
-            ticket.setTableId(event.newTableId());
             String resolvedTableName =
                     (event.newTableName() != null && !event.newTableName().isBlank())
                             ? event.newTableName()
                             : "Bàn " + event.newTableId().toString().substring(0, 6).toUpperCase();
+            var live = ticket.getItems().stream()
+                    .filter(i -> i.getStatus() != KitchenItemStatus.SERVED
+                            && i.getStatus() != KitchenItemStatus.CANCELLED)
+                    .toList();
+            if (byLine) {
+                var moving = live.stream()
+                        .filter(i -> event.orderItemId().equals(i.getOrderItemId()))
+                        .filter(i -> i.getTableRevision() == null || i.getTableRevision() < event.revision())
+                        .toList();
+                if (moving.isEmpty()) {
+                    continue;
+                }
+                for (var item : live) {
+                    if (item.getServingTableId() == null) {
+                        item.setServingTableId(ticket.getTableId());
+                        item.setServingTableName(event.oldTableId().equals(ticket.getTableId())
+                                ? event.oldTableName() : oldTableName);
+                    }
+                }
+                for (var item : moving) {
+                    item.setServingTableId(event.newTableId());
+                    item.setServingTableName(resolvedTableName);
+                    item.setTableRevision(event.revision());
+                }
+                boolean mixed = live.stream().map(KitchenTicketItem::getServingTableId).distinct().count() > 1;
+                if (mixed) {
+                    resolvedTableName = "Nhiều bàn";
+                } else {
+                    ticket.setTableId(event.newTableId());
+                }
+            } else {
+                if (live.stream().anyMatch(i -> i.getTableRevision() != null)) {
+                    continue;
+                }
+                ticket.setTableId(event.newTableId());
+            }
             ticket.setTableName(resolvedTableName);
             ticket.setHasUnacknowledgedAlert(true);
             KitchenTicket savedTicket = ticketRepository.save(ticket);

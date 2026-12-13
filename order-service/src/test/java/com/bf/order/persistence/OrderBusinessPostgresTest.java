@@ -198,6 +198,84 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void twoEmptyTablePreviewsCannotClaimTheSameDestination() throws Exception {
+        var a = add(create(UUID.randomUUID())).order();
+        var b = add(create(UUID.randomUUID())).order();
+        var destination = UUID.randomUUID();
+        var command = Map.of("targetTableId", destination);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var first = executor.submit(() -> lifecycleHttp(
+                    a.orderId(), "move-table", a.version(), "move-one", command, scope));
+            var second = executor.submit(() -> lifecycleHttp(
+                    b.orderId(), "move-table", b.version(), "move-two", command, scope));
+            assertThat(List.of(first.get().statusCode(), second.get().statusCode()))
+                    .containsExactlyInAnyOrder(200, 409);
+        }
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".orders WHERE holds_table AND table_id=?", Integer.class, destination)).isOne();
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_operations WHERE table_action->>'kind'='MOVE_TABLE'", Integer.class)).isOne();
+    }
+
+    @Test
+    void sentLinesMoveAndMergeWithoutNewProductionPartsOrCharges() throws Exception {
+        var ready = send(add(add(create(UUID.randomUUID()))));
+        var original = ready.order();
+        var id = original.orderId();
+        var line = original.items().getFirst();
+        var target = UUID.randomUUID();
+        var input = new SplitOrderInput(target, List.of(line.orderItemId()), UUID.randomUUID());
+        var waiter = new OrderScope(tenant, branch, actor, OrderScope.Role.WAITER);
+        int parts = count("order_send_parts");
+        assertThat(lifecycleHttp(id, "split", original.version(), "no-bill", input, waiter).statusCode())
+                .isEqualTo(403);
+        var moved = lifecycleResult(lifecycleHttp(id, "move-items", original.version(), "move", input, waiter));
+        assertThat(lifecycleResult(lifecycleHttp(id, "move-items", original.version(), "move", input, waiter)))
+                .isEqualTo(moved);
+        var other = as(scope, () -> repository.get(target));
+        assertThat(other.order().items()).containsExactly(line);
+        assertThat(other.order().batches().getFirst().batchId())
+                .isEqualTo(original.batches().getFirst().batchId());
+        assertThat(other.order().batches().getFirst().parts()).hasSize(1);
+        assertThat(moved.order().items()).hasSize(1);
+        assertThat(other.order().finalPayable().add(moved.order().finalPayable()))
+                .isEqualByComparingTo(original.finalPayable());
+        assertThat(lifecycleHttp(target, "merge", other.version(), "no-merge", new MergeOrderInput(id), waiter)
+                .statusCode()).isEqualTo(403);
+        var joined = lifecycleResult(lifecycleHttp(target, "merge", other.version(),
+                "join", new MergeOrderInput(id), scope));
+        assertThat(joined.order().items()).containsExactlyInAnyOrderElementsOf(original.items());
+        assertThat(joined.order().finalPayable()).isEqualByComparingTo(original.finalPayable());
+        assertThat(as(scope, () -> repository.get(target)).order().holdsTable()).isFalse();
+        assertThat(count("order_send_parts")).isEqualTo(parts);
+        assertThat(count("order_payments")).isZero();
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_operations WHERE table_action->>'actor'=?", Integer.class, actor.toString()))
+                .isEqualTo(2);
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_outbox WHERE payload->>'action'='TABLE_MOVED' AND payload->>'orderItemId'=?",
+                Integer.class, line.orderItemId().toString())).isEqualTo(2);
+    }
+
+    @Test
+    void draftSplitRequiresVacantTableAndAnUnpaidSource() throws Exception {
+        var start = add(add(create(UUID.randomUUID()))).order();
+        var lines = List.of(start.items().getFirst().orderItemId());
+        var occupied = create(UUID.randomUUID()).order();
+        var rejected = new SplitOrderInput(UUID.randomUUID(), lines, occupied.tableId());
+        assertThat(lifecycleHttp(start.orderId(), "split", start.version(), "occupied", rejected, scope)
+                .statusCode()).isEqualTo(409);
+        var target = UUID.randomUUID();
+        var input = new SplitOrderInput(target, lines, UUID.randomUUID());
+        var result = lifecycleResult(lifecycleHttp(start.orderId(), "split", start.version(), "ok", input, scope));
+        assertThat(result.order().items()).hasSize(1);
+        var moved = as(scope, () -> repository.get(target)).order();
+        assertThat(moved.items()).containsExactly(start.items().getFirst());
+        assertThat(moved.holdsTable()).isTrue();
+        assertThat(count("order_send_parts")).isZero();
+    }
+
+    @Test
     void equalBillsAreIndependentAtomicAndKeepTheOriginalOrder() throws Exception {
         var ready = add(create(UUID.randomUUID()));
         var order = ready.order();
@@ -564,6 +642,11 @@ class OrderBusinessPostgresTest {
                 return new Order.OpenShift(id, s.tenantId(), s.branchId(), shiftStatus, activeCounter, "ACTIVE");
             }
             return new Order.OpenShift(id, s.tenantId(), s.branchId(), shiftStatus);
+        }
+
+        public String transferTableName(UUID id, boolean vacant) {
+            verifyTable(id);
+            return "Table " + id;
         }
 
         public void verifyTable(UUID id) {

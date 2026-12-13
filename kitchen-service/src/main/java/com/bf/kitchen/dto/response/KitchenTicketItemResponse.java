@@ -19,6 +19,7 @@ public class KitchenTicketItemResponse {
     private UUID ticketId;
     private UUID orderId;
     private UUID orderItemId;
+    private String servingTableName;
     private String productName;
     private UUID variantId;
     private String variantName;

@@ -155,6 +155,24 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
 
     @Override
     public void verifyTable(UUID id) {
+        if (!"AVAILABLE".equals(tableAuthority(id).status())) {
+            throw OrderFailure.conflict("TABLE_NOT_AVAILABLE");
+        }
+    }
+
+    @Override
+    public String transferTableName(UUID id, boolean vacant) {
+        var table = tableAuthority(id);
+        if (vacant && !"AVAILABLE".equals(table.status())) {
+            throw OrderFailure.conflict("TABLE_NOT_AVAILABLE");
+        }
+        if (table.tableName() == null || table.tableName().isBlank()) {
+            throw new OrderFailure(503, "TABLE_NAME_UNAVAILABLE");
+        }
+        return table.tableName();
+    }
+
+    private TableAuthority tableAuthority(UUID id) {
         var table = call("table", "verify-table", Map.of("tableId", id), TableAuthority.class);
         var scope = OrderScopeContext.require();
         if (!id.equals(table.tableId())
@@ -163,13 +181,11 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                 || !table.active()) {
             throw new OrderFailure(404, "RESOURCE_NOT_FOUND");
         }
-        if (!"AVAILABLE".equals(table.status())) {
-            throw OrderFailure.conflict("TABLE_NOT_AVAILABLE");
-        }
+        return table;
     }
 
     public record TableAuthority(
-            UUID tableId, UUID tenantId, UUID branchId, boolean active, String status) {
+            UUID tableId, UUID tenantId, UUID branchId, boolean active, String status, String tableName) {
     }
 
     @Override
