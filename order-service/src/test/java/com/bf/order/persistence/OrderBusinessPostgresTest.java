@@ -32,6 +32,7 @@ import com.bf.order.integration.OrderDependencies;
 import com.bf.order.security.OrderScope;
 import com.bf.order.service.OrderContactAuthorities;
 import com.bf.order.service.OrderContactService;
+import com.bf.order.service.OrderContactWindow;
 import com.bf.order.service.OrderOutbox;
 import com.bf.order.service.OrderService;
 import com.zaxxer.hikari.HikariConfig;
@@ -1476,6 +1477,17 @@ class OrderBusinessPostgresTest {
                                                         new OrderContactService.Input(
                                                                 null, "0900000000"))))
                 .hasMessage("CONTACT_CLEANUP_NOT_CONFIGURED");
+        var window = app.getBean(OrderContactWindow.class);
+        var off = new OrderContactWindow(repository, owners, new OrderContactAuthorities(new OrderJobExecutor(""), ""));
+        assertThatThrownBy(() -> as(scope, () -> off.window(id))).hasMessage("CONTACT_CLEANUP_NOT_CONFIGURED");
+        owners.contactPublished = false;
+        assertThatThrownBy(() -> as(scope, () -> window.window(id))).hasMessage("CONTACT_COLLECTION_DISABLED");
+        owners.contactPublished = true;
+        owners.activeCounter = owners.currentCounter = UUID.randomUUID();
+        assertThat(as(scope, () -> window.window(id))).isEqualTo(new OrderContactWindow.ContactWindow(7, 0));
+        assertThatThrownBy(() -> as(role(OrderScope.Role.MANAGER), () -> window.window(id))).hasMessage("FORBIDDEN");
+        owners.currentCounter = UUID.randomUUID();
+        assertThatThrownBy(() -> as(scope, () -> window.window(id))).hasMessage("ACTIVE_ORIGINAL_COUNTER_REQUIRED");
         assertThat(as(scope, () -> contacts.put(id, 0, new OrderContactService.Input(null, null))))
                 .isZero();
     }

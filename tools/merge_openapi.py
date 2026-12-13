@@ -15,6 +15,7 @@ ROUTES = {
     'table': ('/api/v1/tables', '/api/v1/areas'),
     'order': ('/api/v1/orders',),
     'cashflow': ('/api/v1/cashbook',),
+    'kitchen': ('/api/v1/kitchen/tickets', '/api/v1/kitchen/orders/{orderId}/tickets'),
 }
 
 
@@ -86,6 +87,11 @@ def merge(documents):
                 target[prefix + name] = definition
         excluded[service] = []
         for path, item in doc['paths'].items():
+            if service == 'kitchen':
+                if path not in ROUTES[service] or 'get' not in item:
+                    excluded[service].append(path)
+                    continue
+                item = {'get': item['get']}
             if not any(path == p or path.startswith(p + '/') for p in ROUTES[service]):
                 excluded[service].append(path)
                 continue
@@ -113,7 +119,8 @@ def main():
     parser.add_argument('--contracts', type=Path,
                         default=Path(__file__).resolve().parents[2] / 'bf-product-docs/contracts/openapi')
     args = parser.parse_args()
-    documents = {name: json.loads((args.contracts / f'{name}.json').read_text(encoding='utf-8')) for name in ROUTES}
+    documents = {name: json.loads((args.contracts / f'{name}.json').read_text(encoding='utf-8')) for name in ROUTES
+                 if name != 'kitchen' or (args.contracts / 'kitchen.json').exists()}
     result, excluded = merge(documents)
     output = args.contracts / 'gateway.json'
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')

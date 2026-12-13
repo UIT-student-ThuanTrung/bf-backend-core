@@ -14,6 +14,21 @@ def document(path, schema_type='string'):
 
 
 class MergeOpenApiTest(unittest.TestCase):
+    def test_kitchen_only_exposes_approved_reads(self):
+        tickets = '/api/v1/kitchen/tickets'
+        order = '/api/v1/kitchen/orders/{orderId}/tickets'
+        kitchen = document(tickets)
+        paths = kitchen['paths']
+        paths[order] = copy.deepcopy(paths[tickets])
+        paths[order]['get']['operationId'] = 'forOrder'
+        paths[tickets]['post'] = {}
+        paths[tickets + '/{id}/serve'] = {'post': {}}
+        result, excluded = merge({'kitchen': kitchen})
+        self.assertEqual(set(result['paths']), {tickets, order})
+        self.assertEqual(list(result['paths'][tickets]), ['get'])
+        self.assertEqual(result['paths'][order]['get']['operationId'], 'Kitchen_forOrder')
+        self.assertEqual(excluded['kitchen'], [tickets + '/{id}/serve'])
+
     def test_order_routes_are_published_without_internal_or_payment_proposals(self):
         order = document('/api/v1/orders')
         order['paths']['/internal/orders/paid'] = copy.deepcopy(order['paths']['/api/v1/orders'])
