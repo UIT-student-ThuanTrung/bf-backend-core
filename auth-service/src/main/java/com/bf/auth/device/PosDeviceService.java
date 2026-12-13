@@ -118,7 +118,7 @@ public class PosDeviceService {
         }
     }
 
-    private PosDeviceApi.Scope scope(String authorization, String method, String path) {
+    PosDeviceApi.Scope scope(String authorization, String method, String path) {
         if (authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
             throw new IdentityOperationException(401, "POS_DEVICE_IDENTITY_INVALID");
         }

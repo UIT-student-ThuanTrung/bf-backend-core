@@ -30,6 +30,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.HashMap;
 import java.util.UUID;
 
 /** Actual packaged Auth/Gateway replicas, restricted PostgreSQL runtime role; no auth doubles. */
@@ -133,6 +134,47 @@ class BranchContextProvidersPostgresTest {
         return new Owner(actor, login.data().path("accessToken").asText());
     }
 
+    private static void verifyTakeawayPolicy(Owner owner, UUID target, String token) throws Exception {
+        String path = "/api/v1/auth/branches/current/takeaway-policy";
+        int gateway = GATEWAY.getFirst();
+        var body = new HashMap<String, Object>();
+        body.put("branchId", target);
+        body.put("takeawayEnabled", true);
+        body.put("timezone", "Asia/Ho_Chi_Minh");
+        body.put("businessDayStart", "05:30:00");
+        body.put("queueStart", 5);
+        body.put("queueLimit", 999);
+        body.put("validFrom", "2026-01-01T00:00:00Z");
+        body.put("validUntil", "2099-01-01T00:00:00Z");
+        body.put("contactPolicyPublished", false);
+        assertThat(call(gateway, "GET", path, token, null, Map.of()).status()).isEqualTo(404);
+        var result = call(gateway, "PUT", path, token, body, Map.of());
+        assertThat(result.status()).as("write branch policy").isEqualTo(200);
+        assertThat(result.data().path("branchId").asText()).isEqualTo(target.toString());
+        assertThat(call(gateway, "PUT", path, token, body, Map.of()).status()).isEqualTo(409);
+        body.put("previousRevision", result.data().path("revision").asText());
+        body.put("contactPolicyPublished", true);
+        body.put("contactRetentionDays", 8);
+        assertThat(call(gateway, "PUT", path, token, body, Map.of()).status()).isEqualTo(400);
+        body.put("contactRetentionDays", 3);
+        assertThat(call(gateway, "PUT", path, token, body, Map.of()).status()).isEqualTo(200);
+        assertThat(call(AUTH.getLast(), "GET", path, token, null, Map.of()).data()
+                .path("contactRetentionDays").asInt()).isEqualTo(3);
+        body.put("branchId", owner.actor().branch());
+        assertThat(call(gateway, "PUT", path, token, body, Map.of()).status()).isEqualTo(403);
+        String receiver = "/internal/order/takeaway-policy";
+        var headers = new HashMap<String, String>();
+        headers.put("X-Tenant-Id", owner.actor().tenant().toString());
+        headers.put("X-Branch-Id", target.toString());
+        assertThat(call(AUTH.getLast(), "POST", receiver, null, Map.of(), headers).status()).isEqualTo(403);
+        headers.put("X-Internal-Secret", IdentityLifecycleProvidersPostgresTest.orderBranchCredential);
+        var policy = call(AUTH.getLast(), "POST", receiver, null, Map.of(), headers);
+        assertThat(policy.status()).isEqualTo(200);
+        assertThat(policy.data().path("queueStart").asInt()).isEqualTo(5);
+        headers.put("X-Branch-Id", owner.actor().branch().toString());
+        assertThat(call(AUTH.getLast(), "POST", receiver, null, Map.of(), headers).status()).isEqualTo(404);
+    }
+
     static String staffToken(StaffActor actor) throws Exception {
         var login =
                 staffLogin(
@@ -172,6 +214,7 @@ class BranchContextProvidersPostgresTest {
         assertThat(claims.getStringClaim("branch_id")).isEqualTo(target.toString());
         assertThat(claims.getStringClaim("tenant_id")).isEqualTo(owner.actor().tenant().toString());
         assertThat(claims.getSubject()).isEqualTo(owner.actor().user().toString());
+        verifyTakeawayPolicy(owner, target, token);
         assertThat(list(AUTH.getLast(), token).data().path("currentBranchId").asText())
                 .isEqualTo(target.toString());
         assertThat(
