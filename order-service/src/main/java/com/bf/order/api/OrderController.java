@@ -224,6 +224,15 @@ public class OrderController {
         return result(200, service.merge(orderId, version(version), key, input));
     }
 
+    @PostMapping("/{orderId}/move-items")
+    public ResponseEntity<ApiResponse<Result>> moveItems(
+            @PathVariable UUID orderId,
+            @RequestHeader(value = "If-Match", required = false) String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody SplitOrderInput input) {
+        return result(200, service.moveItems(orderId, version(version), key, input));
+    }
+
     @PostMapping("/{orderId}/split")
     public ResponseEntity<ApiResponse<Result>> split(
             @PathVariable UUID orderId,

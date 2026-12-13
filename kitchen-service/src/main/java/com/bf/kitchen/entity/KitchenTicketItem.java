@@ -2,8 +2,27 @@ package com.bf.kitchen.entity;
 
 import com.bf.common.multitenancy.BaseBranchEntity;
 import com.bf.kitchen.entity.enums.KitchenItemStatus;
-import jakarta.persistence.*;
-import lombok.*;
+import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.OneToMany;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -19,7 +38,8 @@ import java.util.UUID;
 @Table(
         name = "kitchen_ticket_items",
         uniqueConstraints = {
-                @UniqueConstraint(name = "uk_kitchen_ticket_order_item", columnNames = {"tenant_id", "branch_id", "ticket_id", "order_item_id"})
+                @UniqueConstraint(name = "uk_kitchen_ticket_order_item",
+                        columnNames = {"tenant_id", "branch_id", "ticket_id", "order_item_id"})
         }
 )
 @Getter
@@ -47,6 +67,15 @@ public class KitchenTicketItem extends BaseBranchEntity {
 
     @Column(name = "order_item_id", nullable = false)
     private UUID orderItemId;
+
+    @Column(name = "serving_table_id")
+    private UUID servingTableId;
+
+    @Column(name = "serving_table_name")
+    private String servingTableName;
+
+    @Column(name = "table_revision")
+    private Long tableRevision;
 
     @Column(name = "product_name", nullable = false, length = 150)
     private String productName;

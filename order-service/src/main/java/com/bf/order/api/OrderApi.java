@@ -88,17 +88,20 @@ public final class OrderApi {
 
     public record MoveTableInput(@NotNull UUID targetTableId) {}
 
-    public record MergeOrderInput(@NotNull UUID targetOrderId) {}
+    public record MergeOrderInput(
+            @NotNull UUID targetOrderId,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @Size(min = 1) List<@NotNull UUID> orderItemIds) {
+        public MergeOrderInput(UUID targetOrderId) {
+            this(targetOrderId, null);
+        }
+    }
 
     public record EqualBillRequest(@NotNull @Min(2) Integer people, @NotNull @DecimalMin("2") BigDecimal total) {}
 
     public record SplitOrderInput(
             @NotNull UUID newOrderId,
             @NotEmpty List<@NotNull UUID> orderItemIds,
-            @Schema(
-                            types = {"string", "null"},
-                            format = "uuid")
-                    UUID newTableId) {}
+            @NotNull UUID newTableId) {}
 
     public record View(
             UUID orderId,

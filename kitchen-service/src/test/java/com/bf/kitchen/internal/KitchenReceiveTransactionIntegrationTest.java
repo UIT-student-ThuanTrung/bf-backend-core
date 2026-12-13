@@ -309,6 +309,40 @@ class KitchenReceiveTransactionIntegrationTest {
     }
 
     @Test
+    void individualMovePreservesTicketAndIgnoresLateRevisions() throws Exception {
+        var body = body(false);
+        var order = UUID.fromString(body.path("orderId").asText());
+        var table = UUID.fromString(body.path("tableId").asText());
+        var line = UUID.fromString(body.path("items").get(0).path("orderItemId").asText());
+        var other = UUID.randomUUID().toString();
+        var extra = ((ObjectNode) body.path("items").get(0)).deepCopy().put("orderItemId", other);
+        var part = ((ObjectNode) body.path("parts").get(0)).deepCopy()
+                .put("orderItemId", other).put("partId", UUID.randomUUID().toString());
+        body.withArray("items").add(extra);
+        body.withArray("parts").add(part);
+        var event = UUID.fromString(body.path("eventId").asText());
+        assertAck(mvc.perform(request(body, TOKEN)).andReturn(), event);
+        events.clear();
+        doAnswer(invocation -> {
+            events.add(invocation.getArgument(0));
+            return null;
+        }).when(publisher).publishEvent(any());
+        var move = new MoveTableKitchenDto(
+                UUID.randomUUID(), order, table, UUID.randomUUID(), "Table C", line, "Table A", 2L);
+        updateService.moveTable(TENANT, BRANCH, move);
+        updateService.moveTable(TENANT, BRANCH, move);
+        updateService.moveTable(TENANT, BRANCH, new MoveTableKitchenDto(
+                UUID.randomUUID(), order, table, UUID.randomUUID(), "Table B", line, "Table A", 1L));
+        assertThat(events).extracting(KitchenRealtimeEvent::getEventType).containsExactly("TABLE_MOVED");
+        assertThat(jdbc.queryForObject("select table_name from kitchen_tickets where event_id=?",
+                String.class, event)).isEqualTo("Nhiều bàn");
+        assertThat(jdbc.queryForObject("select serving_table_name from kitchen_ticket_items where order_item_id=?",
+                String.class, line)).isEqualTo("Table C");
+        assertThat(jdbc.queryForObject("select serving_table_name from kitchen_ticket_items where order_item_id=?",
+                String.class, UUID.fromString(other))).isEqualTo("Table A");
+    }
+
+    @Test
     void rolledBackTableMoveCanRetryAndPublishesOnlyOnce() throws Exception {
         ObjectNode body = body(false);
         UUID firstEventId = UUID.fromString(body.path("eventId").asText());

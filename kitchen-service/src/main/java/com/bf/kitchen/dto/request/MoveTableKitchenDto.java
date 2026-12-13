@@ -11,4 +11,11 @@ public record MoveTableKitchenDto(
         @NotNull UUID orderId,
         UUID oldTableId,
         @NotNull UUID newTableId,
-        String newTableName) {}
+        String newTableName,
+        UUID orderItemId,
+        String oldTableName,
+        Long revision) {
+    public MoveTableKitchenDto(UUID eventId, UUID orderId, UUID oldTableId, UUID newTableId, String newTableName) {
+        this(eventId, orderId, oldTableId, newTableId, newTableName, null, null, null);
+    }
+}

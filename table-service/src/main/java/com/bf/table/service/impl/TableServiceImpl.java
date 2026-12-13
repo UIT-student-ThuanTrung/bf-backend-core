@@ -400,7 +400,7 @@ public class TableServiceImpl implements TableService {
         DiningTable table = diningTableRepository.findByIdAndBranchId(tableId, effectiveBranchId)
                 .orElseThrow(() -> new ResourceNotFoundException("Dining table not found: " + tableId));
         return new TableAuthority(table.getId(), table.getTenantId(), table.getBranchId(), table.isActive(),
-                table.getStatus().name());
+                table.getStatus().name(), table.getTableName());
     }
 
     @Override
