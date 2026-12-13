@@ -95,6 +95,48 @@ public class CashShiftStore {
                 branchId);
     }
 
+    private boolean lockOpen(UUID tenant, UUID branch, UUID shift) {
+        return !jdbc.query(
+                "SELECT shift_id FROM cash_shifts WHERE tenant_id=? AND branch_id=?"
+                        + " AND shift_id=? AND status='OPEN' FOR UPDATE",
+                (rs, index) -> rs.getObject(1, UUID.class),
+                tenant,
+                branch,
+                shift).isEmpty();
+    }
+
+    record DrawerTotals(BigDecimal opening, BigDecimal income, BigDecimal expense) {}
+
+    /**
+     * UC-36. Lock the shift in the scoped transaction. Read committed movements
+     * after acquiring it, never from a branch-wide balance or from pending outbox events.
+     */
+    Optional<DrawerTotals> lockedDrawerTotals(UUID tenant, UUID branch, UUID shift) {
+        if (!lockOpen(tenant, branch, shift)) {
+            return Optional.empty();
+        }
+        return jdbc.query(
+                        """
+                        SELECT s.initial_balance,
+                               coalesce(sum(e.amount) FILTER (WHERE e.direction='IN'),0),
+                               coalesce(sum(e.amount) FILTER (WHERE e.direction='OUT'),0)
+                          FROM cash_shifts s
+                          LEFT JOIN cashbook_entries e
+                            ON e.tenant_id=s.tenant_id AND e.branch_id=s.branch_id
+                           AND e.shift_id=s.shift_id AND e.fund='CASH'
+                         WHERE s.tenant_id=? AND s.branch_id=? AND s.shift_id=? AND s.status='OPEN'
+                         GROUP BY s.shift_id,s.initial_balance
+                        """,
+                        (rs, index) ->
+                                new DrawerTotals(
+                                        rs.getBigDecimal(1), rs.getBigDecimal(2), rs.getBigDecimal(3)),
+                        tenant,
+                        branch,
+                        shift)
+                .stream()
+                .findFirst();
+    }
+
     private static ShiftRow mapRow(ResultSet rs, int rowNum) throws SQLException {
         return new ShiftRow(
                 rs.getObject("shift_id", UUID.class),
