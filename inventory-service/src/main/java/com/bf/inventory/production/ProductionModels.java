@@ -1,5 +1,7 @@
 package com.bf.inventory.production;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
@@ -73,8 +75,12 @@ public final class ProductionModels {
 
     public enum Trigger {
         DONE,
-        SENT_WITHOUT_KDS,
-        PAID
+        SENT_WITHOUT_KDS;
+
+        @JsonCreator(mode = JsonCreator.Mode.DELEGATING)
+        public static Trigger fromWire(String name) {
+            return Trigger.valueOf(name);
+        }
     }
 
     public record Waste(

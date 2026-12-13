@@ -439,13 +439,18 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                 }
                 return;
             }
+            String trigger = payload.path("trigger").asText();
+            if (!"CONSUME".equals(invAction)
+                    || !("DONE".equals(trigger) || "SENT_WITHOUT_KDS".equals(trigger))) {
+                throw new OrderFailure(400, "INVALID_CONSUMPTION_TRIGGER");
+            }
             ObjectNode body = json.createObjectNode();
             body.put("sourcePartId", payload.path("sourcePartId").asText());
             body.put("variantId", payload.path("variantId").asText());
             body.set("quantity", payload.path("quantity"));
             body.put("occurredAt", payload.path("occurredAt").asText());
             body.set("optionItemIds", payload.path("optionItemIds"));
-            body.put("trigger", payload.path("trigger").asText("PAID"));
+            body.put("trigger", trigger);
             JsonNode doc = call("inventory", "consume", body, JsonNode.class);
             if (doc == null || doc.path("documentId").asText("").isBlank()) {
                 throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
