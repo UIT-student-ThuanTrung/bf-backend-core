@@ -63,6 +63,9 @@ spring:
               uri: ${CATALOG_SERVICE_URL:http://localhost:8081}
               predicates:
                 - Path=/api/v1/products/**, /api/v1/categories/**
+              filters:
+                # Gateway and Catalog may emit identical CORS values; preserve conflicts as failures.
+                - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials, RETAIN_UNIQUE
 
             # Route 5: Chuyển tiếp các request nghiệp vụ Order Service
             - id: order-service-api
@@ -89,6 +92,8 @@ spring:
               uri: ${RECIPE_SERVICE_URL:http://localhost:8084}
               predicates:
                 - Path=/api/v1/recipes,/api/v1/recipes/**
+              filters:
+                - DedupeResponseHeader=Access-Control-Allow-Origin Access-Control-Allow-Credentials, RETAIN_UNIQUE
 
             # Route 9: Chuyển tiếp OpenAPI Docs của Table Service
             - id: table-service-docs
