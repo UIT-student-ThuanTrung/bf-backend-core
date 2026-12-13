@@ -34,6 +34,10 @@ class BranchContextOpenApiTest {
                             HttpResponse.BodyHandlers.ofString());
             assertThat(response.statusCode()).isEqualTo(200);
             var doc = new ObjectMapper().readTree(response.body());
+            var create = doc.path("paths").path("/api/v1/auth/branches").path("post");
+            assertThat(create.path("responses").path("201").toString())
+                    .contains("#/components/schemas/ApiResponseBranchContextSummary");
+            assertThat(create.path("requestBody").toString()).contains("#/components/schemas/CreateBranchRequest");
             for (var route : Map.of("branches", "get", "switch-branch", "post").entrySet()) {
                 var operation =
                         doc.path("paths")

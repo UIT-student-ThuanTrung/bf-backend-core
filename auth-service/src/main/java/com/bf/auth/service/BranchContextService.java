@@ -1,5 +1,6 @@
 package com.bf.auth.service;
 
+import com.bf.auth.dto.request.CreateBranchRequest;
 import com.bf.auth.dto.response.BranchContextList;
 import com.bf.auth.dto.response.BranchContextSelection;
 import com.bf.auth.dto.response.BranchContextSummary;
@@ -23,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 
@@ -63,6 +65,31 @@ public class BranchContextService {
         }
         return new BranchContextList(
                 actor.tenant().getId(), current, eligible, actor.owner() && !eligible.isEmpty());
+    }
+
+    @Transactional
+    public BranchContextSummary create(String authorization, CreateBranchRequest request) {
+        Actor actor = actor(authorization, "POST", "/api/v1/auth/branches");
+        if (!actor.owner()) {
+            throw rejected(403, "BRANCH_CREATE_FORBIDDEN");
+        }
+        UUID tenantId = actor.tenant().getId();
+        String code = request.branchCode().toUpperCase(Locale.ROOT);
+        return TenantContextHolder.executeForTenant(tenantId, () -> {
+            // The tenant lock acquired by actor serializes code allocation for this tenant.
+            if (branches.existsByTenantIdAndBranchCodeIgnoreCase(tenantId, code)) {
+                throw rejected(409, "BRANCH_CODE_ALREADY_EXISTS");
+            }
+            Branch branch = branches.save(Branch.builder()
+                    .tenantId(tenantId)
+                    .branchCode(code)
+                    .name(request.name().strip())
+                    .address(optionalText(request.address()))
+                    .phone(optionalText(request.phone()))
+                    .build());
+            log.info("Branch created: actor={}, tenant={}, branch={}", actor.user().getId(), tenantId, branch.getId());
+            return summary(branch);
+        });
     }
 
     @Transactional
@@ -154,6 +181,10 @@ public class BranchContextService {
 
     private static BranchContextSummary summary(Branch b) {
         return new BranchContextSummary(b.getId(), b.getBranchCode(), b.getName(), b.getTimezone());
+    }
+
+    private static String optionalText(String value) {
+        return value == null || value.isBlank() ? null : value.strip();
     }
 
     private static IdentityOperationException rejected(int status, String reason) {
