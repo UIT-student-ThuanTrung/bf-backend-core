@@ -131,6 +131,80 @@ class CashbookPostgresTest {
         return OrderPaymentPostgresTest.json.readTree(response.body()).path("data");
     }
 
+    private int deliver(UUID branch, UUID receipt, UUID event, UUID shift, String fund)
+            throws Exception {
+        var payload =
+                new ReceiptExpenseService.DrawerExpense(
+                        2,
+                        event,
+                        OrderPaymentPostgresTest.tenant,
+                        branch,
+                        receipt,
+                        fund,
+                        BigDecimal.TEN,
+                        shift);
+        var req =
+                HttpRequest.newBuilder(
+                                URI.create(
+                                        OrderPaymentPostgresTest.base
+                                                + "/internal/cashflow/receipt-drawer"))
+                        .header("Content-Type", "application/json")
+                        .header(
+                                "X-Inventory-Secret",
+                                OrderPaymentPostgresTest.app
+                                        .getEnvironment()
+                                        .getRequiredProperty("cashflow.inventory-secret"))
+                        .POST(
+                                HttpRequest.BodyPublishers.ofString(
+                                        OrderPaymentPostgresTest.json.writeValueAsString(payload)))
+                        .build();
+        return OrderPaymentPostgresTest.client
+                .send(req, HttpResponse.BodyHandlers.discarding())
+                .statusCode();
+    }
+
+    @Test
+    void receiptDrawerDeliveryAndReplayAfterClose() throws Exception {
+        var tenant = OrderPaymentPostgresTest.tenant;
+        var branch = OrderPaymentPostgresTest.branch;
+        var shift =
+                OrderPaymentPostgresTest.service
+                        .openShift(tenant, branch, ACTOR, BigDecimal.TEN)
+                        .shiftId();
+        var receipt = UUID.randomUUID();
+        var event = UUID.randomUUID();
+        assertThat(deliver(branch, receipt, event, shift, "CASH")).isEqualTo(200);
+        assertThat(deliver(branch, receipt, event, UUID.randomUUID(), "CASH")).isEqualTo(409);
+        assertThat(deliver(branch, receipt, UUID.randomUUID(), shift, "CASH")).isEqualTo(409);
+        OrderPaymentPostgresTest.service.closeShift(tenant, branch, shift, ACTOR, BigDecimal.ZERO);
+        assertThat(deliver(branch, receipt, event, shift, "CASH")).isEqualTo(200);
+        assertThat(deliver(branch, UUID.randomUUID(), UUID.randomUUID(), shift, "CASH"))
+                .isEqualTo(409);
+        assertThat(
+                        OrderPaymentPostgresTest.root.queryForObject(
+                                "SELECT sum(amount) FROM "
+                                        + OrderPaymentPostgresTest.schema
+                                        + ".cashbook_entries WHERE shift_id=? AND direction='OUT'",
+                                BigDecimal.class,
+                                shift))
+                .isEqualByComparingTo("10");
+    }
+
+    @Test
+    void receiptDrawerRejectsForeignAndNonCash() throws Exception {
+        var branch = OrderPaymentPostgresTest.branch;
+        var shift =
+                OrderPaymentPostgresTest.service
+                        .openShift(OrderPaymentPostgresTest.tenant, branch, ACTOR, BigDecimal.ZERO)
+                        .shiftId();
+        assertThat(deliver(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), shift, "CASH"))
+                .isEqualTo(409);
+        assertThat(deliver(branch, UUID.randomUUID(), UUID.randomUUID(), shift, "BANK"))
+                .isEqualTo(400);
+        assertThat(deliver(branch, UUID.randomUUID(), UUID.randomUUID(), null, "CASH"))
+                .isEqualTo(400);
+    }
+
     private static final String POLICY = "/shift-policy";
 
     private static Map<String, Object> policy(UUID id, String threshold) {

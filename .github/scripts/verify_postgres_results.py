@@ -18,7 +18,7 @@ TASKS = {
     "order-cashflow": {"cashflow-service:orderCashflowPostgresTest": [
         "com.bf.cashflow.OrderCashflowPostgresTest"]},
     "inventory-receipts-recipe": {
-        "inventory-service:postgresTest": ["com.bf.inventory.service.InventoryPostgresTest"],
+        "inventory-service:postgresTest": ["com.bf.inventory.service.InventoryPostgresTest", "com.bf.inventory.service.ReceiptDrawerPostgresTest"],
         "auth-service:receiptApprovalPostgresTest": ["com.bf.auth.ReceiptApprovalPostgresTest"],
         "cashflow-service:receiptExpensePostgresTest": ["com.bf.cashflow.ReceiptExpensePostgresTest"],
         "recipe-service:postgresTest": ["com.bf.recipe.versioned.RecipePostgresMigrationTest",
@@ -26,6 +26,8 @@ TASKS = {
     "catalog": {"catalog-service:evidencePostgresTest": ["com.bf.catalog.evidence.EvidencePostgresTest"]},
 }
 CASHBOOK_METHODS = {
+    "receiptDrawerDeliveryAndReplayAfterClose",
+    "receiptDrawerRejectsForeignAndNonCash",
     "shiftPolicyRequiresBothSettingsAndAuthorizedActor",
     "shiftPolicyIsBranchAndTenantScoped",
     "shiftPolicyRetryNeverRevertsLaterRevision",
@@ -59,7 +61,8 @@ RECEIPT_METHODS = {'auth-service:receiptApprovalPostgresTest': {'com.bf.auth.Rec
                                                                                           'approverLookupPagedMinimalResponseHasNoSecretsOrSideEffects',
                                                                                           'approverLookupRequiresScopeAndValidPagination',
                                                                                           'approverLookupRejectsBypassDatabaseRole']},
- 'inventory-service:postgresTest': {'com.bf.inventory.service.InventoryPostgresTest': ['manualReceiptDraftDoesNotMutateStockAndConfirmationIsIdempotent',
+ 'inventory-service:postgresTest': {'com.bf.inventory.service.ReceiptDrawerPostgresTest': ['drawerSelectionAndRetryRemainBoundAfterClose','drawerIsolationAndMonotonicTransition','unallocatedCashOutboxBlocksDrawerAdmissionUntilDelivery'],
+ 'com.bf.inventory.service.InventoryPostgresTest': ['manualReceiptDraftDoesNotMutateStockAndConfirmationIsIdempotent',
                                                                                        'receiptImageAndBarcodeAreScopedAndRollbackDoesNotLeaveFiles',
                                                                                        'receiptWarningsRequireAcknowledgementAndScopedApprovalAboveFiftyPercent',
                                                                                        'staleQuoteAndCrossBranchReceiptCannotBeConfirmed',
