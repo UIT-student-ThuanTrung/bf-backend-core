@@ -27,14 +27,14 @@ public class JwtProperties {
     private long expirationSeconds = 28800L;
 
     /**
-     * Path to RSA private key PEM file (e.g. classpath:certs/private_key.pem).
+     * External RSA private key file, absolute path or file URI.
      */
-    private String privateKeyPath = "classpath:certs/private_key.pem";
+    private String privateKeyPath;
 
     /**
-     * Path to RSA public key PEM file (e.g. classpath:certs/public_key.pem).
+     * External RSA public key file, absolute path or file URI.
      */
-    private String publicKeyPath = "classpath:certs/public_key.pem";
+    private String publicKeyPath;
 
     /**
      * Optional raw private key PEM content (for secret injection via environment variables).

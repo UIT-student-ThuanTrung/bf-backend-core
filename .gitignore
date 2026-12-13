@@ -58,3 +58,7 @@ replay_pid*.log
 
 ### docs: 
 docs/
+
+# Keep JWT material outside the repository
+*.pem
+*.key
