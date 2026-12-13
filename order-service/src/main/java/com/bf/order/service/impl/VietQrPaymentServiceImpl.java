@@ -13,6 +13,7 @@ import com.bf.order.domain.OrderFailure;
 import com.bf.order.dto.response.VietQrReceiptResponse;
 import com.bf.order.dto.response.VietQrSessionResponse;
 import com.bf.order.integration.OrderDependencies;
+import com.bf.order.persistence.BillAllocation;
 import com.bf.order.persistence.OrderRepository;
 import com.bf.order.persistence.OrderTransactionExecutor;
 import com.bf.order.repository.VietQrSessionRepository;
@@ -81,6 +82,7 @@ public class VietQrPaymentServiceImpl implements VietQrPaymentService {
                                 previous.get(), visibleStatus(previous.get(), current.version()));
                     }
                     long amount = remaining(current.order());
+                    BillAllocation.lastBill(BillAllocation.read(sql, current));
                     var existing = sessions.active(sql, orderId).orElse(null);
                     Instant now = Instant.now();
                     if (existing != null) {

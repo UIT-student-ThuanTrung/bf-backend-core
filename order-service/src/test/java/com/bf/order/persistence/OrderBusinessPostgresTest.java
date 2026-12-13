@@ -23,6 +23,7 @@ import com.bf.order.api.OrderApi.Send;
 import com.bf.order.api.OrderApi.SplitOrderInput;
 import com.bf.order.context.OrderJobExecutor;
 import com.bf.order.context.OrderScopeContext;
+import com.bf.order.domain.EqualBills;
 import com.bf.order.domain.Order;
 import com.bf.order.domain.OrderFailure;
 import com.bf.order.domain.RecipeReferenceSet;
@@ -35,6 +36,7 @@ import com.bf.order.service.OrderContactService;
 import com.bf.order.service.OrderContactWindow;
 import com.bf.order.service.OrderOutbox;
 import com.bf.order.service.OrderService;
+import com.bf.order.service.VietQrPaymentService;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 
@@ -193,6 +195,91 @@ class OrderBusinessPostgresTest {
         System.out.println("AR50_RELEASE " + json.writeValueAsString(Map.of(
                 "paymentCount", 2, "epochBefore", epoch, "epochReleased", releasedStored.claimEpoch(),
                 "historicalReplaysUnchanged", true, "nextClaimHeld", next.order().holdsTable())));
+    }
+
+    @Test
+    void equalBillsAreIndependentAtomicAndKeepTheOriginalOrder() throws Exception {
+        var ready = add(create(UUID.randomUUID()));
+        var order = ready.order();
+        var id = order.orderId();
+        var total = order.finalPayable();
+        var input = Map.of("people", 3, "total", total);
+        var waiter = new OrderScope(tenant, branch, actor, OrderScope.Role.WAITER);
+        var foreign = new OrderScope(tenant, UUID.randomUUID(), actor, OrderScope.Role.CASHIER);
+        int v = order.version();
+        assertThat(lifecycleHttp(id, "equal-bills", v, "waiter", input, waiter).statusCode())
+                .isEqualTo(403);
+        assertThat(lifecycleHttp(id, "equal-bills", v, "foreign", input, foreign).statusCode())
+                .isEqualTo(404);
+        assertThat(lifecycleHttp(id, "equal-bills", v, "wrong-preview",
+                Map.of("people", 3, "total", total.add(BigDecimal.ONE)), scope).statusCode())
+                .isEqualTo(409);
+        var split = lifecycleResult(lifecycleHttp(id, "equal-bills", v, "confirm", input, scope));
+        assertThat(lifecycleResult(lifecycleHttp(id, "equal-bills", v, "confirm", input, scope)))
+                .isEqualTo(split);
+        assertThat(split.order().items()).isEqualTo(order.items());
+        var qr = app.getBean(VietQrPaymentService.class);
+        assertThatThrownBy(() -> as(scope, () -> qr.create(id, "too-soon")))
+                .hasMessage("VIETQR_REQUIRES_LAST_BILL");
+        int next = split.order().version();
+        assertThat(lifecycleHttp(id, "pay", next, "missing",
+                new PaymentInput("CASH", BigDecimal.ONE, null), scope).statusCode()).isEqualTo(409);
+        var plan = new EqualBills(total, 3);
+        var first = new PaymentInput("CARD", BigDecimal.ONE, "card-3", null, 3);
+        var partial = lifecycleResult(lifecycleHttp(id, "pay", next, "card", first, scope));
+        assertThat(lifecycleResult(lifecycleHttp(id, "pay", next, "card", first, scope)))
+                .isEqualTo(partial);
+        int after = partial.order().version();
+        assertThat(lifecycleHttp(id, "equal-bills", after, "reallocate", input, scope).statusCode())
+                .isEqualTo(409);
+        assertThat(lifecycleHttp(id, "pay", after, "overflow",
+                new PaymentInput("CASH", plan.amount(3), null, null, 3), scope).statusCode())
+                .isEqualTo(409);
+        assertThat(count("order_payments")).isOne();
+        var third = lifecycleResult(lifecycleHttp(id, "pay", after, "finish-third",
+                new PaymentInput("OTHER", plan.amount(3).subtract(BigDecimal.ONE), "wallet", null, 3), scope));
+        var second = lifecycleResult(lifecycleHttp(id, "pay", third.order().version(), "finish-second",
+                new PaymentInput("CASH", plan.amount(2), null, null, 2), scope));
+        assertThat(second.order().balanceDue()).isEqualByComparingTo(plan.amount(1));
+        assertThat(BillAllocation.lastBill(as(scope, () -> service.bills(id)))).isOne();
+        var closed = lifecycleResult(lifecycleHttp(id, "pay", second.order().version(), "finish-first",
+                new PaymentInput("CASH", plan.amount(1), null, null, 1), scope));
+        assertThat(closed.order().status()).isEqualTo(Order.Status.PAID);
+        assertThat(closed.order().items()).isEqualTo(order.items());
+        assertThat(as(scope, () -> service.bills(id)).paid())
+                .containsExactlyInAnyOrderEntriesOf(Map.of(1, plan.amount(1), 2, plan.amount(2), 3, plan.amount(3)));
+        assertThat(count("order_payments")).isEqualTo(4);
+        assertThat(root.queryForObject("SELECT COUNT(*) FROM " + schema
+                + ".order_outbox WHERE target='CASHFLOW' AND order_id=?", Integer.class, id))
+                .isEqualTo(4);
+    }
+
+    @Test
+    void changedTotalInvalidatesPreviewAndQrSettlesOnlyTheLastBill() throws Exception {
+        var original = add(create(UUID.randomUUID()));
+        var id = original.order().orderId();
+        var direct = new PaymentInput("VIETQR", original.order().balanceDue(), "direct");
+        assertThat(lifecycleHttp(id, "pay", original.order().version(), "no-session", direct, scope)
+                .statusCode()).isEqualTo(400);
+        assertThatThrownBy(() -> as(scope, () -> service.pay(id, original.order().version(), "no-session", direct)))
+                .hasMessage("VIETQR_SESSION_REQUIRED");
+        assertThat(count("order_payments")).isZero();
+        var confirmed = lifecycleResult(lifecycleHttp(id, "equal-bills", original.order().version(),
+                "preview", Map.of("people", 2, "total", original.order().finalPayable()), scope));
+        var updated = add(confirmed);
+        assertThat(as(scope, () -> service.bills(id)).people()).isZero();
+        var split = lifecycleResult(lifecycleHttp(id, "equal-bills", updated.order().version(),
+                "new-preview", Map.of("people", 2, "total", updated.order().finalPayable()), scope));
+        var total = updated.order().finalPayable();
+        var first = new EqualBills(total, 2).amount(1);
+        var part = lifecycleResult(lifecycleHttp(id, "pay", split.order().version(), "first",
+                new PaymentInput("CASH", first, null, null, 1), scope));
+        var bank = new PaymentInput("VIETQR", part.order().balanceDue(), "bank-2");
+        assertThat(lifecycleHttp(id, "pay", part.order().version(), "direct-qr", bank, scope)
+                .statusCode()).isEqualTo(400);
+        var paid = as(scope, () -> service.applyBankTransfer(id, part.order().version(), "bank", bank));
+        assertThat(paid.order().status()).isEqualTo(Order.Status.PAID);
+        assertThat(as(scope, () -> service.bills(id)).paid().get(2)).isEqualByComparingTo(total.subtract(first));
     }
 
     @Test
@@ -600,6 +687,8 @@ class OrderBusinessPostgresTest {
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_contact_audit TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_shift_seals TO " + role);
         root.execute("GRANT SELECT ON " + schema + ".order_refunds TO " + role);
+        root.execute("GRANT SELECT ON " + schema + ".order_vietqr_sessions,"
+                + schema + ".order_vietqr_requests TO " + role);
         root.execute(
                 "GRANT SELECT,INSERT,UPDATE,DELETE ON "
                         + schema
