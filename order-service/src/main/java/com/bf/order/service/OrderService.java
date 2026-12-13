@@ -388,6 +388,8 @@ public class OrderService {
         }
         if (input.substituteReason() == null) {
             authorizeMutation(id);
+        } else if (role == OrderScope.Role.CASHIER) {
+            throw new OrderFailure(403, "FORBIDDEN");
         }
         return concurrentReplay(
                 key, hash("PAY:" + id, input), () -> payOnce(id, version, key, input, bank));
@@ -399,7 +401,10 @@ public class OrderService {
         if (replay != null) {
             return replay;
         }
-        var stored = prepare(id, version);
+        // D08 substitutes are authorized against both counters below, before recording payment.
+        var stored = input.substituteReason() == null
+                ? prepare(id, version)
+                : requireVersion(repository.get(id), version);
         var order = stored.order();
         var shift = verifyOpenShift(order.shiftId(), order.tenantId(), order.branchId());
         var role = OrderScopeContext.require().role();
@@ -1039,6 +1044,10 @@ public class OrderService {
         if (stored.order().orderType() == Order.Type.TAKEAWAY) {
             requireTakeawayActor();
         }
+        return requireVersion(stored, version);
+    }
+
+    private static Stored requireVersion(Stored stored, int version) {
         if (stored.version() != version) {
             throw new OrderFailure(412, "STALE_ORDER_VERSION");
         }

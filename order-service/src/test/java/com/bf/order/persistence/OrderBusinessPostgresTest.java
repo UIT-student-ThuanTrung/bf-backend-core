@@ -252,6 +252,26 @@ class OrderBusinessPostgresTest {
         assertThat(root.queryForObject("SELECT count(*) FROM " + schema
                 + ".order_outbox WHERE target='TABLE' AND order_id=?", Integer.class,
                 takeaway.order().orderId())).isZero();
+
+        var pending = add(takeaway(shift)).order();
+        var id = pending.orderId();
+        var version = pending.version();
+        var manager = role(OrderScope.Role.MANAGER);
+        var substitute = new PaymentInput("CASH", pending.balanceDue(), null, "Retired drawer");
+        assertThat(lifecycleHttp(id, "pay", version, "active", substitute, manager).statusCode()).isEqualTo(400);
+        owners.revokedCounter = owners.currentCounter = UUID.randomUUID();
+        assertThat(lifecycleHttp(id, "pay", version, "same", substitute, manager).statusCode()).isEqualTo(403);
+        owners.currentCounter = UUID.randomUUID();
+        assertThat(lifecycleHttp(id, "pay", version, "cashier", substitute, scope).statusCode()).isEqualTo(403);
+        assertThat(lifecycleHttp(id, "pay", version, "missing",
+                new PaymentInput("CASH", pending.balanceDue(), null), manager).statusCode()).isEqualTo(403);
+        assertThat(lifecycleHttp(id, "pay", version + 1, "stale", substitute, manager).statusCode()).isEqualTo(412);
+        var collected = lifecycleResult(lifecycleHttp(id, "pay", version, "substitute", substitute, manager));
+        assertThat(collected.order().shiftId()).isEqualTo(shift);
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_payments WHERE order_id=? AND original_counter=? AND collecting_counter=?"
+                + " AND paid_by=? AND substitute_reason='Retired drawer'", Integer.class,
+                id, owners.revokedCounter, owners.currentCounter, manager.userId())).isOne();
     }
 
     @Test
@@ -426,6 +446,15 @@ class OrderBusinessPostgresTest {
         volatile int recipeVersion = 1;
         volatile BigDecimal unitPrice = new BigDecimal("108000");
         volatile String shiftStatus = "OPEN";
+        volatile UUID revokedCounter, currentCounter;
+
+        public UUID currentPos() {
+            if (currentCounter == null) {
+                return OrderDependencies.super.currentPos();
+            }
+            return currentCounter;
+        }
+
         volatile boolean takeawayEnabled = true, contactPublished = false;
         volatile long queueStart = 1, queueLimit = 9999999999L;
         final AtomicInteger tableCalls = new AtomicInteger();
@@ -440,6 +469,9 @@ class OrderBusinessPostgresTest {
         public Order.OpenShift verifyShift(UUID id) {
             available();
             var s = OrderScopeContext.require();
+            if (revokedCounter != null) {
+                return new Order.OpenShift(id, s.tenantId(), s.branchId(), shiftStatus, revokedCounter, "REVOKED");
+            }
             return new Order.OpenShift(id, s.tenantId(), s.branchId(), shiftStatus);
         }
 
@@ -657,6 +689,7 @@ class OrderBusinessPostgresTest {
         owners.recipeVersion = 1;
         owners.unitPrice = new BigDecimal("108000");
         owners.shiftStatus = "OPEN";
+        owners.revokedCounter = owners.currentCounter = null;
         OrderScopeContext.clear();
         owners.takeawayEnabled = true;
         owners.contactPublished = false;
