@@ -56,7 +56,10 @@ RECIPE_METHODS = {
 }
 
 
-RECEIPT_METHODS = {'auth-service:receiptApprovalPostgresTest': {'com.bf.auth.ReceiptApprovalPostgresTest': ['approverLookupRejectsForeignAndInactive',
+RECEIPT_METHODS = {'auth-service:receiptApprovalPostgresTest': {'com.bf.auth.ReceiptApprovalPostgresTest': ['shiftForceCloseNeedsOwnPinAndReasonAndCannotApproveVariance',
+            'shiftPinNeedsRegistrationSameBranchAndIndependentReviewer',
+            'shiftOwnerRequiresOwnershipAndActiveBranch','shiftPinLocksAfterThreeCommittedFailuresAndExpires',
+            'approverLookupRejectsForeignAndInactive',
                                                                                           'approverLookupMatchesGrantAuthority',
                                                                                           'approverLookupPagedMinimalResponseHasNoSecretsOrSideEffects',
                                                                                           'approverLookupRequiresScopeAndValidPagination',

@@ -19,6 +19,8 @@ import com.bf.auth.exception.ReceiptApprovalUnavailableException;
 import com.bf.auth.repository.ReceiptApproverRepository;
 import com.bf.auth.repository.UserRepository;
 import com.bf.auth.service.ReceiptApprovalService;
+import com.bf.auth.service.ShiftApprovalPinService;
+import com.bf.auth.service.ShiftApprovalPinService.Decision;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -660,6 +662,109 @@ class ReceiptApprovalPostgresTest {
             Thread.currentThread().interrupt();
             throw new IllegalStateException(failure);
         }
+    }
+
+    private void shiftActor(String roleCode) {
+        lookupTenant(tenant);
+        lookupUser(manager, tenant, "Reviewer", roleCode, "ACTIVE");
+        adminJdbc.update(
+                "insert into "
+                        + schema
+                        + ".branches(id,tenant_id,branch_code,name) values (?,?,'A','Review')",
+                branch,
+                tenant);
+    }
+
+    private Decision verifyShift(UUID closer, String pin) {
+        var pins = new ShiftApprovalPinService(service, jdbc, encoder);
+        return tx.execute(t -> pins.verifyVariance(manager, closer, pin));
+    }
+
+    @Test
+    void shiftPinNeedsRegistrationSameBranchAndIndependentReviewer() {
+        shiftActor("MANAGER");
+        String assignment = "update " + schema + ".users set branch_id=? where id=?";
+        adminJdbc.update(assignment, branch, manager);
+        assertThat(verifyShift(requester, "1234")).isEqualTo(Decision.DENIED);
+        assertThat(enroll("9865").status()).isEqualTo(200);
+        assertThat(verifyShift(manager, "9865")).isEqualTo(Decision.DENIED);
+        assertThat(verifyShift(requester, "9865")).isEqualTo(Decision.VARIANCE_VERIFIED);
+        adminJdbc.update(assignment, null, manager);
+        assertThat(verifyShift(requester, "9865")).isEqualTo(Decision.DENIED);
+        adminJdbc.update(assignment, branch, manager);
+        UUID other = UUID.randomUUID();
+        adminJdbc.update(
+                "insert into "
+                        + schema
+                        + ".branches(id,tenant_id,branch_code,name) values (?,?,'B','Other')",
+                other,
+                tenant);
+        TenantContextHolder.setBranchId(other);
+        assertThat(verifyShift(requester, "9865")).isEqualTo(Decision.DENIED);
+        assertThat(tx.execute(t -> service.approve(requester, input("9865"))).status())
+                .isEqualTo(200);
+        TenantContextHolder.setTenantId(UUID.randomUUID());
+        assertThat(verifyShift(requester, "9865")).isEqualTo(Decision.DENIED);
+    }
+
+    @Test
+    void shiftForceCloseNeedsOwnPinAndReasonAndCannotApproveVariance() {
+        shiftActor("MANAGER");
+        adminJdbc.update("update " + schema + ".users set branch_id=? where id=?", branch, manager);
+        var pins = new ShiftApprovalPinService(service, jdbc, encoder);
+        String reason = "Cashier forgot to close";
+        assertThat(enroll("9865").status()).isEqualTo(200);
+        Decision blank = tx.execute(t -> pins.verifyForceClose(manager, "9865", "  "));
+        Decision other = tx.execute(t -> pins.verifyForceClose(requester, "9865", reason));
+        Decision password = tx.execute(t -> pins.verifyForceClose(manager, "1234", reason));
+        Decision own = tx.execute(t -> pins.verifyForceClose(manager, "9865", reason));
+        assertThat(blank).isEqualTo(Decision.DENIED);
+        assertThat(other).isEqualTo(Decision.DENIED);
+        assertThat(password).isEqualTo(Decision.DENIED);
+        assertThat(own).isEqualTo(Decision.FORCE_CLOSE_VERIFIED);
+        assertThat(verifyShift(manager, "9865")).isEqualTo(Decision.DENIED);
+    }
+
+    @Test
+    void shiftOwnerRequiresOwnershipAndActiveBranch() {
+        shiftActor("OWNER");
+        when(users.findById(manager)).thenReturn(Optional.of(manager("OWNER", tenant, "1234")));
+        assertThat(enroll("9865").status()).isEqualTo(200);
+        assertThat(verifyShift(requester, "9865")).isEqualTo(Decision.DENIED);
+        adminJdbc.update(
+                "update " + schema + ".tenants set owner_id=? where id=?", manager, tenant);
+        assertThat(verifyShift(requester, "9865")).isEqualTo(Decision.VARIANCE_VERIFIED);
+        adminJdbc.update("update " + schema + ".branches set status='INACTIVE' where id=?", branch);
+        assertThat(verifyShift(requester, "9865")).isEqualTo(Decision.DENIED);
+    }
+
+    @Test
+    void shiftPinLocksAfterThreeCommittedFailuresAndExpires() {
+        shiftActor("MANAGER");
+        adminJdbc.update("update " + schema + ".users set branch_id=? where id=?", branch, manager);
+        assertThat(enroll("9865").status()).isEqualTo(200);
+        for (int i = 0; i < 3; i++) {
+            assertThat(verifyShift(requester, "1234")).isEqualTo(Decision.DENIED);
+        }
+        assertThat(verifyShift(requester, "9865")).isEqualTo(Decision.LOCKED);
+        String table = schema + ".receipt_pin_attempts";
+        assertThat(
+                        adminJdbc.queryForObject(
+                                "select locked_until between clock_timestamp()+interval '4 minutes'"
+                                    + " and clock_timestamp()+interval '5 minutes' from "
+                                        + table
+                                        + " where tenant_id=? and approver_id=?",
+                                Boolean.class,
+                                tenant,
+                                manager))
+                .isTrue();
+        adminJdbc.update(
+                "update "
+                        + table
+                        + " set locked_until=clock_timestamp() where tenant_id=? and approver_id=?",
+                tenant,
+                manager);
+        assertThat(verifyShift(requester, "9865")).isEqualTo(Decision.VARIANCE_VERIFIED);
     }
 
     private void lookupTenant(UUID id) {
