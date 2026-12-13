@@ -640,6 +640,9 @@ class PosDeviceCoverageTest(unittest.TestCase):
         workflow = (Path(__file__).resolve().parents[3] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         job = workflow.split("  required-pos-device-context:\n", 1)[1].split("  order-tenant-isolation:\n", 1)[0]
         self.assertIn("-Slice PosDevice", job)
+        self.assertIn("docker pull postgres:15-alpine", job)
+        self.assertIn("docker pull redis:7-alpine", job)
+        self.assertLess(job.index("docker pull redis:7-alpine"), job.index("-Slice PosDevice"))
         self.assertIn("'\"auth-service\"'", job)
         self.assertIn("'\"api-gateway\"'", job)
         self.assertIn("build/qip-d02/posdevice/", job)

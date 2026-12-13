@@ -218,6 +218,10 @@ jobs:
         run: |
           ./infra/tests/test-required-auth-identity.ps1
           python3 -B -m unittest discover -s .github/scripts/tests -p test_auth_identity_verification.py
+      - name: Prepare official isolated POS QA images
+        run: |
+          docker pull postgres:15-alpine
+          docker pull redis:7-alpine
       - name: Run actual Auth Gateway POS device acceptance
         shell: pwsh
         run: ./infra/test-required-auth-identity.ps1 -Slice PosDevice -DockerPath docker -JavaHome $env:JAVA_HOME -GradleUserHome "$HOME/.gradle" -PythonPath python3 -Online
