@@ -80,7 +80,7 @@ public class ReceiptApprovalService {
         this.jdbc = jdbc;
     }
 
-    private void scope() {
+    void scope() {
         boolean bypassesIsolation =
                 Boolean.TRUE.equals(
                         jdbc.queryForObject(
@@ -250,7 +250,7 @@ public class ReceiptApprovalService {
         return approval;
     }
 
-    private boolean lockApprover(UUID tenant, UUID approver) {
+    boolean lockApprover(UUID tenant, UUID approver) {
         jdbc.update(
                 """
                 insert into receipt_pin_attempts(tenant_id,approver_id)
@@ -272,7 +272,7 @@ public class ReceiptApprovalService {
                         approver));
     }
 
-    private void recordFailure(UUID tenant, UUID approver) {
+    void recordFailure(UUID tenant, UUID approver) {
         // Invalid credentials are a returned result so the caller's transaction commits the
         // counter.
         jdbc.update(
@@ -292,7 +292,7 @@ public class ReceiptApprovalService {
                 approver);
     }
 
-    private void clearFailures(UUID tenant, UUID approver) {
+    void clearFailures(UUID tenant, UUID approver) {
         jdbc.update(
                 """
                 update receipt_pin_attempts set failures=0,locked_until=null
