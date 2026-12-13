@@ -3,7 +3,7 @@ spring:
     oauth2:
       resourceserver:
         jwt:
-          public-key-location: classpath:certs/public_key.pem
+          jwk-set-uri: http://127.0.0.1:1/test-only/jwks
   datasource:
     url: jdbc:h2:mem:testdb;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE;MODE=PostgreSQL
     driver-class-name: org.h2.Driver

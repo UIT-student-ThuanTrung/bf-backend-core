@@ -78,3 +78,10 @@ application-local.properties
 *-local.yaml
 
 .postman/
+
+# JWT material belongs outside the repository
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
