@@ -2,6 +2,7 @@ package com.bf.order.integration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.bf.order.domain.TakeawayPolicy;
 import com.sun.net.httpserver.HttpServer;
 
 import org.flywaydb.core.Flyway;
@@ -36,6 +37,7 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
@@ -165,6 +167,7 @@ class RoutingProvidersPostgresTest {
             root.execute("grant usage on schema " + schema + " to " + role);
             root.execute("grant select on all tables in schema " + schema + " to " + role);
             if (module.equals("kitchen-service")) {
+                root.execute("grant insert on " + schema + ".kitchen_status_history to " + role);
                 root.execute(
                         "grant insert,update on "
                                 + schema
@@ -593,6 +596,11 @@ class RoutingProvidersPostgresTest {
                                         BRANCH,
                                         "status",
                                         "OPEN");
+                    } else if (exchange.getRequestURI().getPath().endsWith("policy")) {
+                        var now = Instant.now();
+                        data = new TakeawayPolicy(TENANT, BRANCH, true, "Asia/Ho_Chi_Minh",
+                                LocalTime.MIDNIGHT, 1, 999, "qa", now.minusSeconds(60),
+                                now.plusSeconds(600), false, null);
                     } else if (exchange.getRequestURI().getPath().endsWith("table")) {
                         data =
                                 Map.of(
@@ -734,6 +742,11 @@ class RoutingProvidersPostgresTest {
         order.extra.put("ORDER_DEP_CASHFLOW_VERIFY_SHIFT_URL", qa + "shift");
         order.extra.put("ORDER_DEP_TABLE_VERIFY_TABLE_URL", qa + "table");
         order.extra.put("ORDER_DEP_TABLE_RECEIVE_URL", qa + "ack");
+        order.extra.put("ORDER_DEP_CASHFLOW_RECEIVE_URL", qa + "ack");
+        order.extra.put("ORDER_DEP_BRANCH_TAKEAWAY_POLICY_URL", qa + "policy");
+        order.extra.put("ORDER_DEP_BRANCH_SECRET", token());
+        order.extra.put("ORDER_DEP_KITCHEN_RECEIVE_TAKEAWAY_URL",
+                kitchen.base() + "/internal/kitchen/receive-takeaway");
         order.extra.put("ORDER_DEP_RECIPE_REFERENCE_SET_V2_URL", qa + "recipe");
         order.extra.put("ORDER_DEP_RECIPE_SERVICE_CREDENTIAL", RREDENTIAL);
         order.start();
@@ -1606,6 +1619,76 @@ class RoutingProvidersPostgresTest {
                                 String.class,
                                 id))
                 .isEqualTo("legacy-short-proof");
+    }
+
+    private static final UUID PREP_ACTOR = UUID.randomUUID();
+
+    private JsonNode kitchenCall(String path, String status) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(kitchen.base() + "/api/v1/kitchen" + path))
+                .timeout(Duration.ofSeconds(20))
+                .header("Content-Type", "application/json")
+                .header("X-Internal-Secret", GATEWAY)
+                .header("X-Tenant-Id", TENANT.toString())
+                .header("X-Branch-Id", BRANCH.toString())
+                .header("X-User-Id", (status == null ? ACTOR : PREP_ACTOR).toString())
+                .header("X-User-Role", status == null ? "CASHIER" : "KITCHEN");
+        if (status != null) {
+            request.method("PATCH", HttpRequest.BodyPublishers.ofString(
+                    JSON.writeValueAsString(Map.of("targetStatus", status))));
+        }
+        return data(HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString()), 200);
+    }
+
+    @Test
+    void paidTakeawayReachesReadyOnceWithMatchingQueueAndParts() throws Exception {
+        UUID id = UUID.randomUUID();
+        String path = "/" + id;
+        var created = data(orderCall("POST", "", Map.of("orderId", id, "shiftId", SHIFT,
+                "source", "POS", "orderType", "TAKEAWAY"), 0, UUID.randomUUID().toString()), 201).path("order");
+        String number = created.path("queueNo").asText();
+        assertThat(number).matches("[0-9]{3,10}");
+        var added = data(orderCall("POST", path + "/items", item(), created.path("version").asInt(),
+                UUID.randomUUID().toString()), 200).path("order");
+        var paid = data(orderCall("POST", path + "/pay", Map.of("paymentMethod", "CASH",
+                "amount", added.path("balanceDue")), added.path("version").asInt(),
+                UUID.randomUUID().toString()), 200).path("order");
+        assertThat(paid.path("status").asText()).isEqualTo("PAID");
+        var line = paid.path("items").get(0).path("orderItemId").asText();
+        String key = UUID.randomUUID().toString();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            data(orderCall("POST", path + "/send-to-kitchen", Map.of("orderItemIds", List.of(line)),
+                    paid.path("version").asInt(), key), 202);
+        }
+        await(() -> kitchen.root.queryForObject("select count(*) from " + kitchen.schema
+                + ".kitchen_tickets where order_id=?", Integer.class, id) == 1, 15, "paid takeaway");
+        String tickets = "/orders/" + id + "/tickets";
+        var first = kitchenCall(tickets, null).get(0);
+        assertThat(first.path("status").asText()).isNotEqualTo("READY");
+        String update = "/items/" + first.path("items").get(0).path("id").asText() + "/status";
+        kitchen.root.update("insert into " + kitchen.schema
+                + ".staff_prep_area_assignments(tenant_id,branch_id,user_id,prep_area_id) values(?,?,?,?)",
+                TENANT, BRANCH, PREP_ACTOR, productArea);
+        kitchenCall(update, "IN_PROGRESS");
+        kitchenCall(update, "DONE");
+        var ready = kitchenCall(tickets, null);
+        assertThat(ready.size()).isOne();
+        var ticket = ready.get(0);
+        var sale = data(orderCall("GET", path, null, 0, UUID.randomUUID().toString()), 200);
+        for (var view : List.of(ticket, sale)) {
+            assertThat(view.path("tenantId").asText()).isEqualTo(TENANT.toString());
+            assertThat(view.path("branchId").asText()).isEqualTo(BRANCH.toString());
+            assertThat(view.path("orderId").asText()).isEqualTo(id.toString());
+            assertThat(view.path("orderType").asText()).isEqualTo("TAKEAWAY");
+            assertThat(view.path("queueNo").asText()).isEqualTo(number);
+        }
+        assertThat(sale.path("payments").size()).isOne();
+        assertThat(sale.path("batches").size()).isOne();
+        var batch = sale.path("batches").get(0);
+        assertThat(ticket.path("batchId")).isEqualTo(batch.path("batchId"));
+        assertThat(ticket.path("id")).isEqualTo(batch.path("parts").get(0).path("ticketId"));
+        assertThat(ticket.path("items").get(0).path("orderItemId").asText()).isEqualTo(line);
+        assertThat(ticket.path("items").get(0).path("status").asText()).isEqualTo("DONE");
+        assertThat(ticket.path("status").asText()).isEqualTo("READY");
     }
 
     @Test

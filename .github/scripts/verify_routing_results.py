@@ -18,6 +18,7 @@ REQUIRED_METHODS = {
     "conflictingReplayAndLegacyReconciliationNeverAck", "concurrentDuplicatesCreateOneTicket",
     "receiverRollbackLeavesNoReceipt", "receiverRejectionIsDurableAndQuarantined",
     "lostAckReplaysOriginalInstruction", "staleLeaseCannotAcknowledge", "providerOutageDoesNotCreateOrderItem",
+    "paidTakeawayReachesReadyOnceWithMatchingQueueAndParts",
     "realtimeAppearsAfterCommitAndNeverForRollbackOrDeniedTarget", "takeawayAndEveryCommittedFieldParticipateInReplayProof",
     "missingForeignInactiveAndMismatchingNewTargetsHaveNoSideEffects", "committedOrderReplayPreservesRouteWithoutCallingLiveProviders",
     "missingAndAmbiguousRoutesDoNotPersistFailedMutationOrReplay", "legacyAndNewValidationProfilesCannotBypassEachOther"
