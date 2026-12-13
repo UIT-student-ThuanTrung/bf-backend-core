@@ -16,4 +16,8 @@ public interface AreaRepository extends JpaRepository<Area, UUID> {
     Optional<Area> findByIdAndBranchId(UUID id, UUID branchId);
 
     boolean existsByBranchIdAndAreaCode(UUID branchId, String areaCode);
+
+    boolean existsByBranchIdAndAreaNameIgnoreCaseAndIsActiveTrue(UUID branchId, String areaName);
+
+    boolean existsByBranchIdAndAreaNameIgnoreCaseAndIsActiveTrueAndIdNot(UUID branchId, String areaName, UUID id);
 }

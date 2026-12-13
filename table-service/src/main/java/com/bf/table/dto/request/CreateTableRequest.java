@@ -1,5 +1,6 @@
 package com.bf.table.dto.request;
 
+import com.bf.table.entity.enums.TableShape;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -23,6 +24,21 @@ public record CreateTableRequest(
 
         Integer posX,
 
-        Integer posY
+        Integer posY,
+
+        TableShape shape,
+
+        Integer rotation
 ) {
+
+    public CreateTableRequest(
+            UUID areaId,
+            String tableCode,
+            String tableName,
+            Integer capacity,
+            Integer posX,
+            Integer posY
+    ) {
+        this(areaId, tableCode, tableName, capacity, posX, posY, TableShape.SQUARE, 0);
+    }
 }

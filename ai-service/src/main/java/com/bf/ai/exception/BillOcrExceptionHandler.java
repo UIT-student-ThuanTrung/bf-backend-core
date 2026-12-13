@@ -25,7 +25,7 @@ public class BillOcrExceptionHandler {
             case 413 -> error(413, "IMAGE_TOO_LARGE", exception.getMessage());
             case 429 -> error(429, "OCR_RATE_LIMITED", "OCR provider rate limit exceeded");
             case 422, 502 -> error(502, "OCR_UPSTREAM_ERROR", "OCR provider returned an invalid response or failed");
-            case 503 -> error(503, "OCR_UNAVAILABLE", "OCR provider is unavailable");
+            case 503 -> error(503, "OCR_UNAVAILABLE", "Dịch vụ OCR tạm thời không khả dụng. Vui lòng thử lại sau.");
             case 504 -> error(504, "OCR_TIMEOUT", exception.getMessage());
             default -> error(500, "OCR_INTERNAL_ERROR", "Could not process bill image");
         };

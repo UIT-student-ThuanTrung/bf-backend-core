@@ -46,6 +46,45 @@ public class StaffSessionService {
         this.mapper = mapper;
     }
 
+    public record RefreshGrant(String refreshToken, Instant refreshExpiresAt) {}
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public RefreshGrant issueRefreshForAccess(User user, UUID tenantId, String access) {
+        var authority = accessStore.issuance(user.getId(), tenantId);
+        UUID sessionId = UUID.randomUUID();
+        String refresh = proofs.issue();
+        Instant expiry = authority.now().plusSeconds(28800);
+        UUID effectiveBranch;
+        try {
+            String branch = SignedJWT.parse(access).getJWTClaimsSet().getStringClaim("branch_id");
+            effectiveBranch = branch == null ? null : UUID.fromString(branch);
+        } catch (ParseException malformed) {
+            throw new IllegalStateException("Access issuer returned an invalid JWT", malformed);
+        }
+        if (effectiveBranch == null) {
+            return new RefreshGrant(null, null);
+        }
+        jdbc.update(
+                """
+                INSERT INTO staff_refresh_sessions(id, token_hash, user_id, tenant_id, branch_id,
+                    assigned_branch_id, role_code, user_revision, tenant_revision, created_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                sessionId,
+                proofs.hash(refresh),
+                user.getId(),
+                tenantId,
+                effectiveBranch,
+                user.getBranchId(),
+                user.getRoleCode(),
+                authority.userRevision(),
+                authority.tenantRevision(),
+                Timestamp.from(authority.now()),
+                Timestamp.from(expiry));
+        rememberAccess(sessionId, access);
+        return new RefreshGrant(refresh, expiry);
+    }
+
     @Transactional(propagation = Propagation.MANDATORY)
     public StaffLoginResponse issue(User staff, UUID tenantId) {
         var authority = accessStore.issuance(staff.getId(), tenantId);
@@ -123,7 +162,8 @@ public class StaffSessionService {
                     || session.tenantRevision() != authority.tenantRevision()) {
                 throw invalidRefresh();
             }
-            if (!session.tenantId().equals(staff.getTenantId())
+            boolean owner = "OWNER".equalsIgnoreCase(staff.getRoleCode());
+            if ((!owner && !session.tenantId().equals(staff.getTenantId()))
                     || !Objects.equals(session.assignedBranchId(), staff.getBranchId())
                     || !session.role().equals(staff.getRoleCode())) {
                 throw invalidRefresh();
