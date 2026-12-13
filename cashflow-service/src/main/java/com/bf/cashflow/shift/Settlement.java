@@ -4,6 +4,8 @@ import com.bf.cashflow.CashShiftService;
 import com.bf.cashflow.cashbook.CashbookApi.Scope;
 import com.bf.cashflow.shift.CounterService.Counter;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import io.swagger.v3.oas.annotations.media.Schema;
 
 import jakarta.validation.constraints.NotBlank;
@@ -38,6 +40,8 @@ public class Settlement {
             UUID shiftId,
             Long orders,
             Long cancelled,
+            Long dineInOrders,
+            Long takeawayOrders,
             BigDecimal cash,
             BigDecimal vietqr,
             BigDecimal card,
@@ -52,6 +56,12 @@ public class Settlement {
                     && cancelled != null
                     && orders >= cancelled
                     && cancelled >= 0
+                    && ((dineInOrders == null && takeawayOrders == null)
+                            || (dineInOrders != null
+                                    && takeawayOrders != null
+                                    && dineInOrders >= 0
+                                    && takeawayOrders >= 0
+                                    && orders - dineInOrders == takeawayOrders.longValue()))
                     && Stream.of(cash, vietqr, card, other, discounts, refunds)
                             .allMatch(
                                     n ->
@@ -79,6 +89,8 @@ public class Settlement {
             String note,
             @NotNull Long orders,
             @NotNull Long cancelled,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Long dineInOrders,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Long takeawayOrders,
             @NotNull String cash,
             @NotNull String vietqr,
             @NotNull String card,
@@ -260,6 +272,8 @@ public class Settlement {
                         note,
                         sales.orders(),
                         sales.cancelled(),
+                        sales.dineInOrders(),
+                        sales.takeawayOrders(),
                         sales.cash().toPlainString(),
                         sales.vietqr().toPlainString(),
                         sales.card().toPlainString(),
