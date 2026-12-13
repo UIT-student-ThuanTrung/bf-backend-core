@@ -164,7 +164,7 @@ public class SalesQuoteSelectionService {
                 options);
     }
 
-    private Map<UUID, OptionGroup> activeGroups(UUID tenant, UUID product) {
+    Map<UUID, OptionGroup> activeGroups(UUID tenant, UUID product) {
         try {
             var groups = new HashMap<UUID, OptionGroup>();
             var identities = new HashSet<UUID>();
@@ -206,7 +206,7 @@ public class SalesQuoteSelectionService {
         }
     }
 
-    private int maximum(OptionGroup group) {
+    int maximum(OptionGroup group) {
         return "SINGLE".equals(group.getSelectionType())
                 ? Math.min(group.getMaxSelect(), 1)
                 : group.getMaxSelect();
