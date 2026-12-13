@@ -4,6 +4,7 @@ import com.bf.catalog.dto.request.SalesQuoteRequest;
 import com.bf.catalog.dto.request.QuoteV2Request;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -68,6 +69,7 @@ class SalesQuotePreparationIntegrationTest {
     private static final UUID BRANCH = UUID.fromString("22222222-2222-2222-2222-222222222222");
     private static final String LEGACY_SECRET = "ar11-legacy-test-only";
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final String MENU_TEST_KEY = token();
     private static final String QUOTE_TOKEN = token();
     private static final String OTHER_PURPOSE_TOKEN = token();
     private static final Path DIRECTORY = temporaryDirectory();
@@ -96,7 +98,7 @@ class SalesQuotePreparationIntegrationTest {
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", () -> "jdbc:h2:mem:ar11_" + DIRECTORY.getFileName()
                 + ";DB_CLOSE_DELAY=0;DB_CLOSE_ON_EXIT=FALSE;MODE=PostgreSQL");
-        registry.add("security.internal.secret-key", () -> "ar11-gateway-test-only");
+        registry.add("security.internal.secret-key", () -> MENU_TEST_KEY);
         registry.add("catalog.order-secret", () -> LEGACY_SECRET);
         registry.add("bf.service-trust.grants-file", GRANTS::toString);
         registry.add("bf.service-trust.environment", () -> "ar11-test");
@@ -138,6 +140,53 @@ class SalesQuotePreparationIntegrationTest {
         TenantContextHolder.clear();
         assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
         QuoteSqlInspector.begin();
+    }
+
+    @Test
+    void menuReadsOnlyLinkedActiveChoicesForTheSignedInBranch() throws Exception {
+        for (String role : List.of("CASHIER", "WAITER")) {
+            var response = menuMvc().perform(menuRequest(role, TENANT)).andExpect(status().isOk()).andReturn();
+            var menu = body(response).path("data");
+            assertThat(menu.path("branchId").asText()).isEqualTo(BRANCH.toString());
+            assertThat(menu.path("productId").asText()).isEqualTo(product.toString());
+            assertThat(menu.path("available").asBoolean()).isTrue();
+            var groups = menu.path("groups");
+            assertThat(groups.size()).isOne();
+            assertThat(groups.get(0).path("maxSelect").asInt()).isEqualTo(3);
+            var choices = groups.get(0).path("items");
+            assertThat(choices.size()).isOne();
+            assertThat(choices.get(0).path("id").asText()).isEqualTo(option.toString());
+            assertThat(choices.get(0).path("priceDelta").decimalValue()).isEqualByComparingTo("5001");
+        }
+    }
+
+    @Test
+    void menuRejectsForeignTenantAndKitchenActor() throws Exception {
+        menuMvc().perform(menuRequest("CASHIER", UUID.randomUUID())).andExpect(status().isNotFound());
+        menuMvc().perform(menuRequest("KITCHEN", TENANT)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void menuOmitsOptionsWhenTheBranchHasSuspendedSales() throws Exception {
+        unavailable();
+        var response = menuMvc().perform(menuRequest("CASHIER", TENANT)).andExpect(status().isOk()).andReturn();
+        var menu = body(response).path("data");
+        assertThat(menu.path("available").asBoolean(true)).isFalse();
+        assertThat(menu.path("groups").size()).isZero();
+    }
+
+    // The production Spring Security chain already runs InternalAuthFilter.
+    private MockMvc menuMvc() {
+        return MockMvcBuilders.webAppContextSetup(context)
+                .addFilters(context.getBean(TenantContextFilter.class))
+                .apply(springSecurity()).build();
+    }
+
+    private MockHttpServletRequestBuilder menuRequest(String role, UUID tenant) {
+        return get("/api/v1/products/{id}/pos-options", product).secure(true)
+                .header("X-Internal-Secret", MENU_TEST_KEY)
+                .header("X-User-Id", UUID.randomUUID()).header("X-User-Role", role)
+                .header("X-Tenant-Id", tenant).header("X-Branch-Id", BRANCH);
     }
 
     @AfterEach
