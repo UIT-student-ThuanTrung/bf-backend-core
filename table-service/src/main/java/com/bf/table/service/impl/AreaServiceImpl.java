@@ -70,6 +70,11 @@ public class AreaServiceImpl implements AreaService {
     public AreaResponse createArea(CreateAreaRequest request, UUID branchId) {
         UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
 
+        String trimmedName = request.areaName().trim();
+        if (areaRepository.existsByBranchIdAndAreaNameIgnoreCaseAndIsActiveTrue(effectiveBranchId, trimmedName)) {
+            throw new DuplicateResourceException("Area name '" + trimmedName + "' already exists in this branch");
+        }
+
         String normalizedCode;
         if (request.areaCode() == null || request.areaCode().isBlank()) {
             normalizedCode = codeGenerator != null
@@ -86,7 +91,7 @@ public class AreaServiceImpl implements AreaService {
         Area area = Area.builder()
                 .branchId(effectiveBranchId)
                 .areaCode(normalizedCode)
-                .areaName(request.areaName().trim())
+                .areaName(trimmedName)
                 .sortOrder(request.sortOrder() != null ? request.sortOrder() : 0)
                 .isActive(true)
                 .build();
@@ -105,7 +110,12 @@ public class AreaServiceImpl implements AreaService {
                 .orElseThrow(() -> new ResourceNotFoundException("Area not found: " + areaId));
 
         if (request.areaName() != null && !request.areaName().isBlank()) {
-            area.setAreaName(request.areaName().trim());
+            String trimmedName = request.areaName().trim();
+            if (areaRepository.existsByBranchIdAndAreaNameIgnoreCaseAndIsActiveTrueAndIdNot(
+                    effectiveBranchId, trimmedName, areaId)) {
+                throw new DuplicateResourceException("Area name '" + trimmedName + "' already exists in this branch");
+            }
+            area.setAreaName(trimmedName);
         }
         if (request.sortOrder() != null) {
             area.setSortOrder(request.sortOrder());

@@ -4,6 +4,7 @@ import org.springframework.data.redis.core.ValueOperations;
 import tools.jackson.databind.json.JsonMapper;
 import com.bf.table.dto.request.TableEventRequest;
 import com.bf.common.exception.BadRequestException;
+import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.table.dto.request.CreateAreaRequest;
 import com.bf.table.dto.request.CreateTableRequest;
@@ -224,6 +225,22 @@ class TableServiceIntegrationTest {
 
         assertThat(updated.areaName()).isEqualTo("Sân Vườn Mát Mẻ");
         assertThat(updated.sortOrder()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("US-26: Chặn tạo trùng tên khu vực (không phân biệt hoa thường) trong cùng chi nhánh")
+    void shouldRejectDuplicateAreaNameInSameBranch() {
+        areaService.createArea(
+                new CreateAreaRequest("KV-DUP-1", "Tầng 1 Trùng", 8),
+                branchId
+        );
+
+        assertThatThrownBy(() -> areaService.createArea(
+                new CreateAreaRequest("KV-DUP-2", "  tầng 1 trùng  ", 9),
+                branchId
+        ))
+                .isInstanceOf(DuplicateResourceException.class)
+                .hasMessageContaining("already exists in this branch");
     }
 
     @Test
