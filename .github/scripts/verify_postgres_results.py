@@ -26,6 +26,11 @@ TASKS = {
     "catalog": {"catalog-service:evidencePostgresTest": ["com.bf.catalog.evidence.EvidencePostgresTest"]},
 }
 CASHBOOK_METHODS = {
+    "shiftPolicyRequiresBothSettingsAndAuthorizedActor",
+    "shiftPolicyIsBranchAndTenantScoped",
+    "shiftPolicyRetryNeverRevertsLaterRevision",
+    "shiftPolicyConcurrentFirstWritersHaveOneWinner",
+
     'attachmentFailureRollsBackManualMoneyAndSameIdentityCanRetry',
     'cashMovementInAnOpenShiftRequiresExplicitScopedShiftAndAffectsExpectedCash',
     'categoriesDateFundAndPaginationUseHalfOpenPeriodWithoutLosingOverallBalances',

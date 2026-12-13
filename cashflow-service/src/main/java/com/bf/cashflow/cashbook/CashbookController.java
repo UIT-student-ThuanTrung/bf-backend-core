@@ -1,5 +1,6 @@
 package com.bf.cashflow.cashbook;
 
+import com.bf.cashflow.shift.ShiftPolicyService;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.multitenancy.TenantContextHolder;
 
@@ -65,7 +66,38 @@ import java.util.UUID;
 public class CashbookController {
     private final CashbookService service;
 
-    public CashbookController(CashbookService service) {
+    private final ShiftPolicyService policies;
+
+    @Operation(
+            operationId = "currentShiftPolicy",
+            summary =
+                    "Read the policy for future shifts (empty list if not configured, otherwise one"
+                            + " revision)")
+    @GetMapping("/shift-policy")
+    public ApiResponse<List<ShiftPolicyService.View>> policy(Authentication actor) {
+        return ApiResponse.success(policies.current(scope(actor)));
+    }
+
+    @Operation(
+            operationId = "configureShiftPolicy",
+            summary =
+                    "Append policy for future shifts. Use operationId as revision; retry identical"
+                            + " content only.")
+    @PostMapping("/shift-policy")
+    public ApiResponse<ShiftPolicyService.View> configure(
+            Authentication actor, @Valid @RequestBody ShiftPolicyService.Change change) {
+        String role =
+                actor.getAuthorities().stream()
+                        .map(a -> a.getAuthority())
+                        .filter(a -> "ROLE_OWNER".equals(a) || "ROLE_MANAGER".equals(a))
+                        .map(a -> a.substring(5))
+                        .findFirst()
+                        .orElse(null);
+        return ApiResponse.success(policies.configure(scope(actor), role, change));
+    }
+
+    public CashbookController(CashbookService service, ShiftPolicyService policies) {
+        this.policies = policies;
         this.service = service;
     }
 
