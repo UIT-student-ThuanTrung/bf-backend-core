@@ -102,13 +102,13 @@ class ProductionSecurityTest {
     }
 
     @Test
-    void trustedOrderPostsAuthoritativeSnapshotForDoneAndPaidTriggers() throws Exception {
+    void trustedOrderAcceptsOnlyDoneOrSentWithoutKds() throws Exception {
         var input = new ProductionModels.Consumption(
                 UUID.randomUUID(), UUID.randomUUID(), BigDecimal.ONE, Instant.now(), List.of(),
                 ProductionModels.Trigger.DONE);
-        var paidInput = new ProductionModels.Consumption(
+        var sentInput = new ProductionModels.Consumption(
                 UUID.randomUUID(), UUID.randomUUID(), BigDecimal.ONE, Instant.now(), List.of(),
-                ProductionModels.Trigger.PAID);
+                ProductionModels.Trigger.SENT_WITHOUT_KDS);
         var snapshot = new ProductionModels.ConsumptionSnapshot("{\"version\":1}", List.of());
         when(recipes.consumption(any(), any())).thenReturn(snapshot);
         when(service.consume(any(), any(), any())).thenReturn(
@@ -131,30 +131,32 @@ class ProductionSecurityTest {
                 eq(input),
                 eq(snapshot));
 
-        String paidBody = json.writeValueAsString(paidInput);
+        String sentBody = json.writeValueAsString(sentInput);
         mvc.perform(post("/internal/inventory/consumptions")
                         .header("X-Internal-Secret", "test-order-writer")
                         .header("X-Tenant-Id", tenant)
                         .header("X-Branch-Id", branch)
                         .header("X-User-Id", user)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(paidBody))
+                        .content(sentBody))
                 .andExpect(status().isOk());
         verify(service).consume(
                 argThat(w -> w.role().equals("ORDER")
                         && w.tenantId().equals(tenant)
                         && w.branchId().equals(branch)),
-                eq(paidInput),
+                eq(sentInput),
                 eq(snapshot));
 
-        mvc.perform(post("/internal/inventory/consumptions")
-                        .header("X-Internal-Secret", "test-order-writer")
-                        .header("X-Tenant-Id", tenant)
-                        .header("X-Branch-Id", branch)
-                        .header("X-User-Id", user)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(body.replace("DONE", "UNKNOWN_TRIGGER")))
-                .andExpect(status().isBadRequest());
+        for (String invalid : List.of("\"PAID\"", "\"UNKNOWN_TRIGGER\"", "\"0\"", "0", "1", "null")) {
+            mvc.perform(post("/internal/inventory/consumptions")
+                            .header("X-Internal-Secret", "test-order-writer")
+                            .header("X-Tenant-Id", tenant)
+                            .header("X-Branch-Id", branch)
+                            .header("X-User-Id", user)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body.replace("\"DONE\"", invalid)))
+                    .andExpect(status().isBadRequest());
+        }
     }
 
     @Test

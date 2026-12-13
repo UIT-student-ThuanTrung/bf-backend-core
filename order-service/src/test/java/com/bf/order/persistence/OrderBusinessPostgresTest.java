@@ -181,6 +181,9 @@ class OrderBusinessPostgresTest {
         assertThat(count("order_payments")).isEqualTo(2);
         assertThat(root.queryForObject("SELECT count(*) FROM " + schema
                 + ".order_outbox WHERE target='CASHFLOW'", Integer.class)).isEqualTo(2);
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_outbox WHERE target='INVENTORY' AND order_id=?", Integer.class, id))
+                .isZero();
         assertThat(root.queryForObject("SELECT payload->>'status' FROM " + schema
                 + ".order_outbox WHERE target='TABLE' AND order_id=? ORDER BY created_at DESC LIMIT 1",
                 String.class, id)).isEqualTo("AVAILABLE");

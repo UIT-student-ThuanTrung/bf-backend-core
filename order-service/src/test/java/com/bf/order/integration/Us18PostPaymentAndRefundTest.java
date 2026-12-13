@@ -114,7 +114,7 @@ class Us18PostPaymentAndRefundTest {
                 "quantity", new BigDecimal("2"),
                 "occurredAt", paidAt,
                 "optionItemIds", List.of(optionId),
-                "trigger", "PAID"));
+                "trigger", "DONE"));
 
         OrderScopeContext.call(scope, () -> {
             client.deliver("INVENTORY", consumePayload);
@@ -127,7 +127,7 @@ class Us18PostPaymentAndRefundTest {
         assertThat(sentConsume.has("eventId")).isFalse();
         assertThat(sentConsume.path("sourcePartId").asText()).isEqualTo(sourcePartId.toString());
         assertThat(sentConsume.path("variantId").asText()).isEqualTo(variantId.toString());
-        assertThat(sentConsume.path("trigger").asText()).isEqualTo("PAID");
+        assertThat(sentConsume.path("trigger").asText()).isEqualTo("DONE");
         assertThat(inventoryHeaders.getFirst().get("X-user-id")).containsExactly(userId.toString());
         assertThat(inventoryHeaders.getFirst().get("X-internal-secret")).containsExactly("inventory-order-secret");
 
@@ -176,6 +176,25 @@ class Us18PostPaymentAndRefundTest {
     }
 
     @Test
+    void neverForwardsLegacyPaymentOrMissingTriggerAsConsumption() throws Exception {
+        for (String invalid : List.of("PAID", "", "OTHER")) {
+            var payload = json.createObjectNode();
+            payload.put("eventId", UUID.randomUUID().toString());
+            payload.put("action", "CONSUME");
+            if (!invalid.isEmpty()) {
+                payload.put("trigger", invalid);
+            }
+            assertThatThrownBy(() -> OrderScopeContext.call(scope, () -> {
+                client.deliver("INVENTORY", payload.toString());
+                return null;
+            })).isInstanceOf(OrderFailure.class)
+                    .extracting(ex -> ((OrderFailure) ex).code())
+                    .isEqualTo("INVALID_CONSUMPTION_TRIGGER");
+        }
+        assertThat(consumeRequests).isEmpty();
+    }
+
+    @Test
     void inventoryFailureRaisesRetryableOrderFailureForOutboxBackoff() throws Exception {
         consumeStatus.set(503);
         String consumePayload = json.writeValueAsString(Map.of(
@@ -186,7 +205,7 @@ class Us18PostPaymentAndRefundTest {
                 "quantity", BigDecimal.ONE,
                 "occurredAt", Instant.now(),
                 "optionItemIds", List.of(),
-                "trigger", "PAID"));
+                "trigger", "SENT_WITHOUT_KDS"));
 
         assertThatThrownBy(() -> OrderScopeContext.call(scope, () -> {
             client.deliver("INVENTORY", consumePayload);

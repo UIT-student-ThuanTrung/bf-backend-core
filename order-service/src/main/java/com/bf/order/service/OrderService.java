@@ -498,35 +498,7 @@ public class OrderService {
                                     "CASHFLOW",
                                     paidEvent);
 
-                            // US-18: Deduct inventory atomically via outbox when Order reaches
-                            // PAID.
-                            if (saved.order().status() == Order.Status.PAID) {
-                                for (var item : saved.order().items()) {
-                                    if (item.status() == Order.Progress.CANCELLED) {
-                                        continue;
-                                    }
-                                    UUID invEventId = UUID.randomUUID();
-                                    var consumeEvent =
-                                            new InventoryConsumeEvent(
-                                                    "CONSUME",
-                                                    invEventId,
-                                                    item.orderItemId(),
-                                                    item.quote().variantId(),
-                                                    BigDecimal.valueOf(item.quantity()),
-                                                    payment.paidAt(),
-                                                    item.quote().options().stream()
-                                                            .map(Order.Option::optionItemId)
-                                                            .toList(),
-                                                    "PAID");
-                                    enqueue(
-                                            sql,
-                                            saved.order().orderId(),
-                                            paymentId,
-                                            invEventId,
-                                            "INVENTORY",
-                                            consumeEvent);
-                                }
-                            }
+                            // QĐ-02: payment commits Cashflow only. It proves no kitchen progress.
                             return remember(sql, key, hash, new Result(View.of(saved), paymentId));
                         });
         triggerFastDispatch();
@@ -1006,16 +978,6 @@ public class OrderService {
             BigDecimal amount,
             String reason,
             Instant occurredAt) {}
-
-    public record InventoryConsumeEvent(
-            String action,
-            UUID eventId,
-            UUID sourcePartId,
-            UUID variantId,
-            BigDecimal quantity,
-            Instant occurredAt,
-            List<UUID> optionItemIds,
-            String trigger) {}
 
     public record InventoryReverseEvent(
             String action,
