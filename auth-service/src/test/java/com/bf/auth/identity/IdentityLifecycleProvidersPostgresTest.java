@@ -62,6 +62,7 @@ class IdentityLifecycleProvidersPostgresTest {
     static IdentityFixture fixture;
     static Path output;
     static String internal;
+    static String orderBranchCredential;
     static Path accessGrants;
     static final Map<String, String> ACCESS_CREDENTIALS = new HashMap<>();
 
@@ -149,6 +150,8 @@ class IdentityLifecycleProvidersPostgresTest {
                                                 : "build/qip-d03/providers/")
                                         + System.getenv("BF_QA_RUN_ID")));
         internal = token();
+        orderBranchCredential = token();
+        CANARIES.add(orderBranchCredential);
         accessGrants = Path.of(System.getenv("AUTH_TEST_SECRET_DIR")).resolve("access-grants.json");
         accessGrants();
         mfaKeys = Path.of(System.getenv("AUTH_TEST_SECRET_DIR")).resolve("qa-mfa.json");
@@ -357,6 +360,7 @@ class IdentityLifecycleProvidersPostgresTest {
                         System.getenv("AUTH_TEST_REDIS_PORT")));
         env.put("SECURITY_INTERNAL_SECRET_KEY", internal);
         env.put("INTERNAL_GATEWAY_SECRET", internal);
+        env.put("ORDER_DEP_BRANCH_SECRET", orderBranchCredential);
         env.put("GATEWAY_AUTH_ENABLED", "true");
         env.put("SPRING_DATASOURCE_HIKARI_CONNECTION_TIMEOUT", "250");
         env.put("SPRING_DATASOURCE_HIKARI_VALIDATION_TIMEOUT", "250");
