@@ -44,13 +44,17 @@ class CashbookPostgresTest {
         OrderPaymentPostgresTest.root.execute(
                 "GRANT SELECT,INSERT ON "
                         + OrderPaymentPostgresTest.schema
-                        + ".cashbook_attachments TO "
+                        + ".cashbook_attachments,"
+                        + OrderPaymentPostgresTest.schema
+                        + ".shift_policy_revisions TO "
                         + OrderPaymentPostgresTest.role);
     }
 
     @BeforeEach
     void clear() {
         new OrderPaymentPostgresTest().clear();
+        OrderPaymentPostgresTest.root.execute(
+                "TRUNCATE " + OrderPaymentPostgresTest.schema + ".shift_policy_revisions");
     }
 
     @AfterAll
@@ -125,6 +129,112 @@ class CashbookPostgresTest {
                 .as(new String(response.body(), StandardCharsets.UTF_8))
                 .isEqualTo(200);
         return OrderPaymentPostgresTest.json.readTree(response.body()).path("data");
+    }
+
+    private static final String POLICY = "/shift-policy";
+
+    private static Map<String, Object> policy(UUID id, String threshold) {
+        return Map.of("operationId", id, "threshold", threshold, "blind", true);
+    }
+
+    @Test
+    void shiftPolicyRequiresBothSettingsAndAuthorizedActor() throws Exception {
+        assertThat(data(request(POLICY, "GET", null)).size()).isZero();
+        var id = UUID.randomUUID();
+        assertThat(
+                        request(POLICY, "POST", Map.of("operationId", id, "threshold", "0"))
+                                .statusCode())
+                .isEqualTo(400);
+        assertThat(request(POLICY, "POST", Map.of("operationId", id, "blind", false)).statusCode())
+                .isEqualTo(400);
+        for (String invalid : List.of("-1", "1.5", "1e6", "")) {
+            assertThat(request(POLICY, "POST", policy(id, invalid)).statusCode()).isEqualTo(400);
+        }
+        assertThat(
+                        request(
+                                        POLICY,
+                                        "POST",
+                                        policy(id, "0"),
+                                        "CASHIER",
+                                        OrderPaymentPostgresTest.tenant,
+                                        OrderPaymentPostgresTest.branch)
+                                .statusCode())
+                .isEqualTo(403);
+        assertThat(
+                        data(request(
+                                        POLICY,
+                                        "POST",
+                                        policy(id, "0"),
+                                        "MANAGER",
+                                        OrderPaymentPostgresTest.tenant,
+                                        OrderPaymentPostgresTest.branch))
+                                .path("threshold")
+                                .asText())
+                .isEqualTo("0");
+    }
+
+    @Test
+    void shiftPolicyIsBranchAndTenantScoped() throws Exception {
+        var id = UUID.randomUUID();
+        data(request(POLICY, "POST", policy(id, "10")));
+        var tenant = OrderPaymentPostgresTest.tenant;
+        var branch = OrderPaymentPostgresTest.branch;
+        assertThat(data(request(POLICY, "GET", null, "OWNER", tenant, UUID.randomUUID())).size())
+                .isZero();
+        assertThat(data(request(POLICY, "GET", null, "OWNER", UUID.randomUUID(), branch)).size())
+                .isZero();
+        assertThat(
+                        request(
+                                        POLICY,
+                                        "POST",
+                                        policy(id, "10"),
+                                        "OWNER",
+                                        tenant,
+                                        UUID.randomUUID())
+                                .statusCode())
+                .isEqualTo(409);
+    }
+
+    @Test
+    void shiftPolicyRetryNeverRevertsLaterRevision() throws Exception {
+        var id = UUID.randomUUID();
+        var original = policy(id, "9007199254740993");
+        var first = data(request(POLICY, "POST", original));
+        assertThat(first.path("threshold").asText()).isEqualTo("9007199254740993");
+        var next =
+                Map.of(
+                        "operationId",
+                        UUID.randomUUID(),
+                        "previousRevision",
+                        id,
+                        "threshold",
+                        "20",
+                        "blind",
+                        false);
+        var latest = data(request(POLICY, "POST", next));
+        assertThat(data(request(POLICY, "POST", original))).isEqualTo(first);
+        assertThat(request(POLICY, "POST", policy(id, "1")).statusCode()).isEqualTo(409);
+        assertThat(data(request(POLICY, "GET", null)).get(0)).isEqualTo(latest);
+        assertThat(latest.path("blind").asBoolean()).isFalse();
+    }
+
+    @Test
+    void shiftPolicyConcurrentFirstWritersHaveOneWinner() throws Exception {
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            var a =
+                    pool.submit(
+                            () ->
+                                    request(POLICY, "POST", policy(UUID.randomUUID(), "40"))
+                                            .statusCode());
+            var b =
+                    pool.submit(
+                            () ->
+                                    request(POLICY, "POST", policy(UUID.randomUUID(), "60"))
+                                            .statusCode());
+            assertThat(List.of(a.get(20, TimeUnit.SECONDS), b.get(20, TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder(200, 409);
+        }
+        assertThat(data(request(POLICY, "GET", null)).size()).isOne();
     }
 
     private static CashbookApi.Image image() throws Exception {
