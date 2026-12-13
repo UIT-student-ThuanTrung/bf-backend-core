@@ -17,6 +17,8 @@ public interface BranchRepository extends JpaRepository<Branch, UUID> {
 
     Optional<Branch> findByTenantIdAndBranchCode(UUID tenantId, String branchCode);
 
+    boolean existsByTenantIdAndBranchCodeIgnoreCase(UUID tenantId, String branchCode);
+
     Optional<Branch> findByIdAndTenantId(UUID id, UUID tenantId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

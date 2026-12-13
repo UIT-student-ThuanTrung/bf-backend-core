@@ -1,8 +1,10 @@
 package com.bf.auth.controller;
 
+import com.bf.auth.dto.request.CreateBranchRequest;
 import com.bf.auth.dto.request.SwitchBranchRequest;
 import com.bf.auth.dto.response.BranchContextList;
 import com.bf.auth.dto.response.BranchContextSelection;
+import com.bf.auth.dto.response.BranchContextSummary;
 import com.bf.auth.service.BranchContextService;
 import com.bf.common.dto.ApiResponse;
 
@@ -16,6 +18,7 @@ import jakarta.validation.Valid;
 
 import lombok.RequiredArgsConstructor;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -49,6 +52,21 @@ public class BranchContextController {
         return ResponseEntity.ok()
                 .header("Cache-Control", "no-store")
                 .body(ApiResponse.success(service.list(authorization), "Verified branch context"));
+    }
+
+    @PostMapping("/branches")
+    @PreAuthorize("hasRole('OWNER')")
+    @Operation(summary = "Create a branch in the current owned tenant")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(
+            responseCode = "201",
+            description = "Branch created",
+            useReturnTypeSchema = true)
+    public ResponseEntity<ApiResponse<BranchContextSummary>> createBranch(
+            @RequestHeader("Authorization") String authorization,
+            @Valid @RequestBody CreateBranchRequest request) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .header("Cache-Control", "no-store")
+                .body(ApiResponse.success(service.create(authorization, request), "Branch created"));
     }
 
     @PostMapping("/switch-branch")

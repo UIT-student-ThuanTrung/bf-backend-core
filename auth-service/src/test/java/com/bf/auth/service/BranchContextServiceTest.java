@@ -2,11 +2,13 @@ package com.bf.auth.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.bf.auth.dto.request.CreateBranchRequest;
 import com.bf.auth.entity.Branch;
 import com.bf.auth.entity.Tenant;
 import com.bf.auth.entity.User;
@@ -99,6 +101,54 @@ class BranchContextServiceTest {
                                                 flag)))
                 .isInstanceOf(IdentityOperationException.class);
         verifyNoInteractions(users, tenants, branches, tokens);
+    }
+
+    @Test
+    void createsAnActiveNonDefaultBranchInTheOwnedTenant() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID tenantId = UUID.randomUUID();
+        UUID branchId = UUID.randomUUID();
+        when(users.findById(userId)).thenReturn(Optional.of(User.builder()
+                .id(userId).tenantId(tenantId).roleCode("OWNER").status(UserStatus.ACTIVE).build()));
+        when(tenants.findLockedById(tenantId))
+                .thenReturn(Optional.of(Tenant.builder().id(tenantId).ownerId(userId).build()));
+        when(branches.save(any(Branch.class))).thenAnswer(invocation -> {
+            Branch branch = invocation.getArgument(0);
+            assertThat(branch.getTenantId()).isEqualTo(tenantId);
+            assertThat(branch.isDefault()).isFalse();
+            assertThat(branch.getStatus()).isEqualTo("ACTIVE");
+            assertThat(branch.getAddress()).isEqualTo("Quận 3");
+            assertThat(branch.getPhone()).isNull();
+            branch.setId(branchId);
+            return branch;
+        });
+        var request = new CreateBranchRequest("cn-02", "  Chi nhánh 02 ", "Quận 3", "");
+        var result = service.create(credential(userId, tenantId, "STAFF", null), request);
+
+        assertThat(result.branchId()).isEqualTo(branchId);
+        assertThat(result.branchCode()).isEqualTo("CN-02");
+        assertThat(result.name()).isEqualTo("Chi nhánh 02");
+
+        when(branches.existsByTenantIdAndBranchCodeIgnoreCase(tenantId, "CN-02")).thenReturn(true);
+        assertThatThrownBy(() -> service.create(credential(userId, tenantId, "STAFF", null), request))
+                .isInstanceOfSatisfying(IdentityOperationException.class,
+                        exception -> assertThat(exception.status()).isEqualTo(409));
+    }
+
+    @Test
+    void cannotCreateABranchForATenantOwnedBySomeoneElse() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID tenantId = UUID.randomUUID();
+        when(users.findById(userId)).thenReturn(Optional.of(User.builder()
+                .id(userId).roleCode("OWNER").status(UserStatus.ACTIVE).build()));
+        when(tenants.findLockedById(tenantId))
+                .thenReturn(Optional.of(Tenant.builder().id(tenantId).ownerId(UUID.randomUUID()).build()));
+        var request = new CreateBranchRequest("CN-02", "Chi nhánh 02", null, null);
+
+        assertThatThrownBy(() -> service.create(credential(userId, tenantId, "STAFF", null), request))
+                .isInstanceOfSatisfying(IdentityOperationException.class,
+                        exception -> assertThat(exception.status()).isEqualTo(403));
+        verifyNoInteractions(branches, tokens);
     }
 
     @Test
