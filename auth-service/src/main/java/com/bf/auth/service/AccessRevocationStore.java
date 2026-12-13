@@ -137,6 +137,56 @@ public class AccessRevocationStore {
         return rows.getFirst();
     }
 
+    /** Optional server-side POS binding; absent bindings preserve existing credential behavior. */
+    public void verifyPosBinding(String key, UUID user, UUID tenant, UUID branch) {
+        var rows =
+                jdbc.query(
+                        """
+                        SELECT user_id,tenant_id,branch_id,device_id,expires_at>clock_timestamp() live
+                        FROM auth_pos_bindings WHERE token_key=? OR session_id=
+                            (SELECT session_id FROM staff_refresh_access_tokens WHERE token_key=?)
+                        """,
+                        (r, n) ->
+                                new PosBinding(
+                                        r.getObject(1, UUID.class),
+                                        r.getObject(2, UUID.class),
+                                        r.getObject(3, UUID.class),
+                                        r.getObject(4, UUID.class),
+                                        r.getBoolean(5)),
+                        key,
+                        key);
+        if (rows.isEmpty()) {
+            return;
+        }
+        if (rows.size() != 1) {
+            throw new RevocationOperationException(401);
+        }
+        var binding = rows.getFirst();
+        if (!binding.live()
+                || !user.equals(binding.user())
+                || !tenant.equals(binding.tenant())
+                || !binding.branch().equals(branch)) {
+            throw new RevocationOperationException(401);
+        }
+        jdbc.queryForObject(
+                "SELECT set_config('app.tenant_id',?,true)", String.class, tenant.toString());
+        jdbc.queryForObject(
+                "SELECT set_config('app.branch_id',?,true)", String.class, branch.toString());
+        Boolean active =
+                jdbc.queryForObject(
+                        "SELECT EXISTS(SELECT 1 FROM auth_pos_devices WHERE device_id=? AND"
+                                + " tenant_id=? AND branch_id=? AND revoked_at IS NULL)",
+                        Boolean.class,
+                        binding.device(),
+                        tenant,
+                        branch);
+        if (!Boolean.TRUE.equals(active)) {
+            throw new RevocationOperationException(401);
+        }
+    }
+
+    private record PosBinding(UUID user, UUID tenant, UUID branch, UUID device, boolean live) {}
+
     private static Instant instant(Timestamp value) {
         return value == null ? null : value.toInstant();
     }

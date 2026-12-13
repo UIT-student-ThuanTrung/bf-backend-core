@@ -60,13 +60,15 @@ class ApiGatewayApplicationTests {
                         8085,
                         "kitchen",
                         8086,
+                        "cashflow",
+                        8087,
                         "ai",
                         8093);
         var routes = routeLocator.getRoutes().collectList().block(Duration.ofSeconds(10));
         assertThat(routes).isNotNull();
         assertThat(routes).extracting(route -> route.getId()).doesNotHaveDuplicates();
-        assertThat(routes).hasSize(17);
-        assertThat(routes.stream().map(route -> route.getId()).distinct().toList()).hasSize(17);
+        assertThat(routes).hasSize(19);
+        assertThat(routes.stream().map(route -> route.getId()).distinct().toList()).hasSize(19);
         for (var route : routes) {
             String owner = route.getId().substring(0, route.getId().indexOf('-'));
             assertThat(route.getUri().getHost()).isEqualTo("localhost");

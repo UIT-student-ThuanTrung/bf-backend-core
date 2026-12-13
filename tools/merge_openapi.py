@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 METHODS = {'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace'}
-# GatewayRoutesConfig business routes. Cashflow's internal endpoint is excluded.
+# Published Gateway business routes; internal callbacks and legacy unexposed shifts excluded.
 ROUTES = {
     'inventory': ('/api/v1/ingredients', '/api/v1/stock-balances', '/api/v1/stock-movements',
                   '/api/v1/stock-receipts', '/api/v1/suppliers', '/api/v1/inventory'),
@@ -14,6 +14,7 @@ ROUTES = {
     'recipe': ('/api/v1/recipes',),
     'table': ('/api/v1/tables', '/api/v1/areas'),
     'order': ('/api/v1/orders',),
+    'cashflow': ('/api/v1/cashbook',),
 }
 
 
@@ -58,7 +59,7 @@ def validate(document):
 
 def merge(documents):
     result = {'openapi': '3.1.0', 'info': {'title': 'BF Gateway API', 'version': '1.9.0',
-              'description': 'Generated from Auth, Catalog, Recipe, Inventory, Table and Order runtime OpenAPI snapshots.'},
+              'description': 'Generated from Auth, Catalog, Recipe, Inventory, Table, Order and Cashflow runtime OpenAPI snapshots.'},
               'servers': [{'url': '/'}], 'paths': {}, 'components': {}, 'tags': []}
     excluded = {}
     for service, original in documents.items():

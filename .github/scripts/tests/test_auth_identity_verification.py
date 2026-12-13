@@ -611,3 +611,58 @@ class BranchContextCoverageTest(unittest.TestCase):
             path.write_text(json.dumps(ledger))
             with self.subTest(fault=fault), self.assertRaises(ValueError):
                 verifier.verify_suite(self.helper.root, path, "All", self.helper.run)
+
+
+class PosDeviceCoverageTest(unittest.TestCase):
+    """Synthetic controls: not substitutes for the actual required provider suite."""
+    def setUp(self):
+        self.helper = StaffLoginCoverageTest()
+        self.helper.setUp()
+        self.addCleanup(self.helper.doCleanups)
+
+    def check(self, fixture):
+        _, _, evidence, started, ended = fixture
+        return verifier.verify(self.helper.root, verifier.POS_DEVICE_TASK, started, "PosDevice",
+                               self.helper.run, evidence, ended)
+
+    def emit(self):
+        return self.helper.emit(verifier.POS_DEVICE_TASK, slice_name="PosDevice")
+
+    def test_exact_eight_source_methods_and_separate_routing(self):
+        import re
+        source = Path(__file__).resolve().parents[3] / "auth-service/src/test/java/com/bf/auth/identity/PosDeviceProvidersPostgresTest.java"
+        methods = set(re.findall(r"@Test\s+void\s+(\w+)\(", source.read_text(encoding="utf-8")))
+        self.assertEqual(methods, verifier.POS_DEVICE_METHODS)
+        self.assertEqual(len(methods), 8)
+        self.assertEqual(self.check(self.emit()), 8)
+        self.assertEqual(verifier.expected_tasks("PosDevice"), [verifier.POS_DEVICE_TASK])
+        self.assertNotIn(verifier.POS_DEVICE_TASK, verifier.expected_tasks("All"))
+        workflow = (Path(__file__).resolve().parents[3] / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        job = workflow.split("  required-pos-device-context:\n", 1)[1].split("  order-tenant-isolation:\n", 1)[0]
+        self.assertIn("-Slice PosDevice", job)
+        self.assertIn("'\"auth-service\"'", job)
+        self.assertIn("'\"api-gateway\"'", job)
+        self.assertIn("build/qip-d02/posdevice/", job)
+        self.assertNotIn("github.event_name ==", job)
+
+    def test_every_device_method_is_required_and_duplicates_are_rejected(self):
+        for missing in verifier.POS_DEVICE_METHODS:
+            for duplicate in (False, True):
+                fixture = self.emit()
+                def mutate(node):
+                    case = next(x for x in node if x.get("name") == missing + "()")
+                    if duplicate:
+                        import copy
+                        node.append(copy.deepcopy(case))
+                    else:
+                        node.remove(case)
+                    node.set("tests", str(len(node.findall("testcase"))))
+                self.helper.rewrite_xml(fixture, mutate)
+                with self.assertRaisesRegex(ValueError, "methods missing|Duplicate identity"):
+                    self.check(fixture)
+
+    def test_device_xml_needs_its_own_completed_cleanup(self):
+        fixture = self.emit()
+        (fixture[2].parent / "process-cleanup.json").unlink()
+        with self.assertRaises(ValueError):
+            self.check(fixture)

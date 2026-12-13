@@ -14,7 +14,7 @@ TASKS = {
         "com.bf.order.persistence.OrderBusinessPostgresTest",
         "com.bf.order.persistence.VietQrOrderPostgresTest"]},
     "cashflow-income": {"cashflow-service:orderPaymentPostgresTest": [
-        "com.bf.cashflow.OrderPaymentPostgresTest"]},
+        "com.bf.cashflow.OrderPaymentPostgresTest", "com.bf.cashflow.CashbookPostgresTest"]},
     "order-cashflow": {"cashflow-service:orderCashflowPostgresTest": [
         "com.bf.cashflow.OrderCashflowPostgresTest"]},
     "inventory-receipts-recipe": {
@@ -25,6 +25,22 @@ TASKS = {
                                          "com.bf.recipe.versioned.VersionedRecipeIntegrationTest"]},
     "catalog": {"catalog-service:evidencePostgresTest": ["com.bf.catalog.evidence.EvidencePostgresTest"]},
 }
+CASHBOOK_METHODS = {
+    'attachmentFailureRollsBackManualMoneyAndSameIdentityCanRetry',
+    'cashMovementInAnOpenShiftRequiresExplicitScopedShiftAndAffectsExpectedCash',
+    'categoriesDateFundAndPaginationUseHalfOpenPeriodWithoutLosingOverallBalances',
+    'changedBranchCannotReplayOrDiscloseAnExistingOperation',
+    'exactAndConcurrentRetryCreateOneImmutableBusinessEffect',
+    'imageAndLedgerRowsAreAppendOnlyAndHaveNativeRls',
+    'manualAndCommittedAutoMovementsHaveSeparateFundsAndExactBalances',
+    'missingCategoryFractionalMoneyAndUnknownFieldsNeverCreateEntries',
+    'newMovementCannotTargetClosedShiftButCommittedReplayStillSucceeds',
+    'nonImageAndMismatchedContentTypeAreRejectedWithoutAnyPersistentEffect',
+    'privateReceiptImageReturnsExactBytesOnlyToVerifiedScopedManagement',
+    'rawHeadersUnsupportedRolesAndDuplicateScopeCannotAccessCashbook',
+    'unsupportedFiltersFailAndEmptyWorkspaceUsesRealZeroBalances',
+}
+
 RECIPE_METHODS = {
     "productionRecipeRequiresYieldAndRejectsDirectAndIndirectCycles",
     "productionDepthAndFutureCyclesAreValidatedBeforePublish",
@@ -86,6 +102,10 @@ def verify(root, suite, task, started):
     for cls, required in RECEIPT_METHODS.get(task, {}).items():
         if any(occurrences.get((cls, method), 0) != 1 for method in required):
             raise ValueError("Required receipt acceptance methods missing")
+    if task == "cashflow-service:orderPaymentPostgresTest":
+        if any(occurrences.get(("com.bf.cashflow.CashbookPostgresTest", method), 0) != 1
+               for method in CASHBOOK_METHODS):
+            raise ValueError("Required cashbook acceptance methods missing or duplicated")
     return {"suite": suite, "task": task, "tests": total, "skipped": 0,
             "xml": [str(p.relative_to(root)) for p in files]}
 

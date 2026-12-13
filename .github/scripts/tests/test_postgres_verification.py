@@ -40,6 +40,8 @@ class RequiredXmlTests(unittest.TestCase):
     def valid(self, suite, task):
         for cls in verifier.TASKS[suite][task]:
             names = sorted(verifier.RECIPE_METHODS) if cls.endswith(".VersionedRecipeIntegrationTest") else verifier.RECEIPT_METHODS.get(task, {}).get(cls)
+            if cls.endswith(".CashbookPostgresTest"):
+                names = sorted(verifier.CASHBOOK_METHODS)
             self.xml(task, cls, names)
         return verifier.verify(self.root, suite, task, self.start)
 
@@ -160,6 +162,22 @@ class RequiredXmlTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         self.assertEqual(json.loads(result.stdout)["tests"], 1)
+
+    def test_each_cashbook_acceptance_method_cannot_be_omitted_or_duplicated(self):
+        task, cls = "cashflow-service:orderPaymentPostgresTest", "com.bf.cashflow.CashbookPostgresTest"
+        for name in verifier.CASHBOOK_METHODS:
+            for invalid in ([n for n in verifier.CASHBOOK_METHODS if n != name],
+                            sorted(verifier.CASHBOOK_METHODS) + [name]):
+                self.valid("cashflow-income", task)
+                self.xml(task, cls, invalid)
+                with self.assertRaisesRegex(ValueError, "cashbook acceptance"):
+                    verifier.verify(self.root, "cashflow-income", task, self.start)
+
+    def test_cashbook_required_methods_exist_in_actual_source(self):
+        path = ROOT / "cashflow-service/src/test/java/com/bf/cashflow/CashbookPostgresTest.java"
+        text = path.read_text(encoding="utf-8")
+        import re
+        self.assertEqual(set(re.findall(r"@Test\s+void (\w+)\(", text)), verifier.CASHBOOK_METHODS)
 
     def test_source_manifest_still_names_existing_classes_and_recipe_methods(self):
         for tasks in verifier.TASKS.values():

@@ -10,6 +10,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.bf.cashflow.cashbook.CashbookService;
+import com.bf.cashflow.cashbook.CashbookStore;
 import com.bf.common.multitenancy.TenantContextHolder;
 
 import org.junit.jupiter.api.AfterAll;
@@ -60,6 +62,9 @@ class CashShiftReadSecurityTest {
 
     @Value("${local.server.port}")
     int port;
+
+    @MockitoBean CashbookStore cashbookStore;
+    @MockitoBean CashbookService cashbookService;
 
     @MockitoBean private CashShiftStore shiftStore;
 
