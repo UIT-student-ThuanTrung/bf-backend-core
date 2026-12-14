@@ -183,6 +183,7 @@ class RoutingProvidersPostgresTest {
                         List.of(
                                 "orders",
                                 "order_table_epochs",
+                                "table_reservations",
                                 "order_outbox",
                                 "order_queue_counters")) {
                     root.execute("grant insert,update on " + schema + "." + name + " to " + role);
