@@ -1,8 +1,8 @@
 package com.bf.kitchen.service;
 
 import com.bf.common.exception.BadRequestException;
-import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.kitchen.repository.KitchenTicketItemRepository;
 import com.bf.kitchen.dto.request.CreatePrepAreaRequest;
 import com.bf.kitchen.dto.response.KitchenMetricsSummary;
 import com.bf.kitchen.dto.response.KitchenTicketItemResponse;
@@ -38,6 +38,9 @@ class KitchenTicketIntegrationTest {
 
     @Autowired
     private KitchenTicketService kitchenTicketService;
+
+    @Autowired
+    private KitchenTicketItemRepository itemRepository;
 
     @Autowired
     private PrepAreaService prepAreaService;
@@ -207,6 +210,30 @@ class KitchenTicketIntegrationTest {
         // Ticket cũng READY
         KitchenTicketResponse updatedTicket = kitchenTicketService.getTicketById(branchId, ticketId);
         assertThat(updatedTicket.getStatus()).isEqualTo(KitchenTicketStatus.READY);
+    }
+
+    @Test
+    void kitchenUndoCannotRestoreOrderCancellation() {
+        UUID line = UUID.randomUUID();
+        UUID order = UUID.randomUUID();
+        UUID ticket = UUID.randomUUID();
+        kitchenTicketService.receiveTicket(branchId, KitchenReceiveRequest.builder()
+                .eventId(UUID.randomUUID()).orderId(order).ticketId(ticket).prepAreaId(prepAreaId)
+                .items(List.of(KitchenReceiveItemDto.builder().orderItemId(line)
+                        .productName("Trà").variantId(UUID.randomUUID()).quantity(1).build()))
+                .build());
+        UUID part = kitchenTicketService.getTicketById(branchId, ticket).getItems().getFirst().getId();
+        var cancelled = itemRepository.findById(part).orElseThrow();
+        cancelled.setPreviousStatus(cancelled.getStatus());
+        cancelled.setStatus(KitchenItemStatus.CANCELLED);
+        cancelled.setCancelledAt(Instant.now());
+        cancelled.setLastStatusChangedAt(cancelled.getCancelledAt());
+        itemRepository.saveAndFlush(cancelled);
+
+        assertThatThrownBy(() -> kitchenTicketService.undoItemStatus(branchId, part, null, null))
+                .isInstanceOf(BadRequestException.class).hasMessageContaining("cancellations");
+        assertThat(kitchenTicketService.getTicketById(branchId, ticket).getItems().getFirst().getStatus())
+                .isEqualTo(KitchenItemStatus.CANCELLED);
     }
 
     @Test
@@ -447,8 +474,10 @@ class KitchenTicketIntegrationTest {
                 .ticketId(ticketId)
                 .prepAreaId(prepAreaId)
                 .items(List.of(
-                        KitchenReceiveItemDto.builder().orderItemId(item1Id).variantId(UUID.randomUUID()).productName("Món Nguội").quantity(1).build(),
-                        KitchenReceiveItemDto.builder().orderItemId(item2Id).variantId(UUID.randomUUID()).productName("Món Nấu").quantity(1).build()
+                        KitchenReceiveItemDto.builder().orderItemId(item1Id)
+                                .variantId(UUID.randomUUID()).productName("Món Nguội").quantity(1).build(),
+                        KitchenReceiveItemDto.builder().orderItemId(item2Id)
+                                .variantId(UUID.randomUUID()).productName("Món Nấu").quantity(1).build()
                 ))
                 .build();
 
@@ -476,7 +505,8 @@ class KitchenTicketIntegrationTest {
                 .ticketId(ticketId)
                 .prepAreaId(prepAreaId)
                 .items(List.of(
-                        KitchenReceiveItemDto.builder().orderItemId(item1Id).variantId(UUID.randomUUID()).productName("Món Ăn").quantity(1).build()
+                        KitchenReceiveItemDto.builder().orderItemId(item1Id)
+                                .variantId(UUID.randomUUID()).productName("Món Ăn").quantity(1).build()
                 ))
                 .build();
 
@@ -531,8 +561,10 @@ class KitchenTicketIntegrationTest {
                 .ticketId(ticketId)
                 .prepAreaId(prepAreaId)
                 .items(List.of(
-                        KitchenReceiveItemDto.builder().orderItemId(item1Id).variantId(UUID.randomUUID()).productName("Bánh 1").quantity(1).build(),
-                        KitchenReceiveItemDto.builder().orderItemId(item2Id).variantId(UUID.randomUUID()).productName("Bánh 2").quantity(1).build()
+                        KitchenReceiveItemDto.builder().orderItemId(item1Id)
+                                .variantId(UUID.randomUUID()).productName("Bánh 1").quantity(1).build(),
+                        KitchenReceiveItemDto.builder().orderItemId(item2Id)
+                                .variantId(UUID.randomUUID()).productName("Bánh 2").quantity(1).build()
                 ))
                 .build();
 

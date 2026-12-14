@@ -2,7 +2,9 @@ package com.bf.kitchen.repository;
 
 import com.bf.kitchen.entity.KitchenTicketItem;
 import com.bf.kitchen.entity.enums.KitchenItemStatus;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -11,6 +13,9 @@ import java.util.UUID;
 
 @Repository
 public interface KitchenTicketItemRepository extends JpaRepository<KitchenTicketItem, UUID> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    Optional<KitchenTicketItem> findForUndoByIdAndTenantIdAndBranchId(UUID id, UUID tenantId, UUID branchId);
 
     Optional<KitchenTicketItem> findByIdAndTenantIdAndBranchId(UUID id, UUID tenantId, UUID branchId);
 
