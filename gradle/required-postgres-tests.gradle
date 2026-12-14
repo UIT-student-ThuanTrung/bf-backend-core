@@ -1,7 +1,7 @@
 // Separate required tasks: ordinary tests retain their existing filters/semantics.
 def suites = [
     'inventory-service': ['postgresTest', 'INVENTORY', 'inventory_us40_test',
-                          ['com.bf.inventory.service.InventoryPostgresTest', 'com.bf.inventory.service.ReceiptDrawerPostgresTest']],
+                          ['com.bf.inventory.service.InventoryPostgresTest', 'com.bf.inventory.service.ReceiptDrawerPostgresTest', 'com.bf.inventory.service.InventoryActivityPostgresTest']],
     'auth-service': ['receiptApprovalPostgresTest', 'INVENTORY', 'inventory_us40_test',
                     ['com.bf.auth.ReceiptApprovalPostgresTest']],
     'cashflow-service': ['receiptExpensePostgresTest', 'INVENTORY', 'inventory_us40_test',

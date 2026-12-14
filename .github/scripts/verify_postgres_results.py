@@ -18,7 +18,7 @@ TASKS = {
     "order-cashflow": {"cashflow-service:orderCashflowPostgresTest": [
         "com.bf.cashflow.OrderCashflowPostgresTest"]},
     "inventory-receipts-recipe": {
-        "inventory-service:postgresTest": ["com.bf.inventory.service.InventoryPostgresTest", "com.bf.inventory.service.ReceiptDrawerPostgresTest"],
+        "inventory-service:postgresTest": ["com.bf.inventory.service.InventoryPostgresTest", "com.bf.inventory.service.ReceiptDrawerPostgresTest", "com.bf.inventory.service.InventoryActivityPostgresTest"],
         "auth-service:receiptApprovalPostgresTest": ["com.bf.auth.ReceiptApprovalPostgresTest"],
         "cashflow-service:receiptExpensePostgresTest": ["com.bf.cashflow.ReceiptExpensePostgresTest"],
         "recipe-service:postgresTest": ["com.bf.recipe.versioned.RecipePostgresMigrationTest",
@@ -69,7 +69,8 @@ RECEIPT_METHODS = {'auth-service:receiptApprovalPostgresTest': {'com.bf.auth.Rec
                                                                                           'approverLookupPagedMinimalResponseHasNoSecretsOrSideEffects',
                                                                                           'approverLookupRequiresScopeAndValidPagination',
                                                                                           'approverLookupRejectsBypassDatabaseRole']},
- 'inventory-service:postgresTest': {'com.bf.inventory.service.ReceiptDrawerPostgresTest': ['drawerSelectionAndRetryRemainBoundAfterClose','drawerIsolationAndMonotonicTransition','unallocatedCashOutboxBlocksDrawerAdmissionUntilDelivery'],
+ 'inventory-service:postgresTest': {'com.bf.inventory.service.InventoryActivityPostgresTest': ['ownerHistoryRetainsOnlyScopedSafeActivity','balanceHistoryUsesCommittedQuantitiesAndActor'],
+ 'com.bf.inventory.service.ReceiptDrawerPostgresTest': ['drawerSelectionAndRetryRemainBoundAfterClose','drawerIsolationAndMonotonicTransition','unallocatedCashOutboxBlocksDrawerAdmissionUntilDelivery'],
  'com.bf.inventory.service.InventoryPostgresTest': ['manualReceiptDraftDoesNotMutateStockAndConfirmationIsIdempotent',
                                                                                        'receiptImageAndBarcodeAreScopedAndRollbackDoesNotLeaveFiles',
                                                                                        'receiptWarningsRequireAcknowledgementAndScopedApprovalAboveFiftyPercent',
