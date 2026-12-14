@@ -38,7 +38,12 @@ public final class OrderApi {
                             format = "uuid")
                     UUID tableId,
             @NotNull Order.Source source,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Order.Type orderType) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Order.Type orderType,
+            @JsonInclude(JsonInclude.Include.NON_NULL) UUID reservationId) {
+        public Create(UUID orderId, UUID shiftId, UUID tableId, Order.Source source, Order.Type orderType) {
+            this(orderId, shiftId, tableId, source, orderType, null);
+        }
+
         public Create(UUID orderId, UUID shiftId, UUID tableId, Order.Source source) {
             this(orderId, shiftId, tableId, source, null);
         }
