@@ -23,6 +23,7 @@ public class ShiftApprovalPinService {
     }
 
     public enum Decision {
+        ITEM_CHANGE_VERIFIED,
         VARIANCE_VERIFIED,
         FORCE_CLOSE_VERIFIED,
         DENIED,
@@ -45,6 +46,15 @@ public class ShiftApprovalPinService {
             return Decision.DENIED;
         }
         return registeredPin(actor, pin, Decision.VARIANCE_VERIFIED);
+    }
+
+    // Only the PIN decision crosses this boundary. Order owns the one-time request.
+    @Transactional
+    public Decision verifyItemChange(UUID approver, UUID requester, String pin) {
+        if (requester == null || requester.equals(approver)) {
+            return Decision.DENIED;
+        }
+        return registeredPin(approver, pin, Decision.ITEM_CHANGE_VERIFIED);
     }
 
     private Decision registeredPin(UUID actor, String pin, Decision success) {

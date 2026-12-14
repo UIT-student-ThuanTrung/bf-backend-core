@@ -675,6 +675,29 @@ class ReceiptApprovalPostgresTest {
                 tenant);
     }
 
+    private Decision verifyItem(UUID caller, String pin) {
+        var pins = new ShiftApprovalPinService(service, jdbc, encoder);
+        return tx.execute(t -> pins.verifyItemChange(manager, caller, pin));
+    }
+
+    @Test
+    void itemChangeNeedsIndependentRegisteredBranchPinAndLocksAfterThreeFailures() {
+        shiftActor("MANAGER");
+        String assignment = "update " + schema + ".users set branch_id=? where id=?";
+        adminJdbc.update(assignment, branch, manager);
+        assertThat(verifyItem(requester, "1234")).isEqualTo(Decision.DENIED);
+        assertThat(enroll("9865").status()).isEqualTo(200);
+        assertThat(verifyItem(manager, "9865")).isEqualTo(Decision.DENIED);
+        assertThat(verifyItem(requester, "9865")).isEqualTo(Decision.ITEM_CHANGE_VERIFIED);
+        adminJdbc.update(assignment, null, manager);
+        assertThat(verifyItem(requester, "9865")).isEqualTo(Decision.DENIED);
+        adminJdbc.update(assignment, branch, manager);
+        for (int i = 0; i < 3; i++) {
+            assertThat(verifyItem(requester, "1111")).isEqualTo(Decision.DENIED);
+        }
+        assertThat(verifyItem(requester, "9865")).isEqualTo(Decision.LOCKED);
+    }
+
     private Decision verifyShift(UUID closer, String pin) {
         var pins = new ShiftApprovalPinService(service, jdbc, encoder);
         return tx.execute(t -> pins.verifyVariance(manager, closer, pin));

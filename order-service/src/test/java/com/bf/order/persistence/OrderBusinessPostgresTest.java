@@ -27,6 +27,7 @@ import com.bf.order.context.OrderJobExecutor;
 import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.EqualBills;
 import com.bf.order.domain.Order;
+import com.bf.order.domain.SentItemChange.Reason;
 import com.bf.order.domain.OrderFailure;
 import com.bf.order.domain.RecipeReferenceSet;
 import com.bf.order.domain.TakeawayPolicy;
@@ -94,6 +95,54 @@ import java.util.function.Supplier;
  */
 @Tag("order-postgres")
 class OrderBusinessPostgresTest {
+    private UUID consumeItemApproval(OrderScope user, UUID id, ItemApprovals.Binding binding) {
+        return as(user, () -> transactions.write(sql -> ItemApprovals.consume(sql, id, binding)));
+    }
+
+    @Test
+    void itemApprovalIsScopedBoundExpiresAndCanOnlyCommitOnce() {
+        var id = UUID.randomUUID();
+        var order = UUID.randomUUID();
+        var line = UUID.randomUUID();
+        var device = UUID.randomUUID();
+        var reviewer = UUID.randomUUID();
+        var reason = Reason.INPUT_ERROR;
+        var hash = "f".repeat(64);
+        var change = new ItemApprovals.Binding(order, 3, line, device, reason, hash);
+        assertThatThrownBy(() -> as(scope, () -> transactions.write(
+                sql -> ItemApprovals.issue(sql, id, actor, change))))
+                .hasMessage("INDEPENDENT_APPROVER_REQUIRED");
+        var permit = as(scope, () -> transactions.write(
+                sql -> ItemApprovals.issue(sql, id, reviewer, change)));
+        assertThat(permit.approvalId()).isEqualTo(id);
+        for (var mismatch : List.of(
+                new ItemApprovals.Binding(UUID.randomUUID(), 3, line, device, reason, hash),
+                new ItemApprovals.Binding(order, 4, line, device, reason, hash),
+                new ItemApprovals.Binding(order, 3, UUID.randomUUID(), device, reason, hash),
+                new ItemApprovals.Binding(order, 3, line, UUID.randomUUID(), reason, hash),
+                new ItemApprovals.Binding(order, 3, line, device, Reason.OTHER, hash),
+                new ItemApprovals.Binding(order, 3, line, device, reason, "e".repeat(64)))) {
+            assertThatThrownBy(() -> consumeItemApproval(scope, id, mismatch)).hasMessage("ITEM_APPROVAL_INVALID");
+        }
+        for (var other : List.of(
+                new OrderScope(UUID.randomUUID(), branch, actor, scope.role()),
+                new OrderScope(tenant, UUID.randomUUID(), actor, scope.role()),
+                new OrderScope(tenant, branch, reviewer, scope.role()))) {
+            assertThatThrownBy(() -> consumeItemApproval(other, id, change)).hasMessage("ITEM_APPROVAL_INVALID");
+        }
+        assertThatThrownBy(() -> as(scope, () -> transactions.write(sql -> {
+            ItemApprovals.consume(sql, id, change);
+            throw new IllegalStateException("rollback");
+        }))).hasMessage("rollback");
+        assertThat(consumeItemApproval(scope, id, change)).isEqualTo(reviewer);
+        assertThatThrownBy(() -> consumeItemApproval(scope, id, change)).hasMessage("ITEM_APPROVAL_INVALID");
+        var old = UUID.randomUUID();
+        as(scope, () -> transactions.write(sql -> ItemApprovals.issue(sql, old, reviewer, change)));
+        root.update("UPDATE " + schema + ".order_item_approvals SET approved_at=now()-interval '5 minutes'"
+                + " WHERE approval_id=?", old);
+        assertThatThrownBy(() -> consumeItemApproval(scope, old, change)).hasMessage("ITEM_APPROVAL_INVALID");
+    }
+
     @Test
     void tableReservationsProtectArrivalsAndPurgeContactsInBranchScope() {
         var bookings = app.getBean(TableReservations.class);
@@ -837,6 +886,8 @@ class OrderBusinessPostgresTest {
                 "GRANT SELECT,INSERT,UPDATE,DELETE ON " + schema + ".order_contacts TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_contact_audit TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_shift_seals TO " + role);
+        root.execute("GRANT SELECT,INSERT ON " + schema + ".order_item_approvals,"
+                + schema + ".order_item_approval_uses TO " + role);
         root.execute("GRANT SELECT ON " + schema + ".order_refunds TO " + role);
         root.execute("GRANT SELECT ON " + schema + ".order_vietqr_sessions,"
                 + schema + ".order_vietqr_requests TO " + role);
@@ -890,6 +941,10 @@ class OrderBusinessPostgresTest {
     void reset() {
         root.execute(
                 "TRUNCATE "
+                        + schema
+                        + ".order_item_approval_uses,"
+                        + schema
+                        + ".order_item_approvals,"
                         + schema
                         + ".order_outbox,"
                         + schema
@@ -1024,6 +1079,8 @@ class OrderBusinessPostgresTest {
                 schema);
         assertThat(protectedTables).containsExactlyInAnyOrder(
                 "orders",
+                "order_item_approvals",
+                "order_item_approval_uses",
                 "reservation_windows",
                 "table_reservations",
                 "order_table_epochs",
