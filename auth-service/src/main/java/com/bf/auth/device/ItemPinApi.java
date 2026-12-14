@@ -1,0 +1,25 @@
+package com.bf.auth.device;
+
+import com.bf.auth.service.ShiftApprovalPinService;
+
+import java.util.UUID;
+
+public final class ItemPinApi {
+    private ItemPinApi() {}
+
+    public record Check(UUID requestId, UUID deviceId, UUID approverId, String pin) {
+        @Override
+        public String toString() {
+            return "Item PIN check";
+        }
+    }
+
+    public record Result(
+            UUID requestId,
+            UUID tenantId,
+            UUID branchId,
+            UUID deviceId,
+            UUID requesterId,
+            UUID approverId,
+            ShiftApprovalPinService.Decision decision) {}
+}

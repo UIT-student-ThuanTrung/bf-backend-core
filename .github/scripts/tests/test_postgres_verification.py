@@ -43,7 +43,8 @@ class RequiredXmlTests(unittest.TestCase):
             if cls.endswith(".VietQrOrderPostgresTest"):
                 names = ["revokedCounterRequiresManagerReviewAtAnotherActivePos"]
             if cls.endswith(".OrderBusinessPostgresTest"):
-                names = ["closingBlocksOnDraftAndSerializesLateCreatesPerBranch"]
+                names = ["closingBlocksOnDraftAndSerializesLateCreatesPerBranch",
+                         "itemApprovalIsScopedBoundExpiresAndCanOnlyCommitOnce"]
             if cls.endswith(".CashbookPostgresTest"):
                 names = sorted(verifier.CASHBOOK_METHODS)
             self.xml(task, cls, names)
