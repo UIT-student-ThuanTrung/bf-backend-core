@@ -1,5 +1,7 @@
 package com.bf.order.persistence;
 
+import java.time.temporal.ChronoUnit;
+import com.bf.order.service.TableReservations;
 import java.util.concurrent.CyclicBarrier;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -92,6 +94,55 @@ import java.util.function.Supplier;
  */
 @Tag("order-postgres")
 class OrderBusinessPostgresTest {
+    @Test
+    void tableReservationsProtectArrivalsAndPurgeContactsInBranchScope() {
+        var bookings = app.getBean(TableReservations.class);
+        var table = UUID.randomUUID();
+        var now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+        var manager = role(OrderScope.Role.MANAGER);
+        var waiter = role(OrderScope.Role.WAITER);
+        var config = new TableReservations.ReservationWindow(10, 15);
+        assertThatThrownBy(() -> as(scope, () -> bookings.configure(config))).hasMessage("FORBIDDEN");
+        as(manager, () -> bookings.configure(config));
+        var request = new TableReservations.ReserveTable(
+                UUID.randomUUID(), table, now.plusSeconds(300), 3, "QA guest", "0900000000");
+        var held = as(waiter, () -> bookings.reserve(request));
+        assertThat(held.holding()).isTrue();
+        assertThat(as(waiter, () -> bookings.reserve(request))).isEqualTo(held);
+        var other = new OrderScope(tenant, UUID.randomUUID(), actor, OrderScope.Role.WAITER);
+        assertThat(as(other, bookings::list)).isEmpty();
+        assertThatThrownBy(() -> as(other, () -> bookings.detail(held.reservationId())))
+                .hasMessage("RESERVATION_NOT_FOUND");
+        assertThatThrownBy(() -> as(manager, () -> bookings.detail(held.reservationId()))).hasMessage("FORBIDDEN");
+        assertThatThrownBy(() -> create(table)).hasMessage("TABLE_RESERVED");
+        assertThatThrownBy(() -> as(scope, () -> bookings.reserve(
+                new TableReservations.ReserveTable(UUID.randomUUID(), table,
+                        now.plusSeconds(500), 1, "QA", "0900000000")))).hasMessage("RESERVATION_OVERLAP");
+        var input = new Create(UUID.randomUUID(), shift, table, Order.Source.POS, Order.Type.DINE_IN, held.reservationId());
+        var key = UUID.randomUUID().toString();
+        var arrived = as(scope, () -> service.create(key, input));
+        assertThat(as(scope, () -> service.create(key, input)).order().orderId()).isEqualTo(arrived.order().orderId());
+        assertThat(as(scope, bookings::list)).doesNotContain(held);
+        var next = as(scope, () -> bookings.reserve(new TableReservations.ReserveTable(
+                UUID.randomUUID(), table, now.plusSeconds(400), 1, "QA", "0900000000")));
+        assertThat(next.occupied()).isTrue();
+        as(waiter, () -> {
+            bookings.cancel(next.reservationId());
+            return true;
+        });
+        var later = as(scope, () -> bookings.reserve(new TableReservations.ReserveTable(
+                UUID.randomUUID(), table, now.plusSeconds(6000), 1, "QA", "0900000000")));
+        assertThat(later.holding()).isFalse();
+        as(scope, () -> transactions.write(sql -> sql.update("""
+                UPDATE table_reservations SET appointment=appointment-interval '1 day',
+                starts_at=starts_at-interval '1 day', ends_at=ends_at-interval '1 day' WHERE reservation_id=?
+                """, later.reservationId())));
+        bookings.expire();
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema +
+                ".table_reservations WHERE table_id=? AND state<>'HELD' AND guest_name IS NULL AND phone IS NULL",
+                Integer.class, table)).isEqualTo(3);
+    }
+
     @Test
     void fullPaymentHttpPreservesClaimAndCommittedTableProjection() throws Exception {
         var table = UUID.randomUUID();
@@ -762,6 +813,10 @@ class OrderBusinessPostgresTest {
                         + schema
                         + ".orders,"
                         + schema
+                        + ".reservation_windows,"
+                        + schema
+                        + ".table_reservations,"
+                        + schema
                         + ".order_table_epochs,"
                         + schema
                         + ".order_outbox TO "
@@ -866,6 +921,10 @@ class OrderBusinessPostgresTest {
                         + schema
                         + ".orders,"
                         + schema
+                        + ".reservation_windows,"
+                        + schema
+                        + ".table_reservations,"
+                        + schema
                         + ".order_table_epochs,"
                         + schema
                         + ".order_queue_counters,"
@@ -965,6 +1024,8 @@ class OrderBusinessPostgresTest {
                 schema);
         assertThat(protectedTables).containsExactlyInAnyOrder(
                 "orders",
+                "reservation_windows",
+                "table_reservations",
                 "order_table_epochs",
                 "order_items",
                 "order_send_batches",

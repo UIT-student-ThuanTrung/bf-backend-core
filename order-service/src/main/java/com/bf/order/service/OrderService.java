@@ -173,6 +173,7 @@ public class OrderService {
                     if (repeated != null) {
                         return repeated;
                     }
+                    TableReservations.claim(sql, input.tableId(), input.reservationId());
                     var stored = repository.create(order, policy);
                     tableEvent(sql, stored, null);
                     return remember(sql, key, hash, new Result(View.of(stored), null));
@@ -836,6 +837,7 @@ public class OrderService {
 
                     OrderShiftSeal.requireWritable(sql, stored.order().shiftId());
                     requireVersion(repository.load(sql, id, true), version);
+                    TableReservations.claim(sql, input.targetTableId(), null);
                     long oldEpoch =
                             sql.queryForObject(
                                     "UPDATE order_table_epochs SET epoch=epoch+1 WHERE tenant_id=?"
@@ -968,6 +970,9 @@ public class OrderService {
                     return repeated;
                 }
                 OrderShiftSeal.requireWritable(sql, order.shiftId());
+                if (creating) {
+                    TableReservations.claim(sql, table, null);
+                }
                 if (!creating && targetId.compareTo(id) < 0) {
                     requireVersion(repository.load(sql, targetId, true), existing.version());
                 }
