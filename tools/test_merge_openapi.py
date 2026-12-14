@@ -21,10 +21,13 @@ class MergeOpenApiTest(unittest.TestCase):
         paths = kitchen['paths']
         paths[order] = copy.deepcopy(paths[tickets])
         paths[order]['get']['operationId'] = 'forOrder'
+        detail = tickets + '/{ticketId}'
+        paths[detail] = copy.deepcopy(paths[tickets])
+        paths[detail]['get']['operationId'] = 'detail'
         paths[tickets]['post'] = {}
         paths[tickets + '/{id}/serve'] = {'post': {}}
         result, excluded = merge({'kitchen': kitchen})
-        self.assertEqual(set(result['paths']), {tickets, order})
+        self.assertEqual(set(result['paths']), {tickets, order, detail})
         self.assertEqual(list(result['paths'][tickets]), ['get'])
         self.assertEqual(result['paths'][order]['get']['operationId'], 'Kitchen_forOrder')
         self.assertEqual(excluded['kitchen'], [tickets + '/{id}/serve'])

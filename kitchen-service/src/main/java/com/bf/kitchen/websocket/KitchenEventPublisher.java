@@ -115,6 +115,12 @@ public class KitchenEventPublisher {
         // 2. Phân luồng sự kiện vòng đời phiếu bếp (NEW_TICKET, ITEM_STATUS_CHANGED, ITEM_CANCELLED, ITEM_MODIFIED, TABLE_MOVED...)
         String branchKitchenTopic = String.format("/topic/tenants/%s/branches/%s/kitchen", tenantId, branchId);
         sendToTopic(branchKitchenTopic, event, "branch kitchen topic");
+        // No order, table or item data on the waiter channel. Clients re-read authorized tickets.
+        try {
+            messagingTemplate.convertAndSend(branchKitchenTopic + "/refresh", "refresh");
+        } catch (RuntimeException failure) {
+            log.warn("Waiter refresh unavailable for branch {}", branchId);
+        }
 
         // Gửi tới prep-area topic riêng nếu phiếu/món thuộc một khu vực chế biến cụ thể (US-10)
         if (event.getPrepAreaId() != null) {

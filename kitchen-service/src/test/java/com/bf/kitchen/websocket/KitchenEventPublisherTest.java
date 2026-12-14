@@ -13,7 +13,9 @@ import java.util.UUID;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 @ExtendWith(MockitoExtension.class)
 class KitchenEventPublisherTest {
@@ -80,12 +82,13 @@ class KitchenEventPublisherTest {
 
         verify(messagingTemplate, times(1)).convertAndSend(eq(kitchenTopic), eq(event));
         verify(messagingTemplate, times(1)).convertAndSend(eq(prepAreaTopic), eq(event));
+        verify(messagingTemplate).convertAndSend(kitchenTopic + "/refresh", "refresh");
         verify(messagingTemplate, never()).convertAndSend(eq(dishesTopic), any(Object.class));
     }
 
     @Test
-    @DisplayName("Ticket lifecycle event without prepAreaId should publish only to kitchen topic")
-    void publishEvent_ticketEventWithoutPrepArea_shouldRouteOnlyToKitchen() {
+    @DisplayName("Ticket lifecycle event without prepAreaId should publish kitchen data and a data-free refresh")
+    void publishEvent_ticketEventWithoutPrepArea_shouldRouteToKitchenAndSignalRefresh() {
         KitchenRealtimeEvent event = KitchenRealtimeEvent.builder()
                 .eventType("TICKET_SERVED")
                 .tenantId(tenantId)
@@ -99,6 +102,7 @@ class KitchenEventPublisherTest {
         String kitchenTopic = String.format("/topic/tenants/%s/branches/%s/kitchen", tenantId, branchId);
 
         verify(messagingTemplate, times(1)).convertAndSend(eq(kitchenTopic), eq(event));
-        verify(messagingTemplate, times(1)).convertAndSend(anyString(), any(Object.class));
+        verify(messagingTemplate).convertAndSend(kitchenTopic + "/refresh", "refresh");
+        verify(messagingTemplate, times(2)).convertAndSend(anyString(), any(Object.class));
     }
 }

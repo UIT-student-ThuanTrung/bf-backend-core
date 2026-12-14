@@ -18,6 +18,8 @@ import com.bf.kitchen.client.OrderIntegrationClient;
 import com.bf.kitchen.dto.request.MoveTableKitchenDto;
 import com.bf.kitchen.entity.KitchenTicket;
 import com.bf.kitchen.entity.PrepArea;
+import com.bf.kitchen.print.entity.BranchPrinter;
+import com.bf.kitchen.print.enums.PrinterRole;
 import com.bf.kitchen.internal.controller.InternalKitchenReceiverController;
 import com.bf.kitchen.mapper.KitchenTicketMapper;
 import com.bf.kitchen.repository.KitchenInboxRepository;
@@ -89,7 +91,9 @@ import javax.sql.DataSource;
  * Actual Spring/security/H2 commit proof; PostgreSQL concurrency and real HTTP are verified
  * separately by provider gates.
  */
-@SpringBootTest(properties = {"spring.jpa.open-in-view=false", "spring.jpa.show-sql=false"})
+@SpringBootTest(properties = {
+        "kitchen.auto-print.printers=00000000-0000-0007-0000-000000000003",
+        "spring.jpa.open-in-view=false", "spring.jpa.show-sql=false"})
 @ActiveProfiles("test")
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 class KitchenReceiveTransactionIntegrationTest {
@@ -100,6 +104,49 @@ class KitchenReceiveTransactionIntegrationTest {
     private static final String LEGACY = "ar15-order-test-only";
 
     @Autowired WebApplicationContext context;
+
+    private boolean failPrinting;
+    private static final UUID PRINTER = new UUID(7, 3);
+
+    @Test
+    void confirmedTicketPrintsOnceOnlyForEnabledAreaAndOnlyAfterCommit() throws Exception {
+        TenantContextHolder.setTenantId(TENANT);
+        TenantContextHolder.setBranchId(BRANCH);
+        new TransactionTemplate(transactionManager).executeWithoutResult(tx -> {
+            var printer = BranchPrinter.builder()
+                    .tenantId(TENANT).branchId(BRANCH).prepAreaId(area)
+                    .name("Kitchen fixture").role(PrinterRole.KITCHEN).build();
+            entities.persist(printer);
+            entities.flush();
+            jdbc.update("update branch_printers set id=? where id=?", PRINTER, printer.getId());
+        });
+        TenantContextHolder.clear();
+        var body = body(false);
+        UUID event = UUID.fromString(body.path("eventId").asText());
+        UUID ticket = UUID.fromString(body.path("ticketId").asText());
+        assertAck(mvc.perform(request(body, TOKEN)).andReturn(), event);
+        assertAck(mvc.perform(request(body, TOKEN)).andReturn(), event);
+        String query = "select reference_id from print_jobs where printer_id=?";
+        assertThat(jdbc.queryForList(query, UUID.class, PRINTER)).containsExactly(ticket);
+        var rejected = body(false);
+        abortCommit = true;
+        mvc.perform(request(rejected, TOKEN)).andReturn();
+        abortCommit = false;
+        assertThat(jdbc.queryForList(query, UUID.class, PRINTER)).containsExactly(ticket);
+        failPrinting = true;
+        var failed = body(false);
+        UUID failedEvent = UUID.fromString(failed.path("eventId").asText());
+        assertAck(mvc.perform(request(failed, TOKEN)).andReturn(), failedEvent);
+        failPrinting = false;
+        assertAck(mvc.perform(request(failed, TOKEN)).andReturn(), failedEvent);
+        assertThat(jdbc.queryForList(query, UUID.class, PRINTER)).containsExactly(ticket);
+        jdbc.update("update branch_printers set is_active=false where id=?", PRINTER);
+        var later = body(false);
+        assertAck(mvc.perform(request(later, TOKEN)).andReturn(),
+                UUID.fromString(later.path("eventId").asText()));
+        assertThat(jdbc.queryForList(query, UUID.class, PRINTER)).containsExactly(ticket);
+    }
+
     @Autowired EntityManager entities;
     @Autowired DataSource dataSource;
     @Autowired JdbcTemplate jdbc;
@@ -234,6 +281,12 @@ class KitchenReceiveTransactionIntegrationTest {
         doAnswer(
                         call -> {
                             KitchenRealtimeEvent event = call.getArgument(0);
+                            if (event.getPrintJobId() != null) {
+                                if (failPrinting) {
+                                    throw new IllegalStateException("simulated print failure");
+                                }
+                                return null;
+                            }
                             UUID id =
                                     jdbc.queryForObject(
                                             "select event_id from kitchen_tickets where id=?",
