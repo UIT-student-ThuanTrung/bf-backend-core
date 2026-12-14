@@ -132,6 +132,10 @@ def verify(root, suite, task, started):
             "com.bf.order.persistence.OrderBusinessPostgresTest",
             "itemApprovalIsScopedBoundExpiresAndCanOnlyCommitOnce"), 0) != 1:
         raise ValueError("Required sent item approval acceptance missing or duplicated")
+    if task == "order-service:tenantIsolationTest" and occurrences.get((
+            "com.bf.order.persistence.OrderBusinessPostgresTest",
+            "cancellationReportReadsCommittedScopeAndHidesLegacyReasons"), 0) != 1:
+        raise ValueError("Required cancellation report acceptance missing or duplicated")
     if task == "cashflow-service:orderPaymentPostgresTest":
         if any(occurrences.get(("com.bf.cashflow.CashbookPostgresTest", method), 0) != 1
                for method in CASHBOOK_METHODS):

@@ -56,6 +56,7 @@ public class OrderSecurity {
                         .requestMatchers("/api/v1/orders/*/refund").hasAnyRole("MANAGER", "OWNER")
                         .requestMatchers("/api/v1/orders/*/discounts").hasAnyRole("CASHIER", "MANAGER", "OWNER")
                         .requestMatchers("/api/v1/orders/*/service-fee").hasAnyRole("CASHIER", "MANAGER", "OWNER")
+                        .requestMatchers(HttpMethod.GET, "/api/v1/orders/cancellations").hasRole("OWNER")
                         .requestMatchers("/api/v1/orders", "/api/v1/orders/**")
                                 .hasAnyRole("OWNER", "MANAGER", "CASHIER", "WAITER")
                         .anyRequest().denyAll())
