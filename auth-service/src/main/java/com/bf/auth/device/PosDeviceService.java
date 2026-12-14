@@ -119,6 +119,15 @@ public class PosDeviceService {
     }
 
     PosDeviceApi.Scope scope(String authorization, String method, String path) {
+        return verifiedScope(authorization, method, path, Set.of("OWNER", "MANAGER", "CASHIER"));
+    }
+
+    PosDeviceApi.Scope sessionPolicyReader(String authorization) {
+        return verifiedScope(authorization, "GET", StaffSessionPolicy.PATH,
+                Set.of("OWNER", "MANAGER", "CASHIER", "WAITER", "KITCHEN", "STOREKEEPER"));
+    }
+
+    private PosDeviceApi.Scope verifiedScope(String authorization, String method, String path, Set<String> roles) {
         if (authorization == null || !authorization.regionMatches(true, 0, "Bearer ", 0, 7)) {
             throw new IdentityOperationException(401, "POS_DEVICE_IDENTITY_INVALID");
         }
@@ -129,7 +138,7 @@ public class PosDeviceService {
             var c = SignedJWT.parse(token).getJWTClaimsSet();
             String role = c.getStringClaim("role");
             if (!"STAFF".equals(c.getStringClaim("access_profile"))
-                    || !Set.of("OWNER", "MANAGER", "CASHIER").contains(role)
+                    || !roles.contains(role)
                     || Boolean.TRUE.equals(c.getBooleanClaim("is_support_access"))
                     || Boolean.TRUE.equals(c.getBooleanClaim("is_platform_admin"))) {
                 throw new IdentityOperationException(403, "POS_DEVICE_PROFILE_FORBIDDEN");
