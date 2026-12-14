@@ -1668,6 +1668,9 @@ class RoutingProvidersPostgresTest {
         }
         assertThat(ticket.path("items").get(0).path("status").asText()).isEqualTo("DONE");
         assertThat(ticket.path("items").get(0).path("productName").asText()).isNotBlank();
+        var configuration = kitchenCall("/waiter-push", null, "WAITER");
+        assertThat(configuration.has("enabled")).isTrue();
+        assertThat(configuration.has("privateKey")).isFalse();
         var detail = kitchenCall("/tickets/" + ticket.path("id").asText(), null, "WAITER");
         assertThat(detail.path("items")).isEqualTo(ticket.path("items"));
         assertThat(detail.path("batchId")).isEqualTo(sale.path("batches").get(0).path("batchId"));

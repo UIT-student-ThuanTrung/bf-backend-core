@@ -1,5 +1,6 @@
 package com.bf.kitchen.websocket;
 
+import com.bf.kitchen.push.WaiterPush;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -58,6 +59,13 @@ public class KitchenEventPublisher {
         });
     }
 
+    private WaiterPush waiterPush;
+
+    @Autowired(required = false)
+    void configureWaiterPush(WaiterPush push) {
+        waiterPush = push;
+    }
+
     public void publishEvent(KitchenRealtimeEvent event) {
         if (event == null || event.getTenantId() == null || event.getBranchId() == null) {
             log.warn("[KITCHEN WS PUBLISH] Missing tenantId or branchId in event");
@@ -65,6 +73,16 @@ public class KitchenEventPublisher {
         }
 
         // Luôn phân phối trực tiếp tới SimpleBroker cục bộ cho các kết nối hiện tại
+        if (waiterPush != null && waiterPush.enabled() && "ITEM_STATUS_CHANGED".equals(event.getEventType())
+                && "DONE".equals(event.getStatus()) && TransactionSynchronizationManager.isActualTransactionActive()) {
+            afterCommit(() -> {
+                try {
+                    waiterPush.completed(event);
+                } catch (RuntimeException unavailable) {
+                    log.warn("Push unavailable for completed kitchen item");
+                }
+            });
+        }
         deliverLocally(event);
 
         // NFR-11: Nếu Redis Pub/Sub được bật và sẵn sàng, fan-out tới các instance kitchen-service khác

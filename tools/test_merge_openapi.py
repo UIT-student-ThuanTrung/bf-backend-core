@@ -14,6 +14,15 @@ def document(path, schema_type='string'):
 
 
 class MergeOpenApiTest(unittest.TestCase):
+    def test_waiter_notification_settings_are_limited_to_read_and_replace(self):
+        path = '/api/v1/kitchen/waiter-push'
+        kitchen = document(path)
+        kitchen['paths'][path]['put'] = copy.deepcopy(kitchen['paths'][path]['get'])
+        kitchen['paths'][path]['put']['operationId'] = 'optIn'
+        kitchen['paths'][path]['post'] = {}
+        result, _ = merge({'kitchen': kitchen})
+        self.assertEqual(set(result['paths'][path]), {'get', 'put'})
+
     def test_kitchen_only_exposes_approved_reads(self):
         tickets = '/api/v1/kitchen/tickets'
         order = '/api/v1/kitchen/orders/{orderId}/tickets'
