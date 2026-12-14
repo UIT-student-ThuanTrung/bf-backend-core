@@ -956,6 +956,11 @@ class RoutingProvidersPostgresTest {
 
     static HttpResponse<String> orderCall(
             String method, String path, Object body, int version, String key) throws Exception {
+        return orderCall(method, path, body, version, key, "CASHIER");
+    }
+
+    static HttpResponse<String> orderCall(
+            String method, String path, Object body, int version, String key, String role) throws Exception {
         var request =
                 HttpRequest.newBuilder(URI.create(order.base() + "/api/v1/orders" + path))
                         .timeout(Duration.ofSeconds(20))
@@ -964,7 +969,7 @@ class RoutingProvidersPostgresTest {
                         .header("X-Tenant-Id", TENANT.toString())
                         .header("X-Branch-Id", BRANCH.toString())
                         .header("X-User-Id", ACTOR.toString())
-                        .header("X-User-Role", "CASHIER")
+                        .header("X-User-Role", role)
                         .header("Idempotency-Key", key)
                         .header("If-Match", "\"" + version + "\"");
         return HTTP.send(
@@ -1623,7 +1628,58 @@ class RoutingProvidersPostgresTest {
 
     private static final UUID PREP_ACTOR = UUID.randomUUID();
 
+    @Test
+    void waiterSeesOnlyConfirmedReadyLineForDiningTable() throws Exception {
+        UUID id = UUID.randomUUID();
+        UUID table = UUID.randomUUID();
+        String path = "/" + id;
+        data(orderCall("POST", "", Map.of("orderId", id, "shiftId", SHIFT,
+                "tableId", table, "source", "WAITER_TABLET"), 0, UUID.randomUUID().toString(), "WAITER"), 201);
+        var added = data(orderCall("POST", path + "/items", item(), 0,
+                UUID.randomUUID().toString(), "WAITER"), 200).path("order");
+        String line = added.path("items").get(0).path("orderItemId").asText();
+        String key = UUID.randomUUID().toString();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            data(orderCall("POST", path + "/send-to-kitchen", Map.of("orderItemIds", List.of(line)),
+                    added.path("version").asInt(), key, "WAITER"), 202);
+        }
+        await(() -> kitchen.root.queryForObject("select count(*) from " + kitchen.schema
+                + ".kitchen_tickets where order_id=?", Integer.class, id) == 1, 20, "waiter dining ticket");
+        String tickets = "/orders/" + id + "/tickets";
+        var first = kitchenCall(tickets, null, "WAITER").get(0);
+        String update = "/items/" + first.path("items").get(0).path("id").asText() + "/status";
+        kitchen.root.update("insert into " + kitchen.schema
+                + ".staff_prep_area_assignments(tenant_id,branch_id,user_id,prep_area_id) values(?,?,?,?)",
+                TENANT, BRANCH, PREP_ACTOR, productArea);
+        kitchenCall(update, "IN_PROGRESS");
+        assertThat(kitchenCall(tickets, null, "WAITER").get(0).path("items").get(0)
+                .path("status").asText()).isEqualTo("IN_PROGRESS");
+        kitchenCall(update, "DONE");
+        var ready = kitchenCall(tickets, null, "WAITER");
+        assertThat(ready.size()).isOne();
+        var ticket = ready.get(0);
+        var sale = data(orderCall("GET", path, null, 0, UUID.randomUUID().toString(), "WAITER"), 200);
+        for (var view : List.of(ticket, sale)) {
+            assertThat(view.path("tenantId").asText()).isEqualTo(TENANT.toString());
+            assertThat(view.path("branchId").asText()).isEqualTo(BRANCH.toString());
+            assertThat(view.path("tableId").asText()).isEqualTo(table.toString());
+            assertThat(view.path("orderId").asText()).isEqualTo(id.toString());
+            assertThat(view.path("items").get(0).path("orderItemId").asText()).isEqualTo(line);
+        }
+        assertThat(ticket.path("items").get(0).path("status").asText()).isEqualTo("DONE");
+        assertThat(ticket.path("items").get(0).path("productName").asText()).isNotBlank();
+        var detail = kitchenCall("/tickets/" + ticket.path("id").asText(), null, "WAITER");
+        assertThat(detail.path("items")).isEqualTo(ticket.path("items"));
+        assertThat(detail.path("batchId")).isEqualTo(sale.path("batches").get(0).path("batchId"));
+        assertThat(sale.path("batches").get(0).path("parts").get(0).path("ticketId").asText())
+                .isEqualTo(ticket.path("id").asText());
+    }
+
     private JsonNode kitchenCall(String path, String status) throws Exception {
+        return kitchenCall(path, status, "CASHIER");
+    }
+
+    private JsonNode kitchenCall(String path, String status, String reader) throws Exception {
         var request = HttpRequest.newBuilder(URI.create(kitchen.base() + "/api/v1/kitchen" + path))
                 .timeout(Duration.ofSeconds(20))
                 .header("Content-Type", "application/json")
@@ -1631,7 +1687,7 @@ class RoutingProvidersPostgresTest {
                 .header("X-Tenant-Id", TENANT.toString())
                 .header("X-Branch-Id", BRANCH.toString())
                 .header("X-User-Id", (status == null ? ACTOR : PREP_ACTOR).toString())
-                .header("X-User-Role", status == null ? "CASHIER" : "KITCHEN");
+                .header("X-User-Role", status == null ? reader : "KITCHEN");
         if (status != null) {
             request.method("PATCH", HttpRequest.BodyPublishers.ofString(
                     JSON.writeValueAsString(Map.of("targetStatus", status))));

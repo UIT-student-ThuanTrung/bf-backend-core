@@ -110,6 +110,13 @@ public class KitchenTicketReceiveService {
         }
     }
 
+    private ConfirmedTicketPrinting printing;
+
+    @Autowired(required = false)
+    void configurePrinting(ConfirmedTicketPrinting printing) {
+        this.printing = printing;
+    }
+
     private final KitchenTicketRepository ticketRepository;
     private final KitchenInboxRepository inboxRepository;
     private final PrepAreaRepository prepAreaRepository;
@@ -465,6 +472,12 @@ public class KitchenTicketReceiveService {
                         .build();
 
         inboxRepository.save(inbox);
+
+        if (printing != null && TransactionSynchronizationManager.isActualTransactionActive()) {
+            UUID areaId = prepArea.getId();
+            KitchenEventPublisher.afterCommit(
+                    () -> printing.enqueue(tenantId, branchId, areaId, ticketId));
+        }
 
         if (eventPublisher != null) {
             KitchenTicketResponse ticketSnapshot =

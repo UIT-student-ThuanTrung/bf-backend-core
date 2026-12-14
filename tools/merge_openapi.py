@@ -15,7 +15,7 @@ ROUTES = {
     'table': ('/api/v1/tables', '/api/v1/areas'),
     'order': ('/api/v1/orders',),
     'cashflow': ('/api/v1/cashbook',),
-    'kitchen': ('/api/v1/kitchen/tickets', '/api/v1/kitchen/orders/{orderId}/tickets'),
+    'kitchen': ('/api/v1/kitchen/tickets', '/api/v1/kitchen/tickets/{ticketId}', '/api/v1/kitchen/orders/{orderId}/tickets'),
 }
 
 
