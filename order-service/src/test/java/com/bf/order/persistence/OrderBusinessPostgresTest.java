@@ -218,6 +218,19 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void waiterCannotCancelSentItemsEvenBeforeKitchenProgressReachesOrder() throws Exception {
+        var order = send(add(create(UUID.randomUUID()))).order();
+        var itemId = order.items().getFirst().orderItemId();
+        int outbox = count("order_outbox");
+        var denied = lifecycleHttp(order.orderId(), "items/" + itemId + "/cancel",
+                order.version(), "waiter-cancel", new CancelItemInput("CUSTOMER_REQUEST"),
+                role(OrderScope.Role.WAITER));
+        assertThat(denied.statusCode()).isEqualTo(403);
+        assertThat(count("order_outbox")).isEqualTo(outbox);
+        assertThat(as(scope, () -> repository.get(order.orderId()).version())).isEqualTo(order.version());
+    }
+
+    @Test
     void sentLinesMoveAndMergeWithoutNewProductionPartsOrCharges() throws Exception {
         var ready = send(add(add(create(UUID.randomUUID()))));
         var original = ready.order();

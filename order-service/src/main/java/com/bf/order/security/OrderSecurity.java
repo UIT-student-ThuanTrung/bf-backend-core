@@ -50,6 +50,9 @@ public class OrderSecurity {
                                 .hasAnyRole("CASHIER", "MANAGER", "OWNER")
                         .requestMatchers("/api/v1/orders/*/contact").hasAnyRole("CASHIER", "MANAGER")
                         .requestMatchers("/api/v1/orders/*/pay").hasAnyRole("CASHIER", "MANAGER", "OWNER")
+                        // UC-13 cancellation is distinct from removing an unsent draft item.
+                        .requestMatchers("/api/v1/orders/*/items/*/cancel")
+                                .hasAnyRole("CASHIER", "MANAGER", "OWNER")
                         .requestMatchers("/api/v1/orders/*/refund").hasAnyRole("MANAGER", "OWNER")
                         .requestMatchers("/api/v1/orders/*/discounts").hasAnyRole("CASHIER", "MANAGER", "OWNER")
                         .requestMatchers("/api/v1/orders/*/service-fee").hasAnyRole("CASHIER", "MANAGER", "OWNER")
