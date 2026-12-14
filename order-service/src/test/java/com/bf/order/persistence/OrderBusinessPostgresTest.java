@@ -38,6 +38,7 @@ import com.bf.order.service.OrderContactAuthorities;
 import com.bf.order.service.OrderContactService;
 import com.bf.order.service.OrderContactWindow;
 import com.bf.order.service.OrderOutbox;
+import com.bf.order.service.CancellationReport;
 import com.bf.order.service.OrderService;
 import com.bf.order.service.VietQrPaymentService;
 import com.zaxxer.hikari.HikariConfig;
@@ -95,6 +96,34 @@ import java.util.function.Supplier;
  */
 @Tag("order-postgres")
 class OrderBusinessPostgresTest {
+    @Test
+    void cancellationReportReadsCommittedScopeAndHidesLegacyReasons() {
+        var report = new CancellationReport(transactions);
+        var owner = role(OrderScope.Role.OWNER);
+        for (String code : List.of("INPUT_ERROR", "legacy free text")) {
+            var sent = send(add(create(UUID.randomUUID()))).order();
+            var line = sent.items().getFirst().orderItemId();
+            var key = UUID.randomUUID().toString();
+            var input = new CancelItemInput(code);
+            as(scope, () -> service.cancelItem(sent.orderId(), line, sent.version(), key, input));
+            as(scope, () -> service.cancelItem(sent.orderId(), line, sent.version(), key, input));
+        }
+        var page = as(owner, () -> report.list(actor, null, null, null, 0));
+        assertThat(page.entries()).hasSize(2);
+        assertThat(page.entries()).extracting(CancellationReport.CancelledLine::reason)
+                .containsExactlyInAnyOrder(Reason.INPUT_ERROR, null);
+        assertThat(page.toString()).doesNotContain("legacy free text");
+        assertThat(as(owner, () -> report.list(actor, Reason.INPUT_ERROR, null, null, 0)).entries()).hasSize(1);
+        assertThat(as(owner, () -> report.list(UUID.randomUUID(), null, null, null, 0)).entries()).isEmpty();
+        assertThat(as(owner, () -> report.list(null, null, null, Instant.EPOCH, 0)).entries()).isEmpty();
+        assertThatThrownBy(() -> as(scope, () -> report.list(null, null, null, null, 0))).hasMessage("OWNER_REQUIRED");
+        for (var other : List.of(
+                new OrderScope(UUID.randomUUID(), branch, actor, owner.role()),
+                new OrderScope(tenant, UUID.randomUUID(), actor, owner.role()))) {
+            assertThat(as(other, () -> report.list(null, null, null, null, 0)).entries()).isEmpty();
+        }
+    }
+
     private UUID consumeItemApproval(OrderScope user, UUID id, ItemApprovals.Binding binding) {
         return as(user, () -> transactions.write(sql -> ItemApprovals.consume(sql, id, binding)));
     }
