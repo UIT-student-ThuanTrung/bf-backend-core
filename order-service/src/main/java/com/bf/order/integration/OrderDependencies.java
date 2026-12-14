@@ -4,6 +4,7 @@ import com.bf.order.api.OrderApi.ItemInput;
 import com.bf.order.domain.Order;
 import com.bf.order.domain.OrderFailure;
 import com.bf.order.domain.RecipeReferenceSet;
+import com.bf.order.domain.SentItemChange;
 import com.bf.order.domain.TakeawayPolicy;
 
 import java.util.List;
@@ -14,6 +15,10 @@ import java.util.UUID;
 public interface OrderDependencies {
     default TakeawayPolicy takeawayPolicy() {
         throw new OrderFailure(503, "DEPENDENCY_NOT_CONFIGURED");
+    }
+
+    default List<SentItemChange.Fact> preparation(UUID itemId) {
+        throw new OrderFailure(503, "PREPARATION_UNVERIFIED");
     }
 
     Order.OpenShift verifyShift(UUID shiftId);

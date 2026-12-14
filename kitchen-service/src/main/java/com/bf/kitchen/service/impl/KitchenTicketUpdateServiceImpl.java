@@ -1,6 +1,7 @@
 package com.bf.kitchen.service.impl;
 
 import com.bf.kitchen.dto.request.CancelKitchenItemDto;
+import com.bf.kitchen.dto.response.PreparationFacts;
 import com.bf.kitchen.dto.request.ModifyKitchenItemDto;
 import com.bf.kitchen.dto.request.MoveTableKitchenDto;
 import com.bf.kitchen.entity.KitchenInbox;
@@ -31,6 +32,24 @@ public class KitchenTicketUpdateServiceImpl implements KitchenTicketUpdateServic
     private final KitchenInboxRepository inboxRepository;
 
     private final KitchenEventPublisher eventPublisher;
+
+    @Override
+    @Transactional(readOnly = true)
+    public PreparationFacts preparation(UUID tenantId, UUID branchId, UUID line) {
+        var rows = ticketRepository.preparationFacts(
+                tenantId, branchId, line, List.of(KitchenItemStatus.DONE, KitchenItemStatus.SERVED));
+        var parts = new ArrayList<PreparationFacts.Part>();
+        for (var row : rows) {
+            var state = (KitchenItemStatus) row[1];
+            if (row[0] == null || state == null
+                    || ((Number) row[2]).longValue() > 0) {
+                // Never treat a previous DONE followed by undo as an untouched ingredient.
+                return new PreparationFacts(tenantId, branchId, line, List.of());
+            }
+            parts.add(new PreparationFacts.Part((UUID) row[0], state.name()));
+        }
+        return new PreparationFacts(tenantId, branchId, line, List.copyOf(parts));
+    }
 
     @Override
     @Transactional

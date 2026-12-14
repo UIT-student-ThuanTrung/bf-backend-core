@@ -3,6 +3,8 @@ package com.bf.kitchen.internal.controller;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.UnauthorizedException;
 import com.bf.kitchen.dto.request.CancelKitchenItemDto;
+import com.bf.kitchen.dto.request.PreparationQuery;
+import com.bf.kitchen.dto.response.PreparationFacts;
 import com.bf.kitchen.dto.request.KitchenEventDto;
 import com.bf.kitchen.dto.request.ModifyKitchenItemDto;
 import com.bf.kitchen.dto.request.MoveTableKitchenDto;
@@ -177,6 +179,17 @@ public class InternalKitchenReceiverController {
 
         updateService.moveTable(tenantId, branchId, event);
         return ResponseEntity.ok(ApiResponse.success(new KitchenDurableAck(event.eventId(), true)));
+    }
+
+    @PostMapping("/item-progress")
+    public ApiResponse<PreparationFacts> preparation(
+            @RequestHeader(value = "X-Internal-Secret", required = false) String internalSecret,
+            @RequestHeader(value = "X-Tenant-Id", required = false) UUID tenantId,
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
+            @Valid @RequestBody PreparationQuery query) {
+        validateSecret(internalSecret);
+        requireScope(tenantId, branchId);
+        return ApiResponse.success(updateService.preparation(tenantId, branchId, query.orderItemId()));
     }
 
     private void requireScope(UUID tenantId, UUID branchId) {
