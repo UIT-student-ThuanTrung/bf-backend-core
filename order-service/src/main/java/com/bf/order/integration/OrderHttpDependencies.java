@@ -5,6 +5,7 @@ import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.Order;
 import com.bf.order.domain.OrderFailure;
 import com.bf.order.domain.RecipeReferenceSet;
+import com.bf.order.domain.SentItemChange;
 import com.bf.order.domain.TakeawayPolicy;
 import com.bf.order.security.OrderDownstreamHeaders;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
@@ -64,6 +65,31 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                         .connectTimeout(Duration.ofMillis(timeoutMs))
                         .followRedirects(HttpClient.Redirect.NEVER)
                         .build();
+    }
+
+    @Override
+    public List<SentItemChange.Fact> preparation(UUID itemId) {
+        var scope = OrderScopeContext.require();
+        var facts = call("kitchen", "item-progress", Map.of("orderItemId", itemId), JsonNode.class);
+        if (!scope.tenantId().toString().equals(facts.path("tenantId").asText())
+                || !scope.branchId().toString().equals(facts.path("branchId").asText())
+                || !itemId.toString().equals(facts.path("orderItemId").asText())
+                || !facts.path("parts").isArray() || facts.path("parts").isEmpty()) {
+            throw new OrderFailure(503, "PREPARATION_UNVERIFIED");
+        }
+        try {
+            var result = new ArrayList<SentItemChange.Fact>();
+            for (var row : facts.path("parts")) {
+                var state = SentItemChange.State.valueOf(row.path("state").asText());
+                if (state == SentItemChange.State.SENT_WITHOUT_KDS) {
+                    throw new OrderFailure(503, "PREPARATION_UNVERIFIED");
+                }
+                result.add(new SentItemChange.Fact(UUID.fromString(row.path("partId").asText()), state));
+            }
+            return List.copyOf(result);
+        } catch (IllegalArgumentException missing) {
+            throw new OrderFailure(503, "PREPARATION_UNVERIFIED");
+        }
     }
 
     @Override
@@ -556,7 +582,7 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                             || ("table".equals(owner)
                                     && List.of("verify-table", "receive").contains(action))
                             || ("kitchen".equals(owner)
-                                    && List.of("cancel-item", "modify-item", "move-table")
+                                    && List.of("cancel-item", "modify-item", "move-table", "item-progress")
                                             .contains(action));
             var outgoing = service ? headers.forServiceTarget(secret) : headers.forTarget(secret);
             if (legacyService) {

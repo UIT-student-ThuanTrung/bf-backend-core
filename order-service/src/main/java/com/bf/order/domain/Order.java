@@ -998,6 +998,68 @@ public final class Order {
         return payment;
     }
 
+    /** Called after checking the exact Kitchen facts and consuming any required decision. */
+    public void applySentChange(
+            UUID line,
+            SentItemChange.Decision decision,
+            SentItemChange.Reason reason,
+            String note,
+            Item replacement,
+            UUID actor,
+            UUID reviewer) {
+        requireFinancialEdit();
+        var current = requireItem(line);
+        if (status != Status.PENDING || current.status() == Progress.DRAFT
+                || current.status() == Progress.SERVED || current.status() == Progress.CANCELLED) {
+            throw OrderFailure.conflict("ITEM_NOT_EDITABLE");
+        }
+        if (reason == null || actor == null || decision == null) {
+            throw new OrderFailure(400, "ITEM_CHANGE_INPUT_REQUIRED");
+        }
+        boolean started = decision.independentPin()
+                || current.status() == Progress.IN_PROGRESS || current.status() == Progress.DONE;
+        if (started && (reviewer == null || reviewer.equals(actor))) {
+            throw new OrderFailure(403, "INDEPENDENT_APPROVER_REQUIRED");
+        }
+        if (decision.operation() == SentItemChange.Operation.NOTE) {
+            if (started || replacement != null) {
+                throw OrderFailure.conflict("PREPARATION_CHANGED");
+            }
+            items.put(
+                    line,
+                    new Item(
+                            line, current.quote(), current.quantity(), note, current.status(),
+                            current.createdBy(), current.createdAt()));
+            return;
+        }
+        if (orderDiscount != null || !lineDiscounts.isEmpty() || serviceFee != null) {
+            throw OrderFailure.conflict("ITEM_ADJUSTMENT_ALLOCATION_REQUIRED");
+        }
+        if (decision.operation() == SentItemChange.Operation.REPLACE) {
+            if (replacement == null || items.containsKey(replacement.orderItemId())
+                    || replacement.status() != Progress.DRAFT || !actor.equals(replacement.createdBy())
+                    || !current.quote().variantId().equals(replacement.quote().variantId())) {
+                throw OrderFailure.conflict("INVALID_REPLACEMENT");
+            }
+        } else if (replacement != null || decision.operation() != SentItemChange.Operation.CANCEL) {
+            throw OrderFailure.conflict("INVALID_REPLACEMENT");
+        }
+        items.put(line, current.withProgress(Progress.CANCELLED));
+        if (replacement != null) {
+            items.put(replacement.orderItemId(), replacement);
+            try {
+                totals();
+            } catch (RuntimeException failed) {
+                items.remove(replacement.orderItemId());
+                items.put(line, current);
+                throw failed;
+            }
+        } else if (items.values().stream().allMatch(row -> row.status() == Progress.CANCELLED)) {
+            status = Status.CANCELLED;
+            holdsTable = false;
+        }
+    }
+
     public void cancelItem(UUID itemId, String reason, UUID actor, boolean isManager) {
         requireFinancialEdit();
         var item = requireItem(itemId);

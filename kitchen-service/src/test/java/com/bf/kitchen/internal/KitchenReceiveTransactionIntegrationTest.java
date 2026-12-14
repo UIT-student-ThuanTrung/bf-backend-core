@@ -384,6 +384,36 @@ class KitchenReceiveTransactionIntegrationTest {
                 UUID.randomUUID(), order, table, UUID.randomUUID(), "Table C", line, "Table A", 2L);
         updateService.moveTable(TENANT, BRANCH, move);
         updateService.moveTable(TENANT, BRANCH, move);
+        var query = JSON.createObjectNode().put("orderItemId", line.toString()).toString();
+        var read = mvc.perform(post("/internal/kitchen/item-progress")
+                .header("X-Tenant-Id", TENANT)
+                .header("X-Branch-Id", BRANCH)
+                .header("X-Internal-Secret", LEGACY)
+                .contentType("application/json").content(query)).andReturn().getResponse();
+        assertThat(read.getStatus()).isEqualTo(200);
+        var data = JSON.readTree(read.getContentAsByteArray()).path("data");
+        assertThat(data.path("orderItemId").asText()).isEqualTo(line.toString());
+        assertThat(data.path("parts").get(0).path("state").asText()).isEqualTo("QUEUED");
+        var denied = mvc.perform(post("/internal/kitchen/item-progress")
+                .header("X-Tenant-Id", TENANT)
+                .header("X-Branch-Id", BRANCH)
+                .contentType("application/json").content(query)).andReturn().getResponse();
+        assertThat(denied.getStatus()).isIn(401, 403);
+        var facts = updateService.preparation(TENANT, BRANCH, line);
+        assertThat(facts.parts()).hasSize(1);
+        assertThat(facts.parts().getFirst().partId().toString())
+                .isEqualTo(body.path("parts").get(0).path("partId").asText());
+        assertThat(facts.parts().getFirst().state()).isEqualTo("QUEUED");
+        assertThat(updateService.preparation(TENANT, UUID.randomUUID(), line).parts()).isEmpty();
+        assertThat(updateService.preparation(UUID.randomUUID(), BRANCH, line).parts()).isEmpty();
+        // After an undo, the current status alone cannot prove no stock was already charged.
+        jdbc.update("""
+                insert into kitchen_status_history
+                    (id,tenant_id,branch_id,ticket_item_id,from_status,to_status,actor_id,is_undo,created_at)
+                select ?,tenant_id,branch_id,id,'IN_PROGRESS','DONE',?,false,current_timestamp
+                from kitchen_ticket_items where tenant_id=? and branch_id=? and order_item_id=?
+                """, UUID.randomUUID(), UUID.randomUUID(), TENANT, BRANCH, line);
+        assertThat(updateService.preparation(TENANT, BRANCH, line).parts()).isEmpty();
         updateService.moveTable(TENANT, BRANCH, new MoveTableKitchenDto(
                 UUID.randomUUID(), order, table, UUID.randomUUID(), "Table B", line, "Table A", 1L));
         assertThat(events).extracting(KitchenRealtimeEvent::getEventType).containsExactly("TABLE_MOVED");

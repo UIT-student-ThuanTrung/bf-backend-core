@@ -58,6 +58,7 @@ order:
       receive-url: ${ORDER_DEP_KITCHEN_RECEIVE_URL:http://localhost:8086/internal/kitchen/receive}
       receive-takeaway-url: ${ORDER_DEP_KITCHEN_RECEIVE_TAKEAWAY_URL:http://localhost:8086/internal/kitchen/receive-takeaway}
       route-items-url: ${ORDER_DEP_KITCHEN_ROUTE_ITEMS_URL:}
+      item-progress-url: ${ORDER_DEP_KITCHEN_ITEM_PROGRESS_URL:}
       cancel-item-url: ${ORDER_DEP_KITCHEN_CANCEL_ITEM_URL:http://localhost:8086/internal/kitchen/cancel-item}
       modify-item-url: ${ORDER_DEP_KITCHEN_MODIFY_ITEM_URL:http://localhost:8086/internal/kitchen/modify-item}
       move-table-url: ${ORDER_DEP_KITCHEN_MOVE_TABLE_URL:http://localhost:8086/internal/kitchen/move-table}

@@ -63,7 +63,6 @@ public class SentItemApprovalService {
     public Assessment assess(
             OrderRepository.Stored stored,
             Change change,
-            List<SentItemChange.Fact> facts,
             Order.Quote replacement) {
         var actor = OrderScopeContext.require();
         var order = stored.order();
@@ -90,6 +89,7 @@ public class SentItemApprovalService {
                         .filter(part -> part.orderItemId().equals(change.itemId()))
                         .map(Order.Part::partId)
                         .collect(Collectors.toSet());
+        var facts = dependencies.preparation(change.itemId());
         var decision =
                 SentItemChange.assess(parts, facts, change.operation(), change.reason(), change.actuals());
         if ((decision.operation() == SentItemChange.Operation.REPLACE) != (replacement != null)

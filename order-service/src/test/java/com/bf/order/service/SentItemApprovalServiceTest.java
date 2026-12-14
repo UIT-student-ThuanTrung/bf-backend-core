@@ -64,21 +64,24 @@ class SentItemApprovalServiceTest {
         var after = new SentItemApprovalService.Change(
                 line, SentItemChange.Operation.NOTE, SentItemChange.Reason.INPUT_ERROR, "B", 2, List.of());
         var facts = List.of(new SentItemChange.Fact(id, SentItemChange.State.QUEUED));
+        when(dependencies.preparation(line)).thenReturn(facts);
         var cashier = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.CASHIER);
         var waiter = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.WAITER);
-        assertThatThrownBy(() -> OrderScopeContext.call(waiter, () -> service.assess(stored, before, facts, null)))
+        assertThatThrownBy(() -> OrderScopeContext.call(waiter, () -> service.assess(stored, before, null)))
                 .hasMessage("ITEM_CHANGE_FORBIDDEN");
         OrderScopeContext.call(
                 cashier,
                 () -> {
-                    var first = service.assess(stored, before, facts, null);
-                    var second = service.assess(stored, after, facts, null);
+                    var first = service.assess(stored, before, null);
+                    var second = service.assess(stored, after, null);
                     assertThat(first.binding().fingerprint()).isNotEqualTo(second.binding().fingerprint());
                     var done = List.of(new SentItemChange.Fact(id, SentItemChange.State.DONE));
-                    assertThatThrownBy(() -> service.assess(stored, before, done, null))
+                    when(dependencies.preparation(line)).thenReturn(done);
+                    assertThatThrownBy(() -> service.assess(stored, before, null))
                             .hasMessage("ITEM_QUOTE_REQUIRED");
+                    when(dependencies.preparation(line)).thenReturn(facts);
                     when(dependencies.currentPos()).thenReturn(UUID.randomUUID());
-                    assertThatThrownBy(() -> service.assess(stored, before, facts, null))
+                    assertThatThrownBy(() -> service.assess(stored, before, null))
                             .hasMessage("ORIGINAL_POS_REQUIRED");
                     return null;
                 });
