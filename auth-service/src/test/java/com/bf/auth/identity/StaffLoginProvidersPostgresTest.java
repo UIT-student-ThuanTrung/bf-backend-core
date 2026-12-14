@@ -338,6 +338,18 @@ class StaffLoginProvidersPostgresTest {
                     staffContext(target.tenant(), target.branch()));
         }
         String bearer = login(manager).data().path("accessToken").asText();
+        String policy = "/api/v1/auth/branches/current/session-policy";
+        String locked = "/api/v1/auth/staffs/locked";
+        var defaults = exchange("GET", AUTH.getFirst(), policy, null, bearer);
+        assertThat(defaults.status()).isEqualTo(200);
+        assertThat(defaults.data().path("idleMinutes").asInt()).isEqualTo(15);
+        assertThat(defaults.data().path("keepKds").asBoolean(true)).isFalse();
+        var settings = Map.of("idleMinutes", 12, "keepKds", true);
+        assertThat(exchange("PUT", AUTH.getFirst(), policy, settings, bearer).status()).isEqualTo(200);
+        var names = exchange("GET", AUTH.getLast(), locked, null, bearer);
+        assertThat(names.status()).isEqualTo(200);
+        assertThat(names.data().size()).isOne();
+        assertThat(names.data().get(0).path("staffId").asText()).isEqualTo(target.user().toString());
         assertThat(
                         post(
                                         AUTH.getLast(),
@@ -346,7 +358,15 @@ class StaffLoginProvidersPostgresTest {
                                         bearer)
                                 .status())
                 .isEqualTo(200);
-        assertThat(login(target).status()).isEqualTo(200);
+        assertThat(exchange("GET", AUTH.getLast(), locked, null, bearer).data().size()).isZero();
+        var unlocked = login(target);
+        assertThat(unlocked.status()).isEqualTo(200);
+        var cashier = unlocked.data().path("accessToken").asText();
+        var current = exchange("GET", AUTH.getLast(), policy, null, cashier);
+        assertThat(current.data().path("idleMinutes").asInt()).isEqualTo(12);
+        assertThat(current.data().path("keepKds").asBoolean()).isTrue();
+        assertThat(exchange("PUT", AUTH.getFirst(), policy, settings, cashier).status()).isEqualTo(403);
+        assertThat(exchange("GET", AUTH.getFirst(), locked, null, cashier).status()).isEqualTo(403);
         UUID otherBranch = staffBranch(manager.tenant(), false);
         var foreignBranch =
                 staffActor(manager.tenant(), otherBranch, "other_branch", "5678", "CASHIER");
@@ -622,6 +642,10 @@ class StaffLoginProvidersPostgresTest {
     }
 
     private static Reply post(int port, String path, Object body, String bearer) throws Exception {
+        return exchange("POST", port, path, body, bearer);
+    }
+
+    private static Reply exchange(String method, int port, String path, Object body, String bearer) throws Exception {
         var request =
                 HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                         .timeout(Duration.ofSeconds(15))
@@ -635,9 +659,8 @@ class StaffLoginProvidersPostgresTest {
         }
         var response =
                 HTTP.send(
-                        request.POST(
-                                        HttpRequest.BodyPublishers.ofString(
-                                                JSON.writeValueAsString(body)))
+                        request.method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                                        : HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)))
                                 .build(),
                         HttpResponse.BodyHandlers.ofString());
         JsonNode data = JSON.readTree(response.body()).path("data");
