@@ -15,7 +15,7 @@ ROUTES = {
     'table': ('/api/v1/tables', '/api/v1/areas'),
     'order': ('/api/v1/orders',),
     'cashflow': ('/api/v1/cashbook',),
-    'kitchen': ('/api/v1/kitchen/tickets', '/api/v1/kitchen/tickets/{ticketId}', '/api/v1/kitchen/orders/{orderId}/tickets'),
+    'kitchen': ('/api/v1/kitchen/waiter-push', '/api/v1/kitchen/tickets', '/api/v1/kitchen/tickets/{ticketId}', '/api/v1/kitchen/orders/{orderId}/tickets'),
 }
 
 
@@ -91,7 +91,8 @@ def merge(documents):
                 if path not in ROUTES[service] or 'get' not in item:
                     excluded[service].append(path)
                     continue
-                item = {'get': item['get']}
+                methods = ('get', 'put') if path == '/api/v1/kitchen/waiter-push' else ('get',)
+                item = {method: item[method] for method in methods}
             if not any(path == p or path.startswith(p + '/') for p in ROUTES[service]):
                 excluded[service].append(path)
                 continue
