@@ -675,11 +675,22 @@ class OrderBusinessPostgresTest {
         assertThat(paid.order().status()).isEqualTo(Order.Status.PAID);
         assertThat(as(scope, () -> service.bills(id)).paid().get(2)).isEqualByComparingTo(total.subtract(first));
         var manager = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var invalid = lifecycleHttp(id, "refund", paid.order().version(), "original-credit",
+                Map.of("reason", "Refund", "manualQrRefundReference", "bank-2"), manager);
+        assertThat(invalid.statusCode()).isEqualTo(400);
+        assertThat(invalid.body()).contains("MANUAL_QR_REFUND_REFERENCE_INVALID");
+        assertThat(count("order_refunds")).isZero();
         var mixedRefund = lifecycleHttp(id, "refund", paid.order().version(), "mixed-refund",
                 Map.of("reason", "Refund", "manualQrRefundReference", "external-mixed"), manager);
-        assertThat(mixedRefund.statusCode()).isEqualTo(409);
-        assertThat(mixedRefund.body()).contains("MANUAL_QR_REFUND_PAYMENT_UNSUPPORTED");
-        assertThat(count("order_refunds")).isZero();
+        assertThat(mixedRefund.statusCode()).as(mixedRefund.body()).isEqualTo(200);
+        assertThat(count("order_refunds")).isEqualTo(2);
+        assertThat(root.queryForObject("SELECT amount FROM " + schema
+                + ".order_refunds WHERE order_id=? AND payment_method='CASH' AND manual_qr_refund_reference IS NULL",
+                BigDecimal.class, id)).isEqualByComparingTo(first);
+        assertThat(root.queryForObject("SELECT amount FROM " + schema
+                + ".order_refunds WHERE order_id=? AND payment_method='VIETQR'"
+                + " AND manual_qr_refund_reference='external-mixed'", BigDecimal.class, id))
+                .isEqualByComparingTo(total.subtract(first));
     }
 
     @Test

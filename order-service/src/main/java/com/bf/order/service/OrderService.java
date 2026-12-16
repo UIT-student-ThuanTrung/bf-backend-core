@@ -764,6 +764,7 @@ public class OrderService {
 
                             for (var payment : payments) {
                                 UUID refundId = UUID.randomUUID();
+                                String refundReference = "VIETQR".equals(payment.paymentMethod()) ? reference : null;
                                 int inserted = sql.update(
                                         """
                                         INSERT INTO order_refunds
@@ -784,7 +785,7 @@ public class OrderService {
                                         input.reason(),
                                         scope.userId(),
                                         Timestamp.from(refundedAt),
-                                        reference);
+                                        refundReference);
                                 if (inserted == 0) {
                                     throw new OrderFailure(409, "MANUAL_QR_REFUND_REFERENCE_ALREADY_USED");
                                 }
@@ -802,7 +803,7 @@ public class OrderService {
                                                 payment.amount(),
                                                 input.reason(),
                                                 refundedAt,
-                                                reference);
+                                                refundReference);
                                 enqueue(
                                         sql,
                                         saved.order().orderId(),
@@ -820,20 +821,21 @@ public class OrderService {
     }
 
     private void requireManualQrRefundReference(List<Order.Payment> payments, String reference) {
-        boolean hasVietQr = payments.stream().anyMatch(payment -> "VIETQR".equals(payment.paymentMethod()));
-        if (!hasVietQr) {
+        var qr = payments.stream().filter(payment -> "VIETQR".equals(payment.paymentMethod())).toList();
+        if (qr.isEmpty()) {
             if (reference != null) {
                 throw new OrderFailure(400, "MANUAL_QR_REFUND_REFERENCE_INVALID");
             }
             return;
         }
-        if (payments.size() != 1) {
+        if (qr.size() != 1 || payments.stream().anyMatch(payment ->
+                !"VIETQR".equals(payment.paymentMethod()) && !"CASH".equals(payment.paymentMethod()))) {
             throw new OrderFailure(409, "MANUAL_QR_REFUND_PAYMENT_UNSUPPORTED");
         }
         if (reference == null || reference.isEmpty()) {
             throw new OrderFailure(400, "MANUAL_QR_REFUND_REFERENCE_REQUIRED");
         }
-        if (reference.length() > 128 || reference.equals(payments.getFirst().transactionReference())) {
+        if (reference.length() > 128 || reference.equals(qr.getFirst().transactionReference())) {
             throw new OrderFailure(400, "MANUAL_QR_REFUND_REFERENCE_INVALID");
         }
     }
