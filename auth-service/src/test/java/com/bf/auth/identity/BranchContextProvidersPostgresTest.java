@@ -191,9 +191,22 @@ class BranchContextProvidersPostgresTest {
     @Test
     void ownerListsOnlyActiveCurrentTenantBranchesAndSwitchesAcrossReplicas() throws Exception {
         var owner = owner();
-        UUID target = staffBranch(owner.actor().tenant(), false);
-        UUID foreign = staffBranch(staffTenant(), true),
-                inactive = staffBranch(owner.actor().tenant(), false);
+        var request = Map.of("branchCode", "annex", "name", "Annex");
+        var created = call(
+                GATEWAY.getFirst(), "POST", "/api/v1/auth/branches", owner.token(), request, Map.of());
+        assertThat(created.status()).isEqualTo(201);
+        assertThat(created.data().path("branchCode").asText()).isEqualTo("ANNEX");
+        UUID target = UUID.fromString(created.data().path("branchId").asText());
+        var duplicate = call(
+                GATEWAY.getLast(), "POST", "/api/v1/auth/branches", owner.token(), request, Map.of());
+        assertThat(duplicate.status()).isEqualTo(409);
+        var foreignOwner = owner();
+        UUID foreign = foreignOwner.actor().branch();
+        UUID inactive = staffBranch(owner.actor().tenant(), false);
+        var foreignBranches = list(GATEWAY.getLast(), foreignOwner.token());
+        assertThat(foreignBranches.status()).isEqualTo(200);
+        assertThat(foreignBranches.data().path("branches")).hasSize(1);
+        assertThat(foreignBranches.data().toString()).doesNotContain(target.toString());
         fixture.root.update(
                 "update " + fixture.schema + ".branches set status='INACTIVE' where id=?",
                 inactive);
@@ -250,6 +263,14 @@ class BranchContextProvidersPostgresTest {
             assertThat(result.data().path("currentBranchId").asText())
                     .isEqualTo(assigned.toString());
             assertThat(select(AUTH.getLast(), token, other).status()).isEqualTo(403);
+            var create = call(
+                    GATEWAY.getFirst(),
+                    "POST",
+                    "/api/v1/auth/branches",
+                    token,
+                    Map.of("branchCode", "denied", "name", "Denied"),
+                    Map.of());
+            assertThat(create.status()).isEqualTo(403);
         }
     }
 
