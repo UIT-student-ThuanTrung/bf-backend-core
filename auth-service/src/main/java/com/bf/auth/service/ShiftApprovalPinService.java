@@ -7,6 +7,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -65,6 +66,32 @@ public class ShiftApprovalPinService {
             return Decision.DENIED;
         }
         return registeredPin(approver, pin, Decision.DISCOUNT_VERIFIED, "MANAGER".equals(requesterRole));
+    }
+
+    public record DiscountApprover(UUID approverId, String displayName) {}
+
+    @Transactional(readOnly = true)
+    public List<DiscountApprover> discountApprovers(UUID requester, String requesterRole) {
+        if (requester == null || (!"CASHIER".equals(requesterRole) && !"MANAGER".equals(requesterRole))) {
+            return List.of();
+        }
+        attempts.scope();
+        UUID tenant = TenantContextHolder.requireTenantId();
+        UUID branch = TenantContextHolder.requireBranchId();
+        return jdbc.query(
+                """
+                select u.id,u.full_name from receipt_approver_pins p
+                join users u on u.id=p.user_id and u.status='ACTIVE'
+                join tenants t on t.id=p.tenant_id and t.status='ACTIVE'
+                join branches b on b.tenant_id=t.id and b.id=? and b.status='ACTIVE'
+                where p.tenant_id=? and u.id<>? and
+                  ((u.role_code='OWNER' and t.owner_id=u.id) or
+                   (not ? and u.role_code='MANAGER' and u.tenant_id=t.id and u.branch_id=b.id))
+                order by lower(u.full_name),u.id
+                limit 100
+                """,
+                (row, index) -> new DiscountApprover(row.getObject(1, UUID.class), row.getString(2)),
+                branch, tenant, requester, "MANAGER".equals(requesterRole));
     }
 
     private Decision registeredPin(UUID actor, String pin, Decision success) {

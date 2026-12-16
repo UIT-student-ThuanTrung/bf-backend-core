@@ -66,6 +66,8 @@ public final class OrderApi {
             ManualDiscountCalculator.AdjustmentInput orderDiscount,
             List<ManualDiscountCalculator.LineAdjustment> lineDiscounts) {}
 
+    public record DemoDiscountAvailability(boolean available) {}
+
     public record ApprovedDiscountInput(
             @NotNull @Valid ApplyDiscountInput discount,
             @NotNull UUID approverId,

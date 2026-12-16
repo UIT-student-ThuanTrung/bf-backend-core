@@ -39,6 +39,13 @@ final class DemoDiscountPolicy {
         }
     }
 
+    void requireOptIn(OrderScope actor) {
+        if (!demoProfile()) {
+            throw new OrderFailure(403, "DISCOUNT_POLICY_DISABLED");
+        }
+        authorizeActor(actor);
+    }
+
     void verify(OrderScope actor, Order order, ApplyDiscountInput input) {
         if (demoProfile() && exceedsCaps(actor, order, input, false)) {
             throw new OrderFailure(403, "DISCOUNT_APPROVAL_REQUIRED");
