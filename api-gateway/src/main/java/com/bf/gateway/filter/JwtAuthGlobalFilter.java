@@ -40,6 +40,7 @@ import reactor.core.publisher.Sinks;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -138,6 +139,12 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     private static final PathPattern API = PathPatternParser.defaultInstance.parse("/api/**");
     private static final PathPattern LOGOUT =
             PathPatternParser.defaultInstance.parse("/api/v1/auth/logout");
+    private static final Set<String> OWNER_MFA_PREAUTH_PATHS = Set.of(
+            "/api/v1/auth/owner-mfa/login",
+            "/api/v1/auth/owner-mfa/verify",
+            "/api/v1/auth/owner-mfa/recovery",
+            "/api/v1/auth/owner-mfa/re-enrollment",
+            "/api/v1/auth/owner-mfa/re-enrollment/confirm");
     private static final List<PathPattern> WHITELIST_PATHS =
             List.of(
                             "/api/v1/auth/registration/**",
@@ -400,7 +407,8 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     }
 
     private boolean isWhitelisted(PathContainer path, HttpMethod method) {
-        return (HttpMethod.POST.equals(method) && LOGOUT.matches(path))
+        return (HttpMethod.POST.equals(method)
+                        && (LOGOUT.matches(path) || OWNER_MFA_PREAUTH_PATHS.contains(path.value())))
                 || WHITELIST_PATHS.stream().anyMatch(pattern -> pattern.matches(path));
     }
 

@@ -12,7 +12,7 @@ public record OwnerLoginResponse(
         List<TenantSummaryResponse> availableTenants,
         String refreshToken,
         Instant refreshExpiresAt
-) {
+) implements OwnerMfaResponses.LoginResult {
     public OwnerLoginResponse(
             String accessToken,
             String tokenType,

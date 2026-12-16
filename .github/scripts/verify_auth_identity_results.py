@@ -55,6 +55,10 @@ MFA_DATABASE = {
     'failedAttemptCommitsBeforeAuthenticationErrorIsThrown',
 }
 TASKS = {
+    "auth-service:ownerMfaPostgresTest": (
+        "com.bf.auth.identity.OwnerMfaPostgresTest",
+        {"enrollmentVerificationAndBackupRecoveryPreserveAuthorizationAndRevokeSessions"},
+    ),
     "auth-service:mfaLifecyclePostgresTest": ("com.bf.auth.identity.MfaLifecyclePostgresTest", MFA_DATABASE),
     "auth-service:registrationLifecyclePostgresTest": ("com.bf.auth.identity.RegistrationLifecyclePostgresTest", REGISTRATION),
     "auth-service:identityProvidersTest": ("com.bf.auth.identity.IdentityLifecycleProvidersPostgresTest", PROVIDERS),
@@ -136,7 +140,7 @@ def expected_tasks(slice_name):
         return ["auth-service:registrationLifecyclePostgresTest", "auth-service:identityProvidersTest"]
     if slice_name == "All":
         return ["auth-service:registrationLifecyclePostgresTest", "auth-service:mfaLifecyclePostgresTest",
-                "auth-service:identityProvidersTest", STAFF_TASK, PLATFORM_TASK, BRANCH_TASK]
+                "auth-service:ownerMfaPostgresTest", "auth-service:identityProvidersTest", STAFF_TASK, PLATFORM_TASK, BRANCH_TASK]
     raise ValueError("Unknown identity slice")
 
 
@@ -264,7 +268,7 @@ def verify_suite(root, ledger_path, slice_name, run_id):
             if hashlib.sha256(archive.read_bytes()).hexdigest() != report.get("archiveSha256"):
                 raise ValueError("Archived identity report differs")
         total += count
-    if total != (8 if slice_name == "PosDevice" else 76 if slice_name == "All" else 20):
+    if total != (8 if slice_name == "PosDevice" else 77 if slice_name == "All" else 20):
         raise ValueError("Unexpected identity suite discovery")
     return total
 

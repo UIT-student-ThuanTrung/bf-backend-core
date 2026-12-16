@@ -236,6 +236,7 @@ class PaymentSettingsHttpIntegrationTest {
                 .expirationTime(Date.from(Instant.now().plusSeconds(60)))
                 .claim("tenant_id", tenantId.toString())
                 .claim("role", role)
+                .claim("security_revision", 0L)
                 .build();
         SignedJWT jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.RS256), claims);
         jwt.sign(new RSASSASigner(keys.getPrivateKey()));

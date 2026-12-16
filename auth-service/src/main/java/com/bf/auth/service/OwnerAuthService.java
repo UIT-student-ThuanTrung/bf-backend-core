@@ -5,6 +5,7 @@ import com.bf.auth.dto.request.OwnerLoginRequest;
 import com.bf.auth.dto.request.ResetPasswordRequest;
 import com.bf.auth.dto.request.SwitchTenantRequest;
 import com.bf.auth.dto.response.OwnerLoginResponse;
+import com.bf.auth.dto.response.OwnerMfaResponses.LoginResult;
 import com.bf.auth.dto.response.SwitchTenantResponse;
 import com.bf.auth.dto.response.ValidateResetTokenResponse;
 
@@ -20,6 +21,10 @@ public interface OwnerAuthService {
      * Cung cấp khả năng chọn gian hàng làm việc hoặc tự động chọn gian hàng mặc định.
      */
     OwnerLoginResponse login(OwnerLoginRequest request);
+
+    LoginResult authenticateWithMfa(OwnerLoginRequest request);
+
+    OwnerLoginResponse verifyMfa(String challengeToken, String code);
 
     /**
      * Chuyển đổi ngữ cảnh gian hàng làm việc sang một chi nhánh khác do OWNER sở hữu.
