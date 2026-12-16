@@ -129,8 +129,10 @@ public class OrderController {
     }
 
     @GetMapping("/{orderId}/demo-discounts")
-    public ApiResponse<DemoDiscountAvailability> demoDiscountAvailability(@PathVariable UUID orderId) {
-        return ApiResponse.success(new DemoDiscountAvailability(service.demoDiscountsAvailable(orderId)));
+    public ResponseEntity<ApiResponse<DemoDiscountAvailability>> demoDiscountAvailability(@PathVariable UUID orderId) {
+        return ResponseEntity.ok()
+                .header("Cache-Control", "no-store")
+                .body(ApiResponse.success(new DemoDiscountAvailability(service.demoDiscountsAvailable(orderId))));
     }
 
     @PostMapping("/{orderId}/demo-discounts")

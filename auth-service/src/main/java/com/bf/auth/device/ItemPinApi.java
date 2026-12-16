@@ -3,6 +3,7 @@ package com.bf.auth.device;
 import com.bf.auth.service.ShiftApprovalPinService;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 public final class ItemPinApi {
@@ -37,4 +38,11 @@ public final class ItemPinApi {
             UUID requestId, UUID tenantId, UUID branchId, UUID deviceId, UUID requesterId,
             UUID approverId, UUID orderId, int version, String fingerprint, Instant issuedAt,
             ShiftApprovalPinService.Decision decision) {}
+
+    public record DiscountApproverQuery(UUID requestId, UUID deviceId) {}
+
+    public record DiscountApproverResult(
+            UUID requestId, UUID tenantId, UUID branchId, UUID requesterId, UUID deviceId,
+            List<ShiftApprovalPinService.DiscountApprover> approvers) {}
+
 }

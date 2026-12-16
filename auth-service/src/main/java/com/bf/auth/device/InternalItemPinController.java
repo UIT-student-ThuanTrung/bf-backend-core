@@ -1,6 +1,8 @@
 package com.bf.auth.device;
 
 import com.bf.auth.device.ItemPinApi.Check;
+import com.bf.auth.device.ItemPinApi.DiscountApproverQuery;
+import com.bf.auth.device.ItemPinApi.DiscountApproverResult;
 import com.bf.auth.device.ItemPinApi.DiscountCheck;
 import com.bf.auth.device.ItemPinApi.DiscountResult;
 import com.bf.auth.device.ItemPinApi.Result;
@@ -21,7 +23,6 @@ import org.springframework.web.bind.annotation.RestController;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
-import java.util.List;
 import java.util.UUID;
 
 @Hidden
@@ -87,12 +88,6 @@ public class InternalItemPinController {
                 user.actorId(), check.approverId(), check.orderId(), check.version(), check.fingerprint(),
                 Instant.now(), decision));
     }
-
-    public record DiscountApproverQuery(UUID requestId, UUID deviceId) {}
-
-    public record DiscountApproverResult(
-            UUID requestId, UUID tenantId, UUID branchId, UUID requesterId, UUID deviceId,
-            List<ShiftApprovalPinService.DiscountApprover> approvers) {}
 
     @PostMapping("/internal/order/discount-approvers")
     @PreAuthorize("hasAnyRole('CASHIER','MANAGER')")
