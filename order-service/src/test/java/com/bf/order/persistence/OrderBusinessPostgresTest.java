@@ -140,6 +140,29 @@ class OrderBusinessPostgresTest {
         }
     }
 
+    @Test
+    void cancellationOutboxIdentifiesSentPartsAndKeepsDraftCompatibility() {
+        var sent = send(add(create(UUID.randomUUID()))).order();
+        var draft = add(create(UUID.randomUUID())).order();
+        for (var order : List.of(sent, draft)) {
+            UUID line = order.items().getFirst().orderItemId();
+            as(scope, () -> service.cancelItem(order.orderId(), line, order.version(),
+                    "cancel-" + order.orderId(), new CancelItemInput("INPUT_ERROR")));
+            var storedParts = root.queryForList("select part_id::text from " + schema
+                    + ".order_send_parts where order_id=? and order_item_id=?", String.class, order.orderId(), line);
+            var payload = json.readTree(root.queryForObject("select payload::text from " + schema
+                    + ".order_outbox where order_id=? and payload->>'action'='ITEM_CANCELLED'",
+                    String.class, order.orderId()));
+            var expected = payload.path("expectedPartIds").valueStream().map(value -> value.asText()).toList();
+            assertThat(expected).containsExactlyInAnyOrderElementsOf(storedParts);
+            if (order == sent) {
+                assertThat(expected).hasSize(1);
+            } else {
+                assertThat(expected).isEmpty();
+            }
+        }
+    }
+
     private UUID consumeItemApproval(OrderScope user, UUID id, ItemApprovals.Binding binding) {
         return as(user, () -> transactions.write(sql -> ItemApprovals.consume(sql, id, binding)));
     }

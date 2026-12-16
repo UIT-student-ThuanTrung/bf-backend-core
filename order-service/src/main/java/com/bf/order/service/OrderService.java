@@ -868,7 +868,13 @@ public class OrderService {
                                             "orderItemId",
                                             itemId,
                                             "reason",
-                                            input.reason());
+                                            input.reason(),
+                                            "expectedPartIds",
+                                            saved.order().batches().stream()
+                                                    .flatMap(batch -> batch.parts().stream())
+                                                    .filter(part -> itemId.equals(part.orderItemId()))
+                                                    .map(Order.Part::partId)
+                                                    .toList());
                             enqueue(
                                     sql,
                                     saved.order().orderId(),
