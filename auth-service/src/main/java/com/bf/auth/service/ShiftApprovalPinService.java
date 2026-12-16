@@ -26,6 +26,7 @@ public class ShiftApprovalPinService {
     public enum Decision {
         ITEM_CHANGE_VERIFIED,
         DISCOUNT_VERIFIED,
+        REFUND_VERIFIED,
         VARIANCE_VERIFIED,
         FORCE_CLOSE_VERIFIED,
         DENIED,
@@ -66,6 +67,14 @@ public class ShiftApprovalPinService {
             return Decision.DENIED;
         }
         return registeredPin(approver, pin, Decision.DISCOUNT_VERIFIED, "MANAGER".equals(requesterRole));
+    }
+
+    @Transactional
+    public Decision verifyRefund(UUID approver, UUID requester, String requesterRole, String pin) {
+        if (!"MANAGER".equals(requesterRole) || requester == null || requester.equals(approver)) {
+            return Decision.DENIED;
+        }
+        return registeredPin(approver, pin, Decision.REFUND_VERIFIED, true);
     }
 
     public record DiscountApprover(UUID approverId, String displayName) {}
@@ -130,7 +139,7 @@ public class ShiftApprovalPinService {
         }
         if (!encoder.matches(pin, hashes.getFirst())) {
             boolean locked = attempts.recordFailure(tenant, actor);
-            if (locked && success == Decision.DISCOUNT_VERIFIED) {
+            if (locked && (success == Decision.DISCOUNT_VERIFIED || success == Decision.REFUND_VERIFIED)) {
                 return Decision.LOCKED;
             }
             return Decision.DENIED;

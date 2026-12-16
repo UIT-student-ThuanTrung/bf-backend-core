@@ -67,6 +67,30 @@ public class InternalItemPinController {
                         decision));
     }
 
+    @PostMapping("/internal/order/refund-pin")
+    @PreAuthorize("hasRole('MANAGER')")
+    public ApiResponse<ItemPinApi.RefundResult> verifyRefund(
+            @RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = "X-Order-Secret", required = false) String supplied,
+            @RequestBody ItemPinApi.RefundCheck check) {
+        if (check.orderId() == null || check.version() < 1 || check.fingerprint() == null
+                || !check.fingerprint().matches("[0-9a-f]{64}")) {
+            throw new IdentityOperationException(403, "REFUND_BINDING_DENIED");
+        }
+        var user = requireScope(authorization, supplied, check.requestId(), check.deviceId());
+        var scope = devices.scope(authorization, "POST", "/internal/order/refund-pin");
+        var owners = pins.discountApprovers(user.actorId(), scope.role());
+        if (!"MANAGER".equals(scope.role()) || owners.size() != 1) {
+            throw new IdentityOperationException(403, "REFUND_OWNER_UNAVAILABLE");
+        }
+        UUID owner = owners.getFirst().approverId();
+        var decision = pins.verifyRefund(owner, user.actorId(), scope.role(), check.pin());
+        return ApiResponse.success(new ItemPinApi.RefundResult(
+                check.requestId(), user.tenantId(), user.branchId(), user.device().deviceId(),
+                user.actorId(), owner, check.orderId(), check.version(), check.fingerprint(),
+                Instant.now(), decision));
+    }
+
     @PostMapping("/internal/order/discount-pin")
     @PreAuthorize("hasAnyRole('CASHIER','MANAGER')")
     public ApiResponse<DiscountResult> verifyDiscount(

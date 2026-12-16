@@ -37,6 +37,7 @@ import com.bf.order.security.OrderScope;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcOperations;
 import org.springframework.stereotype.Service;
 
@@ -141,8 +142,21 @@ public class OrderService {
         return tickets;
     }
 
+    @Value("${order.refund.window.minutes:1440}")
+    private int refundWindowMinutes = 1440;
+
+    private boolean needsOwner(Order order) {
+        if (order.status() != Order.Status.PAID && order.status() != Order.Status.PARTIALLY_REFUNDED) {
+            return false;
+        }
+        var paidAt = order.payments().stream().filter(payment -> "COMPLETED".equals(payment.status()))
+                .map(Order.Payment::paidAt).max(Instant::compareTo);
+        return paidAt.isEmpty() || !now().isBefore(paidAt.get().plus(refundWindowMinutes, ChronoUnit.MINUTES));
+    }
+
     public View get(UUID id) {
-        return View.of(repository.get(id));
+        var stored = repository.get(id);
+        return View.of(stored, needsOwner(stored.order()));
     }
 
     public Result create(String key, Create input) {
@@ -729,7 +743,7 @@ public class OrderService {
         }
         String reference = input.manualQrRefundReference();
         var request = new RefundOrderRequest(input.reason(), reference == null ? null : reference.strip(),
-                input.orderItemIds());
+                input.orderItemIds(), input.ownerPin());
         String hash = hash("REFUND:" + id, request);
         return concurrentReplay(key, hash, () -> refundOnce(id, version, key, request, hash));
     }
@@ -741,6 +755,7 @@ public class OrderService {
         }
         var stored = requireVersion(repository.get(id), version);
         verifyOpenShift(stored.order().shiftId(), stored.order().tenantId(), stored.order().branchId());
+        boolean overdue = needsOwner(stored.order());
         var lines = input.orderItemIds();
         boolean byItem = lines != null || stored.order().status() == Order.Status.PARTIALLY_REFUNDED;
         var amount = byItem ? itemRefundAmount(stored, lines) : null;
@@ -752,6 +767,7 @@ public class OrderService {
         requireManualQrRefundReference(payments, reference);
 
         var scope = OrderScopeContext.require();
+        var approval = overdue ? approveRefund(id, version, key, hash, input.ownerPin()) : null;
         UUID refundOpId = UUID.randomUUID();
         Instant refundedAt = now();
         var result =
@@ -764,6 +780,9 @@ public class OrderService {
                             }
                             OrderShiftSeal.requireWritable(sql, stored.order().shiftId());
                             var saved = repository.save(sql, stored, version);
+                            if (approval != null) {
+                                recordRefundApproval(sql, id, version, approval);
+                            }
                             if (saved.order().status() == Order.Status.REFUNDED) {
                                 tableEvent(sql, saved, refundOpId);
                             }
@@ -826,10 +845,41 @@ public class OrderService {
                             }
 
                             // QD-02: A refund alone does not authorize an inventory reversal.
-                            return remember(sql, key, hash, new Result(View.of(saved), refundOpId));
+                            var view = View.of(saved, needsOwner(saved.order()));
+                            return remember(sql, key, hash, new Result(view, refundOpId));
                         });
         triggerFastDispatch();
         return result;
+    }
+
+    private ItemPinClient.RefundApproval approveRefund(UUID id, int version, String key, String hash, String pin) {
+        var scope = OrderScopeContext.require();
+        if (scope.role() != OrderScope.Role.MANAGER || pin == null || itemPinClient == null) {
+            throw new OrderFailure(403, "REFUND_OWNER_REQUIRED");
+        }
+        UUID device = dependencies.currentPos();
+        String binding = hash("REFUND_APPROVAL:" + id + ":" + version + ":" + scope.userId() + ":" + device,
+                List.of(key, hash));
+        return itemPinClient.verifyRefund(device, id, version, binding, pin);
+    }
+
+    private void recordRefundApproval(JdbcOperations sql, UUID id, int version, ItemPinClient.RefundApproval approval) {
+        var scope = OrderScopeContext.require();
+        int inserted = sql.update(
+                """
+                INSERT INTO order_refund_approval_uses
+                (tenant_id,branch_id,approval_id,order_id,version,device_id,requester_id,approver_id,fingerprint,approved_at)
+                SELECT ?,?,?,?,?,?,?,?,?,decision.approved_at
+                FROM (SELECT CAST(? AS timestamptz) approved_at) decision
+                WHERE decision.approved_at > clock_timestamp() - interval '5 minutes'
+                  AND decision.approved_at <= clock_timestamp() + interval '5 seconds'
+                ON CONFLICT DO NOTHING
+                """,
+                scope.tenantId(), scope.branchId(), approval.requestId(), id, version, approval.deviceId(),
+                scope.userId(), approval.approverId(), approval.fingerprint(), Timestamp.from(approval.issuedAt()));
+        if (inserted != 1) {
+            throw new OrderFailure(403, "REFUND_APPROVAL_INVALID");
+        }
     }
 
     private BigDecimal remainingBalance(Stored stored) {

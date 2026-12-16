@@ -542,6 +542,35 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void configuredWindowRequiresIndependentOwnerApprovalBeforeAnyOutflow() throws Exception {
+        var draft = add(create(UUID.randomUUID())).order();
+        UUID id = draft.orderId();
+        var paid = lifecycleResult(lifecycleHttp(id, "pay", draft.version(), "paid",
+                new PaymentInput("CASH", draft.finalPayable(), null), scope)).order();
+        var manager = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var owner = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.OWNER);
+        assertThat(as(manager, () -> service.get(id)).refundApprovalRequired()).isFalse();
+        var field = OrderService.class.getDeclaredField("refundWindowMinutes");
+        field.setAccessible(true);
+        int window = field.getInt(service);
+        try {
+            field.setInt(service, 0);
+            assertThat(as(manager, () -> service.get(id)).refundApprovalRequired()).isTrue();
+            var missing = lifecycleHttp(id, "refund", paid.version(), "expired", Map.of("reason", "Late"), manager);
+            assertThat(missing.statusCode()).isEqualTo(403);
+            assertThat(missing.body()).contains("REFUND_OWNER_REQUIRED");
+            var self = lifecycleHttp(id, "refund", paid.version(), "self",
+                    Map.of("reason", "Late", "ownerPin", "1234"), owner);
+            assertThat(self.statusCode()).isEqualTo(403);
+            assertThat(self.body()).doesNotContain("1234");
+            assertThat(count("order_refunds")).isZero();
+            assertThat(count("order_refund_approval_uses")).isZero();
+        } finally {
+            field.setInt(service, window);
+        }
+    }
+
+    @Test
     void cashRefundByItemPreservesSnapshotAndRefundsOnlyRemainingCash() throws Exception {
         var draft = add(add(create(UUID.randomUUID()))).order();
         UUID id = draft.orderId();
@@ -1164,6 +1193,7 @@ class OrderBusinessPostgresTest {
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_contact_audit TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_shift_seals TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_discount_approval_uses TO " + role);
+        root.execute("GRANT SELECT,INSERT ON " + schema + ".order_refund_approval_uses TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_item_approvals,"
                 + schema + ".order_item_approval_uses TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_refunds TO " + role);
@@ -1360,6 +1390,7 @@ class OrderBusinessPostgresTest {
                 "order_item_approvals",
                 "order_item_approval_uses",
                 "order_discount_approval_uses",
+                "order_refund_approval_uses",
                 "reservation_windows",
                 "table_reservations",
                 "order_table_epochs",
