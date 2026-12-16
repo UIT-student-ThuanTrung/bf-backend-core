@@ -22,3 +22,12 @@ CREATE POLICY order_scope ON order_discount_approval_uses USING (
     tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid
     AND branch_id = NULLIF(current_setting('app.branch_id', true), '')::uuid
 );
+
+CREATE FUNCTION order_immutable_discount_approval() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    RAISE EXCEPTION 'Discount approval audit is immutable';
+END;
+$$;
+
+CREATE TRIGGER order_discount_approval_immutable BEFORE UPDATE OR DELETE ON order_discount_approval_uses
+FOR EACH ROW EXECUTE FUNCTION order_immutable_discount_approval();

@@ -698,6 +698,24 @@ class ReceiptApprovalPostgresTest {
         assertThat(verifyItem(requester, "9865")).isEqualTo(Decision.LOCKED);
     }
 
+    @Test
+    void discountPinRequiresAnIndependentReviewerInTheCorrectRoleAndBranch() {
+        shiftActor("MANAGER");
+        String assignment = "update " + schema + ".users set branch_id=? where id=?";
+        adminJdbc.update(assignment, branch, manager);
+        assertThat(enroll("9865").status()).isEqualTo(200);
+        var pins = new ShiftApprovalPinService(service, jdbc, encoder);
+        Decision cashier = tx.execute(t -> pins.verifyDiscount(manager, requester, "CASHIER", "9865"));
+        Decision managerRequest = tx.execute(t -> pins.verifyDiscount(manager, requester, "MANAGER", "9865"));
+        Decision sameActor = tx.execute(t -> pins.verifyDiscount(manager, manager, "CASHIER", "9865"));
+        assertThat(cashier).isEqualTo(Decision.DISCOUNT_VERIFIED);
+        assertThat(managerRequest).isEqualTo(Decision.DENIED);
+        assertThat(sameActor).isEqualTo(Decision.DENIED);
+        adminJdbc.update(assignment, null, manager);
+        Decision revokedBranch = tx.execute(t -> pins.verifyDiscount(manager, requester, "CASHIER", "9865"));
+        assertThat(revokedBranch).isEqualTo(Decision.DENIED);
+    }
+
     private Decision verifyShift(UUID closer, String pin) {
         var pins = new ShiftApprovalPinService(service, jdbc, encoder);
         return tx.execute(t -> pins.verifyVariance(manager, closer, pin));
