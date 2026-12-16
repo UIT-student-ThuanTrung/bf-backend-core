@@ -62,6 +62,7 @@ class OwnerAuthServiceTest {
     @Mock private EmailService emailService;
 
     @Mock private TokenRevocationService tokenRevocationService;
+    @Mock private OwnerMfaService ownerMfaService;
 
     @InjectMocks private OwnerAuthServiceImpl ownerAuthService;
 
@@ -113,7 +114,7 @@ class OwnerAuthServiceTest {
                 new OwnerLoginRequest("owner@trasuatac.com", "Password123", null);
 
         when(loginAttemptService.isBlocked("owner@trasuatac.com")).thenReturn(false);
-        when(userRepository.findByEmail("owner@trasuatac.com")).thenReturn(Optional.of(ownerUser));
+        when(userRepository.lockOwnerByEmail("owner@trasuatac.com")).thenReturn(Optional.of(ownerUser));
         when(passwordEncoder.matches("Password123", "hashed-password-123")).thenReturn(true);
         when(tenantRepository.findAllByOwnerId(ownerUser.getId()))
                 .thenReturn(List.of(tenant1, tenant2));
@@ -138,7 +139,7 @@ class OwnerAuthServiceTest {
                 new OwnerLoginRequest("owner@trasuatac.com", "WrongPassword", null);
 
         when(loginAttemptService.isBlocked("owner@trasuatac.com")).thenReturn(false);
-        when(userRepository.findByEmail("owner@trasuatac.com")).thenReturn(Optional.of(ownerUser));
+        when(userRepository.lockOwnerByEmail("owner@trasuatac.com")).thenReturn(Optional.of(ownerUser));
         when(passwordEncoder.matches("WrongPassword", "hashed-password-123")).thenReturn(false);
 
         assertThatThrownBy(() -> ownerAuthService.login(request))
@@ -153,7 +154,7 @@ class OwnerAuthServiceTest {
     void fifthFailureSendsLockoutNotificationAndStillRejectsLogin() {
         when(loginAttemptService.isBlocked(ownerUser.getEmail())).thenReturn(false, true);
         when(loginAttemptService.getRemainingLockoutSeconds(ownerUser.getEmail())).thenReturn(900L);
-        when(userRepository.findByEmail(ownerUser.getEmail())).thenReturn(Optional.of(ownerUser));
+        when(userRepository.lockOwnerByEmail(ownerUser.getEmail())).thenReturn(Optional.of(ownerUser));
         when(passwordEncoder.matches("WrongPassword", ownerUser.getPasswordHash()))
                 .thenReturn(false);
 
@@ -174,7 +175,7 @@ class OwnerAuthServiceTest {
     @Test
     void lockoutEmailFailureNeverClearsLockOrIssuesToken() {
         when(loginAttemptService.isBlocked(ownerUser.getEmail())).thenReturn(false, true);
-        when(userRepository.findByEmail(ownerUser.getEmail())).thenReturn(Optional.of(ownerUser));
+        when(userRepository.lockOwnerByEmail(ownerUser.getEmail())).thenReturn(Optional.of(ownerUser));
         when(passwordEncoder.matches("WrongPassword", ownerUser.getPasswordHash()))
                 .thenReturn(false);
         doThrow(new IllegalStateException("test provider unavailable"))
@@ -207,7 +208,7 @@ class OwnerAuthServiceTest {
                 .isInstanceOf(UnauthorizedException.class)
                 .hasMessageContaining("temporarily locked");
 
-        verify(userRepository, never()).findByEmail(anyString());
+        verify(userRepository, never()).lockOwnerByEmail(anyString());
     }
 
     @Test
@@ -218,7 +219,7 @@ class OwnerAuthServiceTest {
                 new OwnerLoginRequest("owner@trasuatac.com", "Password123", null);
 
         when(loginAttemptService.isBlocked("owner@trasuatac.com")).thenReturn(false);
-        when(userRepository.findByEmail("owner@trasuatac.com")).thenReturn(Optional.of(ownerUser));
+        when(userRepository.lockOwnerByEmail("owner@trasuatac.com")).thenReturn(Optional.of(ownerUser));
         when(passwordEncoder.matches("Password123", "hashed-password-123")).thenReturn(true);
 
         assertThatThrownBy(() -> ownerAuthService.login(request))

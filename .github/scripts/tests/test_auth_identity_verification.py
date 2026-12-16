@@ -394,7 +394,7 @@ class StaffLoginCoverageTest(unittest.TestCase):
         return path, ledger
 
     def test_suite_completeness_and_registration_policy(self):
-        for mode, count in [("All", 76), ("Registration", 20)]:
+        for mode, count in [("All", 77), ("Registration", 20)]:
             path, ledger = self.suite(mode)
             self.assertEqual(verifier.verify_suite(self.root, path, mode, self.run), count)
         self.assertNotIn(verifier.STAFF_TASK, verifier.expected_tasks("Registration"))
@@ -403,7 +403,8 @@ class StaffLoginCoverageTest(unittest.TestCase):
             verifier.verify(self.root, verifier.STAFF_TASK, self.base, "Registration", self.run)
 
     def test_suite_rejects_omitted_task_even_when_all_recorded_tasks_pass(self):
-        for missing in (verifier.STAFF_TASK, verifier.PLATFORM_TASK, verifier.BRANCH_TASK):
+        for missing in (verifier.STAFF_TASK, verifier.PLATFORM_TASK, verifier.BRANCH_TASK,
+                        "auth-service:ownerMfaPostgresTest"):
             path, ledger = self.suite()
             ledger["tasks"] = [t for t in ledger["tasks"] if t["task"] != missing]
             path.write_text(json.dumps(ledger))

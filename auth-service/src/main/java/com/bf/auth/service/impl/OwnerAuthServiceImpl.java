@@ -5,6 +5,7 @@ import com.bf.auth.dto.request.OwnerLoginRequest;
 import com.bf.auth.dto.request.ResetPasswordRequest;
 import com.bf.auth.dto.request.SwitchTenantRequest;
 import com.bf.auth.dto.response.OwnerLoginResponse;
+import com.bf.auth.dto.response.OwnerMfaResponses.LoginResult;
 import com.bf.auth.dto.response.SwitchTenantResponse;
 import com.bf.auth.dto.response.TenantSummaryResponse;
 import com.bf.auth.dto.response.UserSummaryResponse;
@@ -19,6 +20,7 @@ import com.bf.auth.service.EmailService;
 import com.bf.auth.service.JwtTokenService;
 import com.bf.auth.service.LoginAttemptService;
 import com.bf.auth.service.OwnerAuthService;
+import com.bf.auth.service.OwnerMfaService;
 import com.bf.auth.service.PasswordResetTokenService;
 import com.bf.auth.service.StaffSessionService;
 import com.bf.auth.service.TokenRevocationService;
@@ -55,6 +57,7 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
     private final PasswordResetTokenService passwordResetTokenService;
     private final EmailService emailService;
     private final TokenRevocationService tokenRevocationService;
+    private final OwnerMfaService ownerMfaService;
 
     @Autowired(required = false)
     private StaffSessionService staffSessionService;
@@ -65,6 +68,26 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
     @Override
     @Transactional
     public OwnerLoginResponse login(OwnerLoginRequest request) {
+        User user = authenticateOwner(request);
+        ownerMfaService.challengeFor(user, request.tenantId(), false);
+        return issueOwnerSession(user, request.tenantId());
+    }
+
+    @Override
+    @Transactional
+    public LoginResult authenticateWithMfa(OwnerLoginRequest request) {
+        User user = authenticateOwner(request);
+        var challenge = ownerMfaService.challengeFor(user, request.tenantId(), true);
+        return challenge != null ? challenge : issueOwnerSession(user, request.tenantId());
+    }
+
+    @Override
+    public OwnerLoginResponse verifyMfa(String challengeToken, String code) {
+        return ownerMfaService.verify(challengeToken, code,
+                owner -> issueOwnerSession(owner.user(), owner.tenantId()));
+    }
+
+    private User authenticateOwner(OwnerLoginRequest request) {
         String normalizedEmail = request.email().toLowerCase(Locale.ROOT).trim();
 
         // 1. Kiểm tra tài khoản có đang bị khóa tạm thời hay không
@@ -85,7 +108,7 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         // 2. Tìm kiếm User theo email trong System Scope (Bypass tenant filter)
         User user =
                 TenantContextHolder.executeAsSystem(
-                                () -> userRepository.findByEmail(normalizedEmail))
+                                () -> userRepository.lockOwnerByEmail(normalizedEmail))
                         .orElse(null);
 
         // 3. Kiểm tra tính hợp lệ của mật khẩu và vai trò OWNER
@@ -127,6 +150,10 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         // 5. Đăng nhập thành công -> Xóa các lần thử sai và cờ khóa
         loginAttemptService.recordLoginSuccess(normalizedEmail);
 
+        return user;
+    }
+
+    private OwnerLoginResponse issueOwnerSession(User user, UUID requestedTenantId) {
         // 6. Lấy danh sách gian hàng thuộc quyền sở hữu của OWNER
         List<Tenant> ownedTenants =
                 TenantContextHolder.executeAsSystem(
@@ -138,10 +165,10 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
 
         // 7. Xác định gian hàng làm việc hiện tại
         Tenant selectedTenant;
-        if (request.tenantId() != null) {
+        if (requestedTenantId != null) {
             selectedTenant =
                     ownedTenants.stream()
-                            .filter(t -> t.getId().equals(request.tenantId()))
+                            .filter(t -> t.getId().equals(requestedTenantId))
                             .findFirst()
                             .orElseThrow(
                                     () ->

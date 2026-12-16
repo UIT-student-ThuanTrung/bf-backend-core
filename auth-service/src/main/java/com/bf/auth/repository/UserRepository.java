@@ -28,6 +28,10 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     @Query("select u from User u where u.roleCode = 'SUPER_ADMIN' and u.username = :identifier")
     Optional<User> lockPlatformAccountByUsername(@Param("identifier") String identifier);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select u from User u where u.roleCode = 'OWNER' and u.email = :identifier")
+    Optional<User> lockOwnerByEmail(@Param("identifier") String identifier);
+
     boolean existsByEmail(String email);
 
     boolean existsByPhone(String phone);
