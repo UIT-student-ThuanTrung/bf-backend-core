@@ -129,7 +129,10 @@ public class ShiftApprovalPinService {
             return Decision.DENIED;
         }
         if (!encoder.matches(pin, hashes.getFirst())) {
-            attempts.recordFailure(tenant, actor);
+            boolean locked = attempts.recordFailure(tenant, actor);
+            if (locked && success == Decision.DISCOUNT_VERIFIED) {
+                return Decision.LOCKED;
+            }
             return Decision.DENIED;
         }
         attempts.clearFailures(tenant, actor);

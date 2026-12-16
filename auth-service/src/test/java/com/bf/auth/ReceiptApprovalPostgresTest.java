@@ -787,6 +787,31 @@ class ReceiptApprovalPostgresTest {
     }
 
     @Test
+    void discountPinReportsLockOnThirdFailureAndAcceptsCorrectPinAfterExpiry() {
+        shiftActor("MANAGER");
+        adminJdbc.update("update " + schema + ".users set branch_id=? where id=?", branch, manager);
+        assertThat(enroll("9865").status()).isEqualTo(200);
+        var pins = new ShiftApprovalPinService(service, jdbc, encoder);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Decision denied =
+                    tx.execute(t -> pins.verifyDiscount(manager, requester, "CASHIER", "1234"));
+            assertThat(denied).isEqualTo(Decision.DENIED);
+        }
+        Decision third = tx.execute(t -> pins.verifyDiscount(manager, requester, "CASHIER", "1234"));
+        assertThat(third).isEqualTo(Decision.LOCKED);
+        Decision locked = tx.execute(t -> pins.verifyDiscount(manager, requester, "CASHIER", "9865"));
+        assertThat(locked).isEqualTo(Decision.LOCKED);
+
+        adminJdbc.update(
+                "update " + schema + ".receipt_pin_attempts"
+                        + " set locked_until=clock_timestamp() where tenant_id=? and approver_id=?",
+                tenant,
+                manager);
+        Decision expired = tx.execute(t -> pins.verifyDiscount(manager, requester, "CASHIER", "9865"));
+        assertThat(expired).isEqualTo(Decision.DISCOUNT_VERIFIED);
+    }
+
+    @Test
     void shiftPinLocksAfterThreeCommittedFailuresAndExpires() {
         shiftActor("MANAGER");
         adminJdbc.update("update " + schema + ".users set branch_id=? where id=?", branch, manager);
