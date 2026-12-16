@@ -78,6 +78,9 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalTime;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import com.bf.order.service.SalesReport;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -546,6 +549,42 @@ class OrderBusinessPostgresTest {
         assertThat(root.queryForObject("SELECT COUNT(*) FROM " + schema
                 + ".order_outbox WHERE target='CASHFLOW' AND order_id=?", Integer.class, id))
                 .isEqualTo(4);
+    }
+
+    @Test
+    void ownerSalesMatchSealedShiftWithoutDuplicatingSplitReceipts() throws Exception {
+        var draft = add(create(UUID.randomUUID())).order();
+        var id = draft.orderId();
+        var first = lifecycleResult(lifecycleHttp(id, "pay", draft.version(), "first",
+                new PaymentInput("CASH", BigDecimal.ONE, null), scope)).order();
+        var paid = lifecycleResult(lifecycleHttp(id, "pay", first.version(), "second",
+                new PaymentInput("CARD", first.balanceDue(), "report-card"), scope)).order();
+        var report = app.getBean(SalesReport.class);
+        var owner = new OrderScope(tenant, branch, actor, OrderScope.Role.OWNER);
+        var other = new OrderScope(tenant, UUID.randomUUID(), actor, OrderScope.Role.OWNER);
+        var day = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
+        assertThatThrownBy(() -> as(scope, () -> report.read(day, day))).hasMessage("OWNER_REQUIRED");
+        assertThat(as(other, () -> report.read(day, day)).rows()).isEmpty();
+        assertThat(as(owner, () -> report.read(day.minusDays(2), day.minusDays(1))).rows()).isEmpty();
+        var gate = app.getBean(OrderShiftSeal.class);
+        assertThatThrownBy(() -> as(scope, () -> gate.seal(shift))).hasMessage("SHIFT_ORDERS_PENDING");
+        var worker = new OrderOutbox(transactions, new OrderJobExecutor(tenant + ":" + branch), owners, "", 2);
+        for (int i = 0; i < 10; i++) {
+            var event = as(scope, worker::claim);
+            if (event == null) {
+                break;
+            }
+            assertThat(as(scope, () -> worker.complete(event, null))).isTrue();
+        }
+        var sealed = as(scope, () -> gate.seal(shift));
+        var rows = as(owner, () -> report.read(day, day)).rows();
+        assertThat(rows.stream().filter(r -> "METHOD".equals(r.dimension()))).hasSize(2);
+        for (String key : List.of("DAY", "SHIFT", "TYPE", "ITEM", "CATEGORY", "STAFF", "HOUR", "METHOD")) {
+            var total = rows.stream().filter(r -> key.equals(r.dimension()))
+                    .map(r -> r.amount()).reduce(BigDecimal.ZERO, BigDecimal::add);
+            assertThat(total).as(key).isEqualByComparingTo(sealed.cash().add(sealed.card()));
+            assertThat(total).isEqualByComparingTo(paid.finalPayable());
+        }
     }
 
     @Test
