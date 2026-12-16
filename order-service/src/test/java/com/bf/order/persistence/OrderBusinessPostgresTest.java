@@ -620,6 +620,33 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void qrItemsRequireDistinctTransferReferencesAndPreserveTheBalance() throws Exception {
+        var draft = add(add(create(UUID.randomUUID()))).order();
+        UUID id = draft.orderId();
+        var paid = as(scope, () -> service.applyBankTransfer(id, draft.version(), "payment",
+                new PaymentInput("VIETQR", draft.finalPayable(), "original-qr"))).order();
+        var manager = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var items = List.of(paid.items().getFirst().orderItemId());
+        var first = Map.of("reason", "Dish", "orderItemIds", items, "manualQrRefundReference", "bank-line");
+        assertThat(lifecycleHttp(id, "refund", paid.version(), "missing",
+                Map.of("reason", "Dish", "orderItemIds", items), manager).statusCode()).isEqualTo(400);
+        var result = lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "first", first, manager));
+        assertThat(result.order().status()).isEqualTo(Order.Status.PARTIALLY_REFUNDED);
+        int version = result.order().version();
+        var duplicate = lifecycleHttp(id, "refund", version, "duplicate",
+                Map.of("reason", "Rest", "manualQrRefundReference", "bank-line"), manager);
+        assertThat(duplicate.statusCode()).isEqualTo(409);
+        assertThat(duplicate.body()).contains("MANUAL_QR_REFUND_REFERENCE_ALREADY_USED");
+        assertThat(count("order_refunds")).isOne();
+        var rest = lifecycleResult(lifecycleHttp(id, "refund", version, "rest",
+                Map.of("reason", "Rest", "manualQrRefundReference", "bank-rest"), manager));
+        assertThat(rest.order().status()).isEqualTo(Order.Status.REFUNDED);
+        assertThat(root.queryForObject("SELECT sum(amount) FROM " + schema
+                + ".order_refunds WHERE order_id=? AND payment_method='VIETQR'", BigDecimal.class, id))
+                .isEqualByComparingTo(paid.paidTotal());
+    }
+
+    @Test
     void manualQrRefundRecordsOneReferenceAndPreservesOriginalPayment() throws Exception {
         var first = settledQrOrder("incoming-qr-1");
         var id = first.order().orderId();

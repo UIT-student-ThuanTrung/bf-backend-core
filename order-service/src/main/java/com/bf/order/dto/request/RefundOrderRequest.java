@@ -14,5 +14,5 @@ public record RefundOrderRequest(
         @Schema(maxLength = 128, description = "Completed external refund transfer reference, required for a single VietQR payment")
         String manualQrRefundReference,
         @JsonInclude(JsonInclude.Include.NON_NULL)
-        @Schema(description = "Whole cash order lines to refund at their paid gross. Omit to refund the remaining balance.")
+        @Schema(description = "Whole lines at paid gross for cash or one VietQR payment. Omit to refund the remaining balance.")
         List<UUID> orderItemIds) {}
