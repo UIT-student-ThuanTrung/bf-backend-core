@@ -38,9 +38,11 @@ public class PosOptionsService {
                 .orElseThrow(() -> new ResourceNotFoundException("Product not found"));
         var setting = settings.findByTenantIdAndBranchIdAndProductId(tenant, branch, productId).orElse(null);
         if (product.getStatus() != ProductStatus.ACTIVE
-                || (setting != null && !Boolean.TRUE.equals(setting.getIsAvailable()))) {
+                || (setting != null && !setting.allowsSale())) {
             var reason = setting != null && setting.getUnavailableReason() != null
-                    ? setting.getUnavailableReason().name() : product.getStatus().name();
+                    ? setting.getUnavailableReason().name()
+                    : setting != null && Boolean.FALSE.equals(setting.getMenuAvailable())
+                            ? "BRANCH_MENU_PAUSED" : product.getStatus().name();
             return new PosOptionsResponse(tenant, branch, productId, false, reason, List.of());
         }
         var groups = selections.activeGroups(tenant, productId);

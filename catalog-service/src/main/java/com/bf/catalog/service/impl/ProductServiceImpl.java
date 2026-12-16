@@ -130,6 +130,9 @@ public class ProductServiceImpl implements ProductService {
     @Override
     public List<ProductResponse> getProducts(UUID categoryId, Boolean isTopping, ProductStatus status, UUID branchId) {
         UUID tenantId = TenantContextHolder.requireTenantId();
+        if (branchId != null) {
+            BranchSecurityResolver.resolveBranchId(branchId);
+        }
 
         Specification<Product> spec = (root, query, cb) -> cb.equal(root.get("tenantId"), tenantId);
 
@@ -163,7 +166,6 @@ public class ProductServiceImpl implements ProductService {
                     .toList();
         }
 
-        // Branch-aware resolution
         Map<UUID, ProductBranchSetting> branchSettingsByProductId = productBranchSettingRepository
                 .findByTenantIdAndBranchIdAndProductIdIn(tenantId, branchId, productIds).stream()
                 .collect(Collectors.toMap(s -> s.getProduct().getId(), s -> s, (s1, s2) -> s1));
@@ -177,8 +179,16 @@ public class ProductServiceImpl implements ProductService {
 
             ProductBranchSetting setting = branchSettingsByProductId.get(p.getId());
             if (setting != null) {
-                isAvailable = Boolean.TRUE.equals(setting.getIsAvailable()) && (p.getStatus() == ProductStatus.ACTIVE);
-                reason = setting.getUnavailableReason() != null ? setting.getUnavailableReason().name() : null;
+                isAvailable = setting.allowsSale() && p.getStatus() == ProductStatus.ACTIVE;
+                reason = setting.getUnavailableReason() != null ? setting.getUnavailableReason().name()
+                        : Boolean.FALSE.equals(setting.getMenuAvailable()) ? "BRANCH_MENU_PAUSED" : null;
+                if (setting.getMenuPrice() != null) {
+                    var price = setting.getMenuPrice();
+                    varResponses = varResponses.stream()
+                            .map(v -> new ProductVariantResponse(v.id(), v.sizeCode(), v.sizeName(),
+                                    price, v.sortOrder(), v.isActive()))
+                            .toList();
+                }
             }
 
             return productMapper.toResponseWithBranchStatus(p, varResponses, isAvailable, reason);
