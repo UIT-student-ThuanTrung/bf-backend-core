@@ -728,7 +728,8 @@ public class OrderService {
             throw new OrderFailure(403, "FORBIDDEN");
         }
         String reference = input.manualQrRefundReference();
-        var request = new RefundOrderRequest(input.reason(), reference == null ? null : reference.strip());
+        var request = new RefundOrderRequest(input.reason(), reference == null ? null : reference.strip(),
+                input.orderItemIds());
         String hash = hash("REFUND:" + id, request);
         return concurrentReplay(key, hash, () -> refundOnce(id, version, key, request, hash));
     }
@@ -740,7 +741,10 @@ public class OrderService {
         }
         var stored = requireVersion(repository.get(id), version);
         verifyOpenShift(stored.order().shiftId(), stored.order().tenantId(), stored.order().branchId());
-        stored.order().refund(input.reason());
+        var lines = input.orderItemIds();
+        boolean byItem = lines != null || stored.order().status() == Order.Status.PARTIALLY_REFUNDED;
+        var amount = byItem ? cashRefundAmount(stored, lines) : null;
+        stored.order().refund(input.reason(), byItem && amount.compareTo(remainingCash(stored)) < 0);
         var payments = stored.order().payments().stream()
                 .filter(payment -> "COMPLETED".equals(payment.status()))
                 .toList();
@@ -760,9 +764,15 @@ public class OrderService {
                             }
                             OrderShiftSeal.requireWritable(sql, stored.order().shiftId());
                             var saved = repository.save(sql, stored, version);
-                            tableEvent(sql, saved, refundOpId);
-
-                            for (var payment : payments) {
+                            if (saved.order().status() == Order.Status.REFUNDED) {
+                                tableEvent(sql, saved, refundOpId);
+                            }
+                            var refunded = new ArrayList<>(stored.refundedItemIds());
+                            if (lines != null) {
+                                refunded.addAll(lines);
+                            }
+                            saved = new Stored(saved.order(), saved.version(), saved.claimEpoch(), List.copyOf(refunded));
+                            for (var payment : byItem ? List.of(payments.getFirst()) : payments) {
                                 UUID refundId = UUID.randomUUID();
                                 String refundReference = "VIETQR".equals(payment.paymentMethod()) ? reference : null;
                                 int inserted = sql.update(
@@ -770,8 +780,8 @@ public class OrderService {
                                         INSERT INTO order_refunds
                                             (refund_id,tenant_id,branch_id,order_id,shift_id,
                                              payment_method,amount,reason,refunded_by,refunded_at,
-                                             manual_qr_refund_reference)
-                                        VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                                             manual_qr_refund_reference,order_item_ids)
+                                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?::uuid[])
                                         ON CONFLICT (tenant_id,manual_qr_refund_reference)
                                             WHERE manual_qr_refund_reference IS NOT NULL DO NOTHING
                                         """,
@@ -781,11 +791,13 @@ public class OrderService {
                                         saved.order().orderId(),
                                         saved.order().shiftId(),
                                         payment.paymentMethod(),
-                                        payment.amount(),
+                                        byItem ? amount : payment.amount(),
                                         input.reason(),
                                         scope.userId(),
                                         Timestamp.from(refundedAt),
-                                        refundReference);
+                                        refundReference,
+                                        lines == null ? null : lines.stream().map(UUID::toString)
+                                                .collect(Collectors.joining(",", "{", "}")));
                                 if (inserted == 0) {
                                     throw new OrderFailure(409, "MANUAL_QR_REFUND_REFERENCE_ALREADY_USED");
                                 }
@@ -800,7 +812,7 @@ public class OrderService {
                                                 saved.order().orderId(),
                                                 refundId,
                                                 payment.paymentMethod(),
-                                                payment.amount(),
+                                                byItem ? amount : payment.amount(),
                                                 input.reason(),
                                                 refundedAt,
                                                 refundReference);
@@ -818,6 +830,38 @@ public class OrderService {
                         });
         triggerFastDispatch();
         return result;
+    }
+
+    private BigDecimal remainingCash(Stored stored) {
+        var refunded = stored.order().totals().groups().stream().flatMap(group -> group.lines().stream())
+                .filter(line -> stored.refundedItemIds().contains(line.orderItemId()))
+                .map(line -> line.gross()).reduce(BigDecimal.ZERO, BigDecimal::add);
+        return stored.order().paidTotal().subtract(refunded);
+    }
+
+    private BigDecimal cashRefundAmount(Stored stored, List<UUID> lines) {
+        var order = stored.order();
+        if (order.paidSnapshot() == null || order.paidTotal().compareTo(order.finalPayable()) != 0
+                || order.payments().stream().anyMatch(payment ->
+                        "COMPLETED".equals(payment.status()) && !"CASH".equals(payment.paymentMethod()))) {
+            throw OrderFailure.conflict("ITEM_REFUND_UNSUPPORTED");
+        }
+        var remaining = remainingCash(stored);
+        if (lines == null) {
+            return remaining;
+        }
+        var requested = new HashSet<>(lines);
+        if (requested.isEmpty() || requested.size() != lines.size() || requested.contains(null)
+                || stored.refundedItemIds().stream().anyMatch(requested::contains)) {
+            throw OrderFailure.conflict("INVALID_REFUND_ITEMS");
+        }
+        var amount = order.paidSnapshot().groups().stream().flatMap(group -> group.lines().stream())
+                .filter(line -> requested.remove(line.orderItemId()))
+                .map(line -> line.gross()).reduce(BigDecimal.ZERO, BigDecimal::add);
+        if (!requested.isEmpty() || amount.signum() <= 0 || amount.compareTo(remaining) > 0) {
+            throw OrderFailure.conflict("INVALID_REFUND_ITEMS");
+        }
+        return amount;
     }
 
     private void requireManualQrRefundReference(List<Order.Payment> payments, String reference) {

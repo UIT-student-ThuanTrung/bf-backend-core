@@ -213,7 +213,7 @@ public class OrderController {
     @io.swagger.v3.oas.annotations.Operation(
             summary = "Record a full financial refund for a paid Order",
             description =
-                    "An OWNER or MANAGER can refund a PAID Order for an open shift. Order records"
+                    "An OWNER or MANAGER can refund a paid order or its remaining balance in an open shift. Order records"
                         + " the refund against the original payment methods and enqueues Cashflow outflows."
                         + " Cashflow delivery is asynchronous. Ingredient balances are unaffected."
                         + " For a single VietQR payment, record the completed manual transfer with"

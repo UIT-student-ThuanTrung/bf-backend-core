@@ -542,6 +542,36 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void cashRefundByItemPreservesSnapshotAndRefundsOnlyRemainingCash() throws Exception {
+        var draft = add(add(create(UUID.randomUUID()))).order();
+        UUID id = draft.orderId();
+        var paid = lifecycleResult(lifecycleHttp(id, "pay", draft.version(), "paid",
+                new PaymentInput("CASH", draft.finalPayable(), null), scope)).order();
+        var manager = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var line = paid.totals().groups().getFirst().lines().getFirst();
+        var request = Map.of("reason", "Wrong item", "orderItemIds", List.of(line.orderItemId()));
+        var partial = lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "first-line", request, manager));
+        assertThat(partial.order().status()).isEqualTo(Order.Status.PARTIALLY_REFUNDED);
+        assertThat(partial.order().refundedItemIds()).containsExactly(line.orderItemId());
+        assertThat(lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "first-line", request, manager)))
+                .isEqualTo(partial);
+        var version = partial.order().version();
+        assertThat(lifecycleHttp(id, "refund", version, "again", request, manager).statusCode()).isEqualTo(409);
+        assertThat(lifecycleHttp(id, "refund", version, "unknown",
+                Map.of("reason", "Invalid", "orderItemIds", List.of(UUID.randomUUID())), manager).statusCode())
+                .isEqualTo(409);
+        assertThat(root.queryForObject("SELECT amount FROM " + schema + ".order_refunds WHERE order_id=?",
+                BigDecimal.class, id)).isEqualByComparingTo(line.gross());
+        var rest = lifecycleResult(lifecycleHttp(id, "refund", version, "rest",
+                Map.of("reason", "Return remainder"), manager));
+        assertThat(rest.order().status()).isEqualTo(Order.Status.REFUNDED);
+        assertThat(rest.order().totals()).isEqualTo(paid.totals());
+        assertThat(count("order_refunds")).isEqualTo(2);
+        assertThat(root.queryForObject("SELECT sum(amount) FROM " + schema + ".order_refunds WHERE order_id=?",
+                BigDecimal.class, id)).isEqualByComparingTo(paid.paidTotal());
+    }
+
+    @Test
     void cashRefundAndReplayRecordCashflowWithoutReturningIngredients() throws Exception {
         var draft = add(create(UUID.randomUUID())).order();
         UUID id = draft.orderId();

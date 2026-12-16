@@ -154,7 +154,8 @@ public final class OrderApi {
             List<Order.Payment> payments,
             BigDecimal finalPayable,
             BigDecimal paidTotal,
-            BigDecimal balanceDue) {
+            BigDecimal balanceDue,
+            List<UUID> refundedItemIds) {
         public View {
             if (orderType == null && tableId != null) {
                 orderType = Order.Type.DINE_IN;
@@ -209,7 +210,8 @@ public final class OrderApi {
                     List.of(),
                     totals != null ? totals.gross() : BigDecimal.ZERO,
                     BigDecimal.ZERO,
-                    totals != null ? totals.gross() : BigDecimal.ZERO);
+                    totals != null ? totals.gross() : BigDecimal.ZERO,
+                    List.of());
         }
 
         public View(
@@ -273,7 +275,8 @@ public final class OrderApi {
                     order.payments(),
                     order.finalPayable(),
                     order.paidTotal(),
-                    order.balanceDue());
+                    order.balanceDue(),
+                    stored.refundedItemIds());
         }
     }
 
