@@ -1459,6 +1459,7 @@ class IdentityLifecycleProvidersPostgresTest {
         String challenge = login.body().path("data").path("challengeToken").asText();
         var verified = ownerMfa(second, "verify", Map.of("challengeToken", challenge, "code", currentCode(secret)), null);
         assertThat(verified.status()).isEqualTo(200);
+        assertThat(verified.body().path("data").has("refreshToken")).isFalse();
         String signedJwt = verified.body().path("data").path("accessToken").asText();
         assertThat(signedJwt).isNotBlank();
 
@@ -1502,7 +1503,15 @@ class IdentityLifecycleProvidersPostgresTest {
 
     private static Response ownerMfa(int port, String operation, Map<String, ?> fields, String bearer)
             throws Exception {
-        fields.values().stream().filter(String.class::isInstance).map(String.class::cast).forEach(CANARIES::add);
+        for (String field : List.of("password", "challengeToken", "enrollmentToken", "backupCode")) {
+            if (fields.get(field) instanceof String secret) {
+                CANARIES.add(secret);
+            }
+        }
+        if (fields.get("code") instanceof String code) {
+            CANARIES.add("\"code\":\"" + code + "\"");
+            CANARIES.add("code=" + code);
+        }
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/auth/owner-mfa/" + operation))
                 .timeout(Duration.ofSeconds(65))
                 .header("Content-Type", "application/json");
