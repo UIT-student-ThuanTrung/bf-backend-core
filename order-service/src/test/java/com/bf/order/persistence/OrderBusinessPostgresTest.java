@@ -1139,6 +1139,7 @@ class OrderBusinessPostgresTest {
                 "orders",
                 "order_item_approvals",
                 "order_item_approval_uses",
+                "order_discount_approval_uses",
                 "reservation_windows",
                 "table_reservations",
                 "order_table_epochs",
