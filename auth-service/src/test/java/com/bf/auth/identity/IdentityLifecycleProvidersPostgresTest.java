@@ -1433,7 +1433,7 @@ class IdentityLifecycleProvidersPostgresTest {
                         HttpResponse.BodyHandlers.ofString());
         assertThat(switched.statusCode()).isEqualTo(200);
         CANARIES.add(JSON.readTree(switched.body()).path("data").path("accessToken").asText());
-        verifyOwnerMfaLifecycle(AUTH, actor.path("email").asText(), body.get("password"), jwt);
+        verifyOwnerMfaLifecycle(GATEWAY, actor.path("email").asText(), body.get("password"), jwt);
     }
 
     private static void verifyOwnerMfaLifecycle(List<Integer> ports, String email, Object password, String initialJwt)
