@@ -553,6 +553,12 @@ class OrderBusinessPostgresTest {
 
         var refunded = lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "cash-refund", request, manager));
         assertThat(refunded.order().status()).isEqualTo(Order.Status.REFUNDED);
+        String legacyPayload = "REFUND:" + id + "\n{\"reason\":\"Customer refund\"}";
+        String legacyHash = HexFormat.of().formatHex(
+                MessageDigest.getInstance("SHA-256").digest(legacyPayload.getBytes(StandardCharsets.UTF_8)));
+        assertThat(root.queryForObject("SELECT request_hash FROM " + schema
+                + ".order_operations WHERE order_id=? AND idempotency_key='cash-refund'",
+                String.class, id)).isEqualTo(legacyHash);
         assertThat(lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "cash-refund", request, manager)))
                 .isEqualTo(refunded);
         assertThat(root.queryForObject("SELECT count(*) FROM " + schema
@@ -562,6 +568,65 @@ class OrderBusinessPostgresTest {
                 Integer.class, id)).isOne();
         assertThat(root.queryForObject("SELECT count(*) FROM " + schema
                 + ".order_outbox WHERE order_id=? AND target='INVENTORY'", Integer.class, id)).isZero();
+    }
+
+    @Test
+    void manualQrRefundRecordsOneReferenceAndPreservesOriginalPayment() throws Exception {
+        var first = settledQrOrder("incoming-qr-1");
+        var id = first.order().orderId();
+        var manager = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var foreign = new OrderScope(tenant, UUID.randomUUID(), UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var absent = Map.of("reason", "Refund");
+        var reference = Map.of("reason", "Refund", "manualQrRefundReference", "  external-refund-1  ");
+        assertThat(lifecycleHttp(id, "refund", first.order().version(), "bad-role", reference, scope)
+                .statusCode()).isEqualTo(403);
+        assertThat(lifecycleHttp(id, "refund", first.order().version(), "bad-branch", reference, foreign)
+                .statusCode()).isEqualTo(404);
+        var missing = lifecycleHttp(id, "refund", first.order().version(), "missing", absent, manager);
+        assertThat(missing.statusCode()).isEqualTo(400);
+        assertThat(missing.body()).contains("MANUAL_QR_REFUND_REFERENCE_REQUIRED");
+        var incoming = lifecycleHttp(id, "refund", first.order().version(), "incoming",
+                Map.of("reason", "Refund", "manualQrRefundReference", "incoming-qr-1"), manager);
+        assertThat(incoming.statusCode()).isEqualTo(400);
+        assertThat(incoming.body()).contains("MANUAL_QR_REFUND_REFERENCE_INVALID");
+        var tooLong = lifecycleHttp(id, "refund", first.order().version(), "too-long",
+                Map.of("reason", "Refund", "manualQrRefundReference", "x".repeat(129)), manager);
+        assertThat(tooLong.statusCode()).isEqualTo(400);
+        assertThat(count("order_refunds")).isZero();
+
+        var refunded = lifecycleResult(lifecycleHttp(id, "refund", first.order().version(),
+                "qr-refund", reference, manager));
+        assertThat(refunded.order().status()).isEqualTo(Order.Status.REFUNDED);
+        assertThat(lifecycleResult(lifecycleHttp(id, "refund", first.order().version(),
+                "qr-refund", reference, manager))).isEqualTo(refunded);
+        assertThat(lifecycleHttp(id, "refund", first.order().version(), "qr-refund",
+                Map.of("reason", "Refund", "manualQrRefundReference", "changed-refund"), manager)
+                .statusCode()).isEqualTo(409);
+        assertThat(root.queryForObject("SELECT manual_qr_refund_reference FROM " + schema
+                + ".order_refunds WHERE order_id=? AND payment_method='VIETQR'",
+                String.class, id)).isEqualTo("external-refund-1");
+        assertThat(root.queryForObject("SELECT transaction_reference FROM " + schema
+                + ".order_payments WHERE order_id=?", String.class, id)).isEqualTo("incoming-qr-1");
+        assertThat(root.queryForObject("SELECT payload->>'manualQrRefundReference' FROM " + schema
+                + ".order_outbox WHERE order_id=? AND target='CASHFLOW' AND payload->>'action'='ORDER_REFUND'",
+                String.class, id)).isEqualTo("external-refund-1");
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_outbox WHERE order_id=? AND target='INVENTORY'", Integer.class, id)).isZero();
+
+        var second = settledQrOrder("incoming-qr-2");
+        var duplicate = lifecycleHttp(second.order().orderId(), "refund", second.order().version(),
+                "duplicate-qr-refund", reference, manager);
+        assertThat(duplicate.statusCode()).isEqualTo(409);
+        assertThat(duplicate.body()).contains("MANUAL_QR_REFUND_REFERENCE_ALREADY_USED");
+        assertThat(root.queryForObject("SELECT status FROM " + schema + ".orders WHERE order_id=?",
+                String.class, second.order().orderId())).isEqualTo("PAID");
+        assertThat(count("order_refunds")).isOne();
+    }
+
+    private Result settledQrOrder(String incomingReference) {
+        var draft = add(create(UUID.randomUUID())).order();
+        return as(scope, () -> service.applyBankTransfer(draft.orderId(), draft.version(),
+                UUID.randomUUID().toString(), new PaymentInput("VIETQR", draft.finalPayable(), incomingReference)));
     }
 
     @Test
@@ -590,6 +655,12 @@ class OrderBusinessPostgresTest {
         var paid = as(scope, () -> service.applyBankTransfer(id, part.order().version(), "bank", bank));
         assertThat(paid.order().status()).isEqualTo(Order.Status.PAID);
         assertThat(as(scope, () -> service.bills(id)).paid().get(2)).isEqualByComparingTo(total.subtract(first));
+        var manager = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var mixedRefund = lifecycleHttp(id, "refund", paid.order().version(), "mixed-refund",
+                Map.of("reason", "Refund", "manualQrRefundReference", "external-mixed"), manager);
+        assertThat(mixedRefund.statusCode()).isEqualTo(409);
+        assertThat(mixedRefund.body()).contains("MANUAL_QR_REFUND_PAYMENT_UNSUPPORTED");
+        assertThat(count("order_refunds")).isZero();
     }
 
     @Test
