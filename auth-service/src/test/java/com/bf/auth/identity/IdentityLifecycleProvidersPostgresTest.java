@@ -199,6 +199,8 @@ class IdentityLifecycleProvidersPostgresTest {
                                 publicKey.toUri().toString(),
                                 "AUTH_MFA_KEYSET_FILE",
                                 mfaKeys.toString(),
+                                "AUTH_BRANCH_PLAN_CAPS_ENABLED",
+                                "true",
                                 "AUTH_OWNER_MFA_ENROLLMENT_ENABLED",
                                 "true"));
                 int gateway = port();

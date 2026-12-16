@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.bf.auth.config.BranchPlanLimits;
 import com.bf.auth.dto.request.CreateBranchRequest;
 import com.bf.auth.entity.Branch;
 import com.bf.auth.entity.Tenant;
@@ -48,7 +49,8 @@ class BranchContextServiceTest {
                     branches,
                     verification,
                     mock(AccessRevocationStore.class),
-                    tokens);
+                    tokens,
+                    new BranchPlanLimits(true, 2, 3, 10, 50));
 
     private static String credential(UUID user, UUID tenant, String profile, String flag)
             throws Exception {
@@ -129,6 +131,10 @@ class BranchContextServiceTest {
         assertThat(result.branchCode()).isEqualTo("CN-02");
         assertThat(result.name()).isEqualTo("Chi nhánh 02");
 
+        when(branches.countByTenantIdAndStatus(tenantId, "ACTIVE")).thenReturn(2L);
+        assertThatThrownBy(() -> service.create(credential(userId, tenantId, "STAFF", null), request))
+                .isInstanceOfSatisfying(IdentityOperationException.class,
+                        exception -> assertThat(exception.reason()).isEqualTo("BRANCH_PLAN_LIMIT_REACHED"));
         when(branches.existsByTenantIdAndBranchCodeIgnoreCase(tenantId, "CN-02")).thenReturn(true);
         assertThatThrownBy(() -> service.create(credential(userId, tenantId, "STAFF", null), request))
                 .isInstanceOfSatisfying(IdentityOperationException.class,

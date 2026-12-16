@@ -24,5 +24,7 @@ public interface BranchRepository extends JpaRepository<Branch, UUID> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<Branch> findForUpdateByIdAndTenantId(UUID id, UUID tenantId);
 
+    long countByTenantIdAndStatus(UUID tenantId, String status);
+
     List<Branch> findByTenantId(UUID tenantId);
 }
