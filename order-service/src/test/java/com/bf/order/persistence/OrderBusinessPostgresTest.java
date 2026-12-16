@@ -39,6 +39,7 @@ import com.bf.order.service.OrderContactService;
 import com.bf.order.service.OrderContactWindow;
 import com.bf.order.service.OrderOutbox;
 import com.bf.order.service.CancellationReport;
+import com.bf.order.service.OrderActivity;
 import com.bf.order.service.OrderService;
 import com.bf.order.service.VietQrPaymentService;
 import com.zaxxer.hikari.HikariConfig;
@@ -205,9 +206,15 @@ class OrderBusinessPostgresTest {
         assertThat(consumeItemApproval(scope, id, change)).isEqualTo(reviewer);
         assertThatThrownBy(() -> consumeItemApproval(scope, id, change)).hasMessage("ITEM_APPROVAL_INVALID");
         var old = UUID.randomUUID();
-        as(scope, () -> transactions.write(sql -> ItemApprovals.issue(sql, old, reviewer, change)));
-        root.update("UPDATE " + schema + ".order_item_approvals SET approved_at=now()-interval '5 minutes'"
-                + " WHERE approval_id=?", old);
+        assertThatThrownBy(() -> root.update("UPDATE " + schema
+                + ".order_item_approvals SET approved_at=now()-interval '5 minutes' WHERE approval_id=?", id))
+                .hasMessageContaining("Order activity is immutable");
+        assertThat(root.update("INSERT INTO " + schema + ".order_item_approvals "
+                + "(tenant_id,branch_id,approval_id,order_id,version,item_id,device_id,requester_id,"
+                + "approver_id,reason_code,fingerprint,approved_at) "
+                + "SELECT tenant_id,branch_id,?,order_id,version,item_id,device_id,requester_id,"
+                + "approver_id,reason_code,fingerprint,now()-interval '5 minutes' FROM " + schema
+                + ".order_item_approvals WHERE approval_id=?", old, id)).isOne();
         assertThatThrownBy(() -> consumeItemApproval(scope, old, change)).hasMessage("ITEM_APPROVAL_INVALID");
     }
 
@@ -568,6 +575,29 @@ class OrderBusinessPostgresTest {
         } finally {
             field.setInt(service, window);
         }
+    }
+
+    @Test
+    void refundActivityIsImmutablePrivateAndScoped() throws Exception {
+        var draft = add(create(UUID.randomUUID())).order();
+        UUID id = draft.orderId();
+        var paid = lifecycleResult(lifecycleHttp(id, "pay", draft.version(), "paid",
+                new PaymentInput("CASH", draft.finalPayable(), null), scope)).order();
+        var manager = role(OrderScope.Role.MANAGER);
+        var owner = role(OrderScope.Role.OWNER);
+        var other = new OrderScope(tenant, UUID.randomUUID(), UUID.randomUUID(), OrderScope.Role.OWNER);
+        lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "refund", Map.of("reason", "secret text"), manager));
+        var report = new OrderActivity(transactions);
+        var page = as(owner, () -> report.list(manager.userId(), OrderActivity.Action.REFUND, null, null, 0));
+        assertThat(page.entries()).hasSize(1);
+        assertThat(page.entries().getFirst().amount()).isEqualByComparingTo(paid.paidTotal());
+        assertThat(page.toString()).doesNotContain("secret text");
+        assertThat(as(other, () -> report.list(null, null, null, null, 0)).entries()).isEmpty();
+        assertThat(as(owner, () -> report.list(null, OrderActivity.Action.ITEM_APPROVAL, null, null, 0)).entries()).isEmpty();
+        assertThatThrownBy(() -> as(manager, () -> report.list(null, null, null, null, 0)))
+                .hasMessage("OWNER_REQUIRED");
+        assertThatThrownBy(() -> root.update("DELETE FROM " + schema + ".order_refunds WHERE order_id=?", id))
+                .hasMessageContaining("Order activity is immutable");
     }
 
     @Test
