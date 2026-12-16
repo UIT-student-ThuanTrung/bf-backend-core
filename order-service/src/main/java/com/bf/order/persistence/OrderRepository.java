@@ -34,7 +34,10 @@ public class OrderRepository {
         this.json = json;
     }
 
-    public record Stored(Order order, int version, long claimEpoch) {
+    public record Stored(Order order, int version, long claimEpoch, List<UUID> refundedItemIds) {
+        public Stored(Order order, int version, long claimEpoch) {
+            this(order, version, claimEpoch, List.of());
+        }
     }
 
     public Stored create(Order order) {
@@ -167,9 +170,10 @@ public class OrderRepository {
         if (current.version() != expectedVersion) {
             throw new OrderFailure(412, "STALE_ORDER_VERSION");
         }
-        // PAID orders are financially locked except for authenticated US-18 full refund (PAID -> REFUNDED).
-        if (current.order().status() == Order.Status.PAID
-                && order.status() != Order.Status.PAID
+        if ((current.order().status() == Order.Status.PAID
+                || current.order().status() == Order.Status.PARTIALLY_REFUNDED)
+                && order.status() != current.order().status()
+                && order.status() != Order.Status.PARTIALLY_REFUNDED
                 && order.status() != Order.Status.REFUNDED) {
             throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED");
         }
@@ -558,7 +562,12 @@ public class OrderRepository {
                         serviceFee,
                         payments),
                 header.version(),
-                header.claimEpoch());
+                header.claimEpoch(),
+                order.status() == Order.Status.PARTIALLY_REFUNDED || order.status() == Order.Status.REFUNDED
+                        ? sql.queryForList("SELECT unnest(order_item_ids) FROM order_refunds "
+                                + "WHERE tenant_id=? AND branch_id=? AND order_id=? ORDER BY refunded_at,refund_id",
+                                UUID.class, scope.tenantId(), scope.branchId(), id)
+                        : List.of());
     }
 
     private Stored header(ResultSet rs) throws SQLException {

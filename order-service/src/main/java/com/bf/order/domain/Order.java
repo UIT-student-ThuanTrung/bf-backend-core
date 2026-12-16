@@ -1127,13 +1127,17 @@ public final class Order {
     }
 
     public void refund(String reason) {
-        if (status != Status.PAID) {
+        refund(reason, false);
+    }
+
+    public void refund(String reason, boolean partial) {
+        if (status != Status.PAID && status != Status.PARTIALLY_REFUNDED) {
             throw OrderFailure.conflict("ORDER_NOT_REFUNDABLE");
         }
         if (reason == null || reason.isBlank() || reason.length() > 500) {
             throw new OrderFailure(400, "INVALID_REFUND_REASON");
         }
-        status = Status.REFUNDED;
+        status = partial ? Status.PARTIALLY_REFUNDED : Status.REFUNDED;
         holdsTable = false;
     }
 
