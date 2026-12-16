@@ -60,6 +60,11 @@ public class SaleConsumptionReversalService {
             return documentRow(who, priorBySource.getFirst());
         }
 
+        if (repo.hasOrderConsumptionStream(who)) {
+            throw new InventoryException(409, "SEQUENCED_SOURCE_REQUIRED",
+                    "Legacy reversal is disabled for a branch with an enrolled Order stream");
+        }
+
         List<UUID> saleDocs = repo.jdbc().query(
                 "select document_id from inventory_processing_documents"
                         + " where tenant_id=? and branch_id=? and operation='SALE' and operation_key=?",

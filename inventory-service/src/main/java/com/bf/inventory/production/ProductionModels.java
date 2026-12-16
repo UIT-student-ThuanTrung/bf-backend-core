@@ -70,7 +70,22 @@ public final class ProductionModels {
             @NotNull @Positive @Digits(integer = 9, fraction = 3) BigDecimal quantity,
             @NotNull Instant occurredAt,
             @NotNull List<@NotNull UUID> optionItemIds,
-            @NotNull Trigger trigger) {
+            @NotNull Trigger trigger,
+            UUID sourceEpoch,
+            @Positive Long sourceSequence,
+            UUID sourceEventId) {
+        public Consumption(UUID sourcePartId, UUID variantId, BigDecimal quantity, Instant occurredAt,
+                List<UUID> optionItemIds, Trigger trigger) {
+            this(sourcePartId, variantId, quantity, occurredAt, optionItemIds, trigger, null, null, null);
+        }
+
+        public boolean hasSourceMetadata() {
+            return sourceEpoch != null || sourceSequence != null || sourceEventId != null;
+        }
+
+        public boolean sequenced() {
+            return sourceEpoch != null && sourceSequence != null && sourceSequence > 0 && sourceEventId != null;
+        }
     }
 
     public enum Trigger {
