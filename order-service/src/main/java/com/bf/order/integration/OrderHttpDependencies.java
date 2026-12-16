@@ -493,7 +493,8 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
             body.put("occurredAt", payload.path("occurredAt").asText());
             body.set("optionItemIds", payload.path("optionItemIds"));
             body.put("trigger", trigger);
-            JsonNode doc = call("inventory", "consume", body, JsonNode.class);
+            String operation = consumptionOperation(payload, body, eventId);
+            JsonNode doc = call("inventory", operation, body, JsonNode.class);
             if (doc == null || doc.path("documentId").asText("").isBlank()) {
                 throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
             }
@@ -524,6 +525,31 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         }
     }
 
+    private static String consumptionOperation(JsonNode payload, ObjectNode body, UUID eventId) {
+        if (!payload.has("sourceEpoch") && !payload.has("sourceSequence") && !payload.has("sourceEventId")) {
+            return "consume";
+        }
+        var epoch = payload.path("sourceEpoch");
+        var sequence = payload.path("sourceSequence");
+        if (!epoch.isTextual() || !sequence.isIntegralNumber() || !sequence.canConvertToLong()
+                || sequence.asLong() < 1
+                || (payload.has("sourceEventId") && !eventId.toString().equals(payload.path("sourceEventId").asText()))) {
+            throw new OrderFailure(400, "INVALID_CONSUMPTION_SOURCE_POSITION");
+        }
+        try {
+            String sourceEpoch = UUID.fromString(epoch.asText()).toString();
+            if (!sourceEpoch.equalsIgnoreCase(epoch.asText())) {
+                throw new IllegalArgumentException("Invalid source epoch");
+            }
+            body.put("sourceEpoch", sourceEpoch);
+        } catch (IllegalArgumentException invalid) {
+            throw new OrderFailure(400, "INVALID_CONSUMPTION_SOURCE_POSITION");
+        }
+        body.put("sourceSequence", sequence.asLong());
+        body.put("sourceEventId", eventId.toString());
+        return "consume-sequenced";
+    }
+
     private <T> T call(String owner, String action, Object body, Class<T> type) {
         return call(owner, action, body, type, false);
     }
@@ -546,6 +572,10 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                 throw new IllegalArgumentException();
             }
         } catch (IllegalArgumentException ex) {
+            throw new OrderFailure(503, "DEPENDENCY_CONFIGURATION_INVALID");
+        }
+        if ("inventory".equals(owner) && "consume-sequenced".equals(action)
+                && !"/internal/inventory/consumptions/sequenced".equals(uri.getRawPath())) {
             throw new OrderFailure(503, "DEPENDENCY_CONFIGURATION_INVALID");
         }
         if (service && !"https".equals(uri.getScheme())) {
