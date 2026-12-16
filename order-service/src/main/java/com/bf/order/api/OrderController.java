@@ -6,6 +6,7 @@ import com.bf.order.api.OrderApi.ApplyServiceFeeInput;
 import com.bf.order.api.OrderApi.ApprovedDiscountInput;
 import com.bf.order.api.OrderApi.CancelItemInput;
 import com.bf.order.api.OrderApi.Create;
+import com.bf.order.api.OrderApi.DemoDiscountAvailability;
 import com.bf.order.api.OrderApi.EqualBillRequest;
 import com.bf.order.api.OrderApi.ItemInput;
 import com.bf.order.api.OrderApi.MergeOrderInput;
@@ -19,6 +20,7 @@ import com.bf.order.api.OrderApi.TakeawayTicket;
 import com.bf.order.api.OrderApi.View;
 import com.bf.order.domain.OrderFailure;
 import com.bf.order.dto.request.RefundOrderRequest;
+import com.bf.order.integration.ItemPinClient.DiscountApprover;
 import com.bf.order.persistence.BillAllocation;
 import com.bf.order.print.ReceiptPrintService;
 import com.bf.order.service.OrderService;
@@ -124,6 +126,27 @@ public class OrderController {
             @RequestHeader("Idempotency-Key") String key,
             @Valid @RequestBody ApplyDiscountInput input) {
         return result(200, service.applyDiscounts(orderId, version(version), key, input));
+    }
+
+    @GetMapping("/{orderId}/demo-discounts")
+    public ApiResponse<DemoDiscountAvailability> demoDiscountAvailability(@PathVariable UUID orderId) {
+        return ApiResponse.success(new DemoDiscountAvailability(service.demoDiscountsAvailable(orderId)));
+    }
+
+    @PostMapping("/{orderId}/demo-discounts")
+    public ResponseEntity<ApiResponse<Result>> applyDemoDiscounts(
+            @PathVariable UUID orderId,
+            @RequestHeader("If-Match") String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody ApplyDiscountInput input) {
+        return result(200, service.applyDemoDiscounts(orderId, version(version), key, input));
+    }
+
+    @GetMapping("/{orderId}/discount-approvers")
+    public ResponseEntity<ApiResponse<List<DiscountApprover>>> demoDiscountApprovers(@PathVariable UUID orderId) {
+        return ResponseEntity.ok()
+                .header("Cache-Control", "no-store")
+                .body(ApiResponse.success(service.demoDiscountApprovers(orderId)));
     }
 
     @PostMapping("/{orderId}/discount-approval")

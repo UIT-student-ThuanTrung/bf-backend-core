@@ -711,6 +711,13 @@ class ReceiptApprovalPostgresTest {
         assertThat(cashier).isEqualTo(Decision.DISCOUNT_VERIFIED);
         assertThat(managerRequest).isEqualTo(Decision.DENIED);
         assertThat(sameActor).isEqualTo(Decision.DENIED);
+        var forCashier = tx.execute(t -> pins.discountApprovers(requester, "CASHIER"));
+        var forManager = tx.execute(t -> pins.discountApprovers(requester, "MANAGER"));
+        var self = tx.execute(t -> pins.discountApprovers(manager, "CASHIER"));
+        assertThat(forCashier).extracting(ShiftApprovalPinService.DiscountApprover::approverId)
+                .containsExactly(manager);
+        assertThat(forManager).isEmpty();
+        assertThat(self).isEmpty();
         adminJdbc.update(assignment, null, manager);
         Decision revokedBranch = tx.execute(t -> pins.verifyDiscount(manager, requester, "CASHIER", "9865"));
         assertThat(revokedBranch).isEqualTo(Decision.DENIED);

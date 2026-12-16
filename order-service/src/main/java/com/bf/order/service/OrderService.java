@@ -392,14 +392,50 @@ public class OrderService {
         if (demoDiscountPolicy != null) {
             demoDiscountPolicy.authorizeActor(OrderScopeContext.require());
         }
-        return concurrentReplay(
-                key,
-                hash("DISCOUNT:" + id, input),
-                () -> applyDiscountsOnce(id, version, key, input));
+        String fingerprint = hash("DISCOUNT:" + id, input);
+        return concurrentReplay(key, fingerprint, () -> applyDiscountsOnce(id, version, key, input, fingerprint));
     }
 
-    private Result applyDiscountsOnce(UUID id, int version, String key, ApplyDiscountInput input) {
-        String hash = hash("DISCOUNT:" + id, input);
+    public boolean demoDiscountsAvailable(UUID id) {
+        var order = repository.get(id).order();
+        try {
+            requireDemoDiscounts(order);
+            return true;
+        } catch (OrderFailure unavailable) {
+            return false;
+        }
+    }
+
+    public Result applyDemoDiscounts(UUID id, int version, String key, ApplyDiscountInput input) {
+        requireDemoDiscounts(repository.get(id).order());
+        var actor = OrderScopeContext.require();
+        String fingerprint = hash("DEMO_DISCOUNT:" + id + ":" + version + ":" + actor.userId(), input);
+        return concurrentReplay(key, fingerprint, () -> applyDiscountsOnce(id, version, key, input, fingerprint));
+    }
+
+    private UUID requireDemoDiscounts(Order order) {
+        if (demoDiscountPolicy == null) {
+            throw new OrderFailure(503, "DISCOUNT_POLICY_UNAVAILABLE");
+        }
+        var actor = OrderScopeContext.require();
+        demoDiscountPolicy.requireOptIn(actor);
+        if ((order.status() != Order.Status.DRAFT && order.status() != Order.Status.PENDING)
+                || order.hasCompletedPayment()) {
+            throw OrderFailure.conflict("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
+        }
+        return requireOriginalPos(order, actor);
+    }
+
+    public List<ItemPinClient.DiscountApprover> demoDiscountApprovers(UUID id) {
+        if (itemPinClient == null) {
+            throw new OrderFailure(503, "DISCOUNT_APPROVAL_UNAVAILABLE");
+        }
+        UUID deviceId = requireDemoDiscounts(repository.get(id).order());
+        return itemPinClient.discountApprovers(deviceId);
+    }
+
+    private Result applyDiscountsOnce(
+            UUID id, int version, String key, ApplyDiscountInput input, String hash) {
         var replay = replay(key, hash);
         if (replay != null) {
             return replay;
@@ -442,20 +478,16 @@ public class OrderService {
         var scope = OrderScopeContext.require();
         var order = stored.order();
         demoDiscountPolicy.verifyForApproval(scope, order, input.discount());
-        var shift = verifyOpenShift(order.shiftId(), scope.tenantId(), scope.branchId());
-        if (!"ACTIVE".equals(shift.deviceStatus()) || shift.deviceId() == null
-                || !shift.deviceId().equals(dependencies.currentPos())) {
-            throw new OrderFailure(403, "ORIGINAL_POS_REQUIRED");
-        }
+        UUID deviceId = requireOriginalPos(order, scope);
 
         order.applyDiscounts(
                 input.discount().orderDiscount(), input.discount().lineDiscounts(), scope.userId(), now());
         var requestId = UUID.randomUUID();
         var binding = new ItemPinClient.DiscountBinding(id, version, fingerprint);
         Instant issuedAt = itemPinClient.verifyDiscount(
-                requestId, shift.deviceId(), input.approverId(), input.pin(), binding);
+                requestId, deviceId, input.approverId(), input.pin(), binding);
         var approval = new DiscountApprovals.Grant(
-                requestId, id, version, shift.deviceId(), input.approverId(), fingerprint, issuedAt);
+                requestId, id, version, deviceId, input.approverId(), fingerprint, issuedAt);
         return commit(stored, version, key, fingerprint, null, approval);
     }
 
@@ -1510,6 +1542,15 @@ public class OrderService {
         if (OrderScopeContext.require().role() != OrderScope.Role.CASHIER) {
             throw new OrderFailure(403, "FORBIDDEN");
         }
+    }
+
+    private UUID requireOriginalPos(Order order, OrderScope scope) {
+        var shift = verifyOpenShift(order.shiftId(), scope.tenantId(), scope.branchId());
+        if (!"ACTIVE".equals(shift.deviceStatus()) || shift.deviceId() == null
+                || !shift.deviceId().equals(dependencies.currentPos())) {
+            throw new OrderFailure(403, "ORIGINAL_POS_REQUIRED");
+        }
+        return shift.deviceId();
     }
 
     private Order.OpenShift verifyOpenShift(UUID shiftId, UUID tenantId, UUID branchId) {

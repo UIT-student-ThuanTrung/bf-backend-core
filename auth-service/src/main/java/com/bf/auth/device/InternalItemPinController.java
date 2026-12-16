@@ -21,6 +21,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 @Hidden
@@ -48,7 +49,10 @@ public class InternalItemPinController {
             @RequestHeader("Authorization") String authorization,
             @RequestHeader(value = "X-Order-Secret", required = false) String supplied,
             @RequestBody Check check) {
-        var user = requireScope(authorization, supplied, check.requestId(), check.deviceId(), check.approverId());
+        if (check.approverId() == null) {
+            throw new IdentityOperationException(403, "ITEM_SCOPE_DENIED");
+        }
+        var user = requireScope(authorization, supplied, check.requestId(), check.deviceId());
         var device = user.device();
         var decision = pins.verifyItemChange(check.approverId(), user.actorId(), check.pin());
         return ApiResponse.success(
@@ -72,7 +76,10 @@ public class InternalItemPinController {
                 || !check.fingerprint().matches("[0-9a-f]{64}")) {
             throw new IdentityOperationException(403, "DISCOUNT_BINDING_DENIED");
         }
-        var user = requireScope(authorization, supplied, check.requestId(), check.deviceId(), check.approverId());
+        if (check.approverId() == null) {
+            throw new IdentityOperationException(403, "ITEM_SCOPE_DENIED");
+        }
+        var user = requireScope(authorization, supplied, check.requestId(), check.deviceId());
         var scope = devices.scope(authorization, "POST", "/internal/order/discount-pin");
         var decision = pins.verifyDiscount(check.approverId(), user.actorId(), scope.role(), check.pin());
         return ApiResponse.success(new DiscountResult(
@@ -81,8 +88,27 @@ public class InternalItemPinController {
                 Instant.now(), decision));
     }
 
+    public record DiscountApproverQuery(UUID requestId, UUID deviceId) {}
+
+    public record DiscountApproverResult(
+            UUID requestId, UUID tenantId, UUID branchId, UUID requesterId, UUID deviceId,
+            List<ShiftApprovalPinService.DiscountApprover> approvers) {}
+
+    @PostMapping("/internal/order/discount-approvers")
+    @PreAuthorize("hasAnyRole('CASHIER','MANAGER')")
+    public ApiResponse<DiscountApproverResult> discountApprovers(
+            @RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = "X-Order-Secret", required = false) String supplied,
+            @RequestBody DiscountApproverQuery query) {
+        var user = requireScope(authorization, supplied, query.requestId(), query.deviceId());
+        var scope = devices.scope(authorization, "POST", "/internal/order/discount-approvers");
+        return ApiResponse.success(new DiscountApproverResult(
+                query.requestId(), user.tenantId(), user.branchId(), user.actorId(), user.device().deviceId(),
+                pins.discountApprovers(user.actorId(), scope.role())));
+    }
+
     private PosDeviceApi.Context requireScope(
-            String authorization, String supplied, UUID requestId, UUID deviceId, UUID approverId) {
+            String authorization, String supplied, UUID requestId, UUID deviceId) {
         if (internal.isBlank() || internal.equals(gateway)
                 || supplied == null
                 || !MessageDigest.isEqual(
@@ -100,8 +126,7 @@ public class InternalItemPinController {
                 || !device.branchId().equals(user.branchId())
                 || !user.tenantId().equals(TenantContextHolder.getTenantId())
                 || !user.branchId().equals(TenantContextHolder.getBranchId())
-                || requestId == null
-                || approverId == null) {
+                || requestId == null) {
             throw new IdentityOperationException(403, "ITEM_SCOPE_DENIED");
         }
         return user;

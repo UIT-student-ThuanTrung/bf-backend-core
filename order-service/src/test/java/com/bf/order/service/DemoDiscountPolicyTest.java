@@ -35,8 +35,9 @@ class DemoDiscountPolicyTest {
     private final MockEnvironment environment = new MockEnvironment();
     private final OrderRepository repository = mock(OrderRepository.class);
     private final OrderTransactionExecutor transactions = mock(OrderTransactionExecutor.class);
+    private final OrderDependencies dependencies = mock(OrderDependencies.class);
     private final OrderService service = new OrderService(
-            repository, transactions, mock(OrderDependencies.class), null, new DemoDiscountPolicy(environment));
+            repository, transactions, dependencies, null, new DemoDiscountPolicy(environment));
     private Order order;
 
     @BeforeEach
@@ -98,6 +99,40 @@ class DemoDiscountPolicyTest {
                 .isInstanceOfSatisfying(OrderFailure.class, failure ->
                         assertThat(failure.code()).isEqualTo("CLEAR_DISCOUNT_BEFORE_EDIT"));
         assertThat(order.items()).hasSize(1);
+        verify(transactions).write(any());
+    }
+
+    @Test
+    void demoEndpointRequiresAnOptedInTenantAndAnActiveOriginalPos() {
+        set("enabled", "true");
+        var cashier = new OrderScope(tenant, branch, actor, Role.CASHIER);
+        var input = new ApplyDiscountInput(
+                new AdjustmentInput(AdjustmentType.AMOUNT, new BigDecimal("100000"), "MANUAL_ADJUSTMENT"), List.of());
+        var device = UUID.randomUUID();
+        when(dependencies.verifyShift(order.shiftId())).thenReturn(
+                new Order.OpenShift(order.shiftId(), tenant, branch, "OPEN", device, "ACTIVE"));
+        when(dependencies.currentPos()).thenReturn(UUID.randomUUID());
+        boolean availableOnWrongPos = OrderScopeContext.call(cashier, () -> service.demoDiscountsAvailable(orderId));
+        assertThat(availableOnWrongPos).isFalse();
+        assertThatThrownBy(() -> OrderScopeContext.call(
+                cashier, () -> service.applyDemoDiscounts(orderId, 1, "demo", input)))
+                .hasMessage("ORIGINAL_POS_REQUIRED");
+
+        when(dependencies.currentPos()).thenReturn(device);
+        environment.setActiveProfiles("production");
+        boolean availableInProduction = OrderScopeContext.call(cashier, () -> service.demoDiscountsAvailable(orderId));
+        assertThat(availableInProduction).isFalse();
+        assertThatThrownBy(() -> OrderScopeContext.call(
+                cashier, () -> service.applyDemoDiscounts(orderId, 1, "demo", input)))
+                .hasMessage("DISCOUNT_POLICY_DISABLED");
+        assertThat(order.orderDiscount()).isNull();
+        verify(transactions, never()).write(any());
+
+        environment.setActiveProfiles("demo");
+        boolean availableInDemo = OrderScopeContext.call(cashier, () -> service.demoDiscountsAvailable(orderId));
+        assertThat(availableInDemo).isTrue();
+        OrderScopeContext.call(cashier, () -> service.applyDemoDiscounts(orderId, 1, "demo", input));
+        assertThat(order.orderDiscount().appliedAmount()).isEqualByComparingTo("100000");
         verify(transactions).write(any());
     }
 
