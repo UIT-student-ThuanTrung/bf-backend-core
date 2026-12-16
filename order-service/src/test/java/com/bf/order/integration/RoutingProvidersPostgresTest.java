@@ -1348,6 +1348,8 @@ class RoutingProvidersPostgresTest {
                                 == 1,
                 20,
                 "actual Kitchen receipt");
+        // A durable receipt alone does not certify no-KDS mode.
+        assertNoConsumptionQueued(draft.orderId);
         String payload =
                 order.root.queryForObject(
                         "select payload::text from "
@@ -1677,6 +1679,15 @@ class RoutingProvidersPostgresTest {
         assertThat(detail.path("batchId")).isEqualTo(sale.path("batches").get(0).path("batchId"));
         assertThat(sale.path("batches").get(0).path("parts").get(0).path("ticketId").asText())
                 .isEqualTo(ticket.path("id").asText());
+        // The committed station status feeds waiter readiness; this fixture has no consumption authority.
+        assertNoConsumptionQueued(id);
+    }
+
+    private static void assertNoConsumptionQueued(UUID orderId) {
+        assertThat(order.root.queryForObject("select count(*) from " + order.schema
+                + ".order_outbox where tenant_id=? and branch_id=? and order_id=?"
+                + " and (target='INVENTORY' or payload->>'action'='CONSUME')",
+                Integer.class, TENANT, BRANCH, orderId)).isZero();
     }
 
     private JsonNode kitchenCall(String path, String status) throws Exception {
@@ -1713,6 +1724,7 @@ class RoutingProvidersPostgresTest {
                 "amount", added.path("balanceDue")), added.path("version").asInt(),
                 UUID.randomUUID().toString()), 200).path("order");
         assertThat(paid.path("status").asText()).isEqualTo("PAID");
+        assertNoConsumptionQueued(id);
         var line = paid.path("items").get(0).path("orderItemId").asText();
         String key = UUID.randomUUID().toString();
         for (int attempt = 0; attempt < 2; attempt++) {
@@ -1721,6 +1733,7 @@ class RoutingProvidersPostgresTest {
         }
         await(() -> kitchen.root.queryForObject("select count(*) from " + kitchen.schema
                 + ".kitchen_tickets where order_id=?", Integer.class, id) == 1, 15, "paid takeaway");
+        assertNoConsumptionQueued(id);
         String tickets = "/orders/" + id + "/tickets";
         var first = kitchenCall(tickets, null).get(0);
         assertThat(first.path("status").asText()).isNotEqualTo("READY");
@@ -1749,6 +1762,7 @@ class RoutingProvidersPostgresTest {
         assertThat(ticket.path("items").get(0).path("orderItemId").asText()).isEqualTo(line);
         assertThat(ticket.path("items").get(0).path("status").asText()).isEqualTo("DONE");
         assertThat(ticket.path("status").asText()).isEqualTo("READY");
+        assertNoConsumptionQueued(id);
     }
 
     @Test

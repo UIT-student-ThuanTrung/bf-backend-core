@@ -1,6 +1,7 @@
 package com.bf.inventory.service;
 
 import com.bf.inventory.api.InventoryModels.*;
+import com.bf.inventory.api.InventoryException;
 import com.bf.inventory.repository.InventoryRepository;
 import com.bf.inventory.security.InventoryIdentity;
 import com.bf.inventory.production.ProductionService;
@@ -10,6 +11,7 @@ import com.bf.inventory.stocktake.StocktakeService;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.Executors;
@@ -194,6 +196,112 @@ class InventoryPostgresTest {
         assertThat(balance(raw)).isEqualByComparingTo("999");
         tx.execute(s->{new InventoryRepository(jdbc).scope(owner);assertThat(jdbc.queryForObject("select count(*) from inventory_processing_documents where operation='SALE'",Long.class)).isEqualTo(1);return null;});
     }
+
+    @Test void isolatedOrderCutoverPreservesLegacyRetryAndAdvancesOnlyCommittedPrefix() {
+        var raw = create();
+        opening(raw);
+        var order = new InventoryIdentity(owner.tenantId(), owner.branchId(), owner.userId(), "ORDER");
+        var foreign = new InventoryIdentity(owner.tenantId(), UUID.randomUUID(), owner.userId(), "ORDER");
+        var snapshot = new ProductionModels.ConsumptionSnapshot("{\"recipeSnapshot\":true}",
+                List.of(new ProductionModels.Component(raw.ingredientId(), BigDecimal.ONE, raw.baseUnit())));
+        Instant occurredAt = Instant.now();
+        UUID variant = UUID.randomUUID();
+        UUID epoch = UUID.randomUUID();
+        var legacy = new ProductionModels.Consumption(UUID.randomUUID(), variant, BigDecimal.ONE,
+                occurredAt, List.of(), ProductionModels.Trigger.DONE);
+        var legacyDocument = tx.execute(status -> production().consume(order, legacy, snapshot));
+
+        adminJdbc.update("insert into " + schema + ".inventory_order_consumption_streams "
+                        + "(tenant_id,branch_id,source_epoch,certification_reference) values (?,?,?,?)",
+                owner.tenantId(), owner.branchId(), epoch, "fixture-cutover-evidence");
+        assertThat(tx.<ProductionModels.Document>execute(status -> production().priorConsumption(order, legacy)))
+                .isEqualTo(legacyDocument);
+        assertThat(tx.<ProductionModels.Document>execute(status -> production().consume(order, legacy, snapshot)))
+                .isEqualTo(legacyDocument);
+
+        var first = new ProductionModels.Consumption(UUID.randomUUID(), variant, BigDecimal.ONE,
+                occurredAt, List.of(), ProductionModels.Trigger.DONE, epoch, 1L, UUID.randomUUID());
+        var second = new ProductionModels.Consumption(UUID.randomUUID(), variant, BigDecimal.ONE,
+                occurredAt, List.of(), ProductionModels.Trigger.SENT_WITHOUT_KDS, epoch, 2L, UUID.randomUUID());
+        var stale = new ProductionModels.Consumption(UUID.randomUUID(), variant, BigDecimal.ONE,
+                occurredAt, List.of(), ProductionModels.Trigger.DONE, UUID.randomUUID(), 1L, UUID.randomUUID());
+        var lateLegacy = new ProductionModels.Consumption(UUID.randomUUID(), variant, BigDecimal.ONE,
+                occurredAt, List.of(), ProductionModels.Trigger.DONE);
+        assertCutoverConflict("SEQUENCED_SOURCE_REQUIRED", order, lateLegacy, snapshot);
+        assertCutoverConflict("STALE_SOURCE_EPOCH", order, stale, snapshot);
+        assertCutoverConflict("SOURCE_SEQUENCE_GAP", order, second, snapshot);
+        assertCutoverConflict("SOURCE_UNCERTIFIED", foreign, first, snapshot);
+        assertOrderCutoverState(raw, 0, 0, 1, "999");
+
+        tx.executeWithoutResult(status -> {
+            production().consume(order, first, snapshot);
+            status.setRollbackOnly();
+        });
+        assertOrderCutoverState(raw, 0, 0, 1, "999");
+
+        var firstDocument = tx.execute(status -> production().consume(order, first, snapshot));
+        assertThat(tx.<ProductionModels.Document>execute(status -> production().priorConsumption(order, first)))
+                .isEqualTo(firstDocument);
+        assertThat(tx.<ProductionModels.Document>execute(status -> production().consume(order, first, snapshot)))
+                .isEqualTo(firstDocument);
+        var conflicting = new ProductionModels.Consumption(first.sourcePartId(), variant, BigDecimal.ONE,
+                occurredAt, List.of(), ProductionModels.Trigger.DONE, epoch, 1L, UUID.randomUUID());
+        assertCutoverConflict("STREAM_SLOT_CONFLICT", order, conflicting, snapshot);
+        assertOrderCutoverState(raw, 1, 1, 2, "998");
+
+        var secondDocument = tx.execute(status -> production().consume(order, second, snapshot));
+        assertThat(secondDocument.documentId()).isNotEqualTo(firstDocument.documentId());
+        assertOrderCutoverState(raw, 2, 2, 3, "997");
+        assertThatThrownBy(this::stocktake).isInstanceOfSatisfying(InventoryException.class, failure -> {
+            assertThat(failure.status()).isEqualTo(409);
+            assertThat(failure.errorCode()).isEqualTo("LEGACY_SOURCE_UNCERTIFIED");
+        });
+
+        // Simulate an offline operator transition after the previous fixture prefix has drained.
+        // This is fixture setup, not a runtime cutover API or evidence of producer certification.
+        UUID nextEpoch = UUID.randomUUID();
+        int changed = adminJdbc.update("update " + schema + ".inventory_order_consumption_streams "
+                        + "set source_epoch=?, applied_through=0, certification_reference=? "
+                        + "where tenant_id=? and branch_id=? and source_epoch=? and applied_through=2",
+                nextEpoch, "fixture-epoch-rotation-evidence", owner.tenantId(), owner.branchId(), epoch);
+        assertThat(changed).isEqualTo(1);
+        var oldEpoch = new ProductionModels.Consumption(UUID.randomUUID(), variant, BigDecimal.ONE,
+                occurredAt, List.of(), ProductionModels.Trigger.DONE, epoch, 3L, UUID.randomUUID());
+        assertCutoverConflict("STALE_SOURCE_EPOCH", order, oldEpoch, snapshot);
+        assertOrderCutoverState(raw, 0, 2, 3, "997");
+        var next = new ProductionModels.Consumption(UUID.randomUUID(), variant, BigDecimal.ONE,
+                occurredAt, List.of(), ProductionModels.Trigger.DONE, nextEpoch, 1L, UUID.randomUUID());
+        tx.execute(status -> production().consume(order, next, snapshot));
+        assertOrderCutoverState(raw, 1, 3, 4, "996");
+        tx.executeWithoutResult(status -> {
+            new InventoryRepository(jdbc).scope(owner);
+            assertThat(jdbc.queryForList("select document_id from inventory_order_consumption_receipts "
+                            + "where source_epoch=? order by source_sequence", UUID.class, epoch))
+                    .containsExactly(firstDocument.documentId(), secondDocument.documentId());
+        });
+    }
+
+    private void assertCutoverConflict(String code, InventoryIdentity actor, ProductionModels.Consumption consumption,
+                                       ProductionModels.ConsumptionSnapshot snapshot) {
+        assertThatThrownBy(() -> tx.execute(status -> production().consume(actor, consumption, snapshot)))
+                .isInstanceOfSatisfying(InventoryException.class, failure -> {
+                    assertThat(failure.status()).isEqualTo(409);
+                    assertThat(failure.errorCode()).isEqualTo(code);
+                });
+    }
+
+    private void assertOrderCutoverState(Ingredient raw, long prefix, long receipts, long sales, String quantity) {
+        tx.executeWithoutResult(status -> {
+            new InventoryRepository(jdbc).scope(owner);
+            assertThat(jdbc.queryForObject("select applied_through from inventory_order_consumption_streams", Long.class)).isEqualTo(prefix);
+            assertThat(jdbc.queryForObject("select count(*) from inventory_order_consumption_receipts", Long.class)).isEqualTo(receipts);
+            assertThat(jdbc.queryForObject("select count(*) from inventory_processing_documents where operation='SALE'", Long.class))
+                    .isEqualTo(sales);
+            assertThat(jdbc.queryForObject("select count(*) from stock_movements where reason='SALE'", Long.class)).isEqualTo(sales);
+        });
+        assertThat(balance(raw)).isEqualByComparingTo(quantity);
+    }
+
     @Test void stocktakeTenantBranchAndCertificateFailClosed(){
         var raw=create();var st=stocktake();
         var other=new InventoryIdentity(owner.tenantId(),UUID.randomUUID(),owner.userId(),"OWNER");

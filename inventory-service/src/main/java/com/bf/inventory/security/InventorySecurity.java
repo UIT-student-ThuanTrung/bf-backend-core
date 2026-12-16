@@ -165,6 +165,7 @@ public class InventorySecurity {
                 boolean recipe = matches(secret, recipeSecret);
                 boolean internal =
                         q.getRequestURI().equals("/internal/inventory/consumptions")
+                                || q.getRequestURI().equals("/internal/inventory/consumptions/sequenced")
                                 || q.getRequestURI()
                                         .equals("/internal/inventory/consumptions/reverse");
                 boolean order = internal && !orderSecret.isBlank() && matches(secret, orderSecret);

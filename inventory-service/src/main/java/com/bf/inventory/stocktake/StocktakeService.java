@@ -50,6 +50,8 @@ public class StocktakeService {
         if(!Set.of("OWNER","MANAGER").contains(w.role()))throw error(403,"STOCKTAKE_FORBIDDEN","Manager approval required");
     }
     private String certify(InventoryIdentity w){
+        if(repo.hasOrderConsumptionStream(w))
+            throw error(409,"LEGACY_SOURCE_UNCERTIFIED","Order stream is enrolled; Inventory-only certification does not apply");
         if(!certifiedScopes.contains(w.tenantId()+"/"+w.branchId()))
             throw error(409,"LEGACY_SOURCE_UNCERTIFIED","Inventory-only scope has not been certified by operations");
         repo.jdbc().update("insert into inventory_only_certifications(tenant_id,branch_id,reference,certified_by) values (?,?,?,?) on conflict do nothing",

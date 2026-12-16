@@ -1,6 +1,7 @@
 package com.bf.inventory.production;
 
 import com.bf.common.dto.ApiResponse;
+import com.bf.inventory.api.InventoryException;
 import com.bf.inventory.dto.request.SaleConsumptionReversalRequest;
 import com.bf.inventory.production.ProductionModels.Consumption;
 import com.bf.inventory.production.ProductionModels.Document;
@@ -34,6 +35,23 @@ public class ConsumptionController {
     public ApiResponse<Document> post(
             @AuthenticationPrincipal InventoryIdentity who,
             @Valid @RequestBody Consumption request) {
+        if (request.hasSourceMetadata()) {
+            throw new InventoryException(400, "INVALID_SOURCE_METADATA", "Use the sequenced consumption endpoint");
+        }
+        return postConsumption(who, request);
+    }
+
+    @PostMapping("/sequenced")
+    public ApiResponse<Document> postSequenced(
+            @AuthenticationPrincipal InventoryIdentity who,
+            @Valid @RequestBody Consumption request) {
+        if (!request.sequenced()) {
+            throw new InventoryException(400, "INVALID_SOURCE_METADATA", "Epoch, sequence and event ID are required");
+        }
+        return postConsumption(who, request);
+    }
+
+    private ApiResponse<Document> postConsumption(InventoryIdentity who, Consumption request) {
         var prior = service.priorConsumption(who, request);
         if (prior != null) {
             return ApiResponse.success(prior);

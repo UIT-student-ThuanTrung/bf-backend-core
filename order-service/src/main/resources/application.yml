@@ -40,6 +40,7 @@ order:
       secret: ${ORDER_DEP_CASHFLOW_SECRET:cashflow-internal-secret}
     inventory:
       consume-url: ${ORDER_DEP_INVENTORY_CONSUME_URL:http://localhost:8089/internal/inventory/consumptions}
+      consume-sequenced-url: ${ORDER_DEP_INVENTORY_CONSUME_SEQUENCED_URL:http://localhost:8089/internal/inventory/consumptions/sequenced}
       reverse-url: ${ORDER_DEP_INVENTORY_REVERSE_URL:http://localhost:8089/internal/inventory/consumptions/reverse}
       secret: ${ORDER_DEP_INVENTORY_SECRET:}
     table:

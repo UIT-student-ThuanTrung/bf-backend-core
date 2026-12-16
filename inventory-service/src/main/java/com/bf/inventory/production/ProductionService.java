@@ -17,8 +17,9 @@ import static com.bf.inventory.production.ProductionModels.*;
 @Service @Transactional
 public class ProductionService {
     private final InventoryRepository repo;
+    private final OrderConsumptionStream orderStream;
     private final ObjectMapper json=new ObjectMapper().findAndRegisterModules();
-    public ProductionService(InventoryRepository repo){this.repo=repo;}
+    public ProductionService(InventoryRepository repo){this.repo=repo;this.orderStream=new OrderConsumptionStream(repo.jdbc());}
     private void scope(InventoryIdentity w,boolean write){
         if(w==null||w.branchId()==null||w.userId()==null)throw error(403,"Verified tenant/branch/user required");
         if(!(write?Set.of("OWNER","MANAGER"):Set.of("OWNER","MANAGER","STOREKEEPER","KITCHEN")).contains(w.role()))throw error(403,"Production access denied");
@@ -99,8 +100,10 @@ public class ProductionService {
     public Document consume(InventoryIdentity w,Consumption request,ConsumptionSnapshot snapshot){
         if(w==null||!"ORDER".equals(w.role())||w.branchId()==null||w.userId()==null)throw error(403,"Only authenticated Order may post consumption");
         repo.scope(w);repo.lockBranch(w);key(w,"SALE",request.sourcePartId());
-        String fingerprint=hash(List.of(request.variantId(),request.quantity().stripTrailingZeros().toPlainString(),request.occurredAt(),request.trigger(),request.optionItemIds().stream().sorted().toList()));
-        var prior=existing(w,"SALE",request.sourcePartId(),fingerprint);if(prior!=null)return prior;
+        String fingerprint=consumptionFingerprint(request);
+        var prior=existing(w,"SALE",request.sourcePartId(),fingerprint);
+        orderStream.check(w,request,fingerprint,prior==null?null:prior.documentId());
+        if(prior!=null)return prior;
         if(repo.jdbc().queryForObject("select exists(select 1 from inventory_only_certifications where tenant_id=? and branch_id=?)",Boolean.class,w.tenantId(),w.branchId()))
             throw new InventoryException(409,"LEGACY_SOURCE_UNCERTIFIED","Legacy consumption is disabled in a certified Inventory-only scope; source protocol cutover is required");
         if(request.occurredAt().isAfter(Instant.now()))throw error(400,"Future consumption is not allowed");
@@ -111,11 +114,20 @@ public class ProductionService {
             BigDecimal q=component.quantity().setScale(3,RoundingMode.HALF_UP);quantity(q,true);
             if(q.signum()>0)postLine(w,id,material,q.negate(),cost(w,material),"SALE",request.occurredAt(),true);
         }
+        orderStream.recordApplied(w,request,id,fingerprint);
         return documentRow(w,id);
     }
     public Document priorConsumption(InventoryIdentity w,Consumption request){
         if(w==null||!"ORDER".equals(w.role())||w.branchId()==null||w.userId()==null)throw error(403,"Order identity required");repo.scope(w);
-        return existing(w,"SALE",request.sourcePartId(),hash(List.of(request.variantId(),request.quantity().stripTrailingZeros().toPlainString(),request.occurredAt(),request.trigger(),request.optionItemIds().stream().sorted().toList())));
+        repo.lockBranch(w);
+        String fingerprint=consumptionFingerprint(request);
+        var prior=existing(w,"SALE",request.sourcePartId(),fingerprint);
+        orderStream.check(w,request,fingerprint,prior==null?null:prior.documentId());
+        return prior;
+    }
+    private String consumptionFingerprint(Consumption request){
+        return hash(List.of(request.variantId(),request.quantity().stripTrailingZeros().toPlainString(),request.occurredAt(),
+                request.trigger(),request.optionItemIds().stream().sorted().toList()));
     }
     public Document waste(InventoryIdentity w,UUID lotId,Waste request){
         scope(w,true);key(w,"WASTE",request.operationKey());String fingerprint=hash(List.of(lotId,request.quantity().stripTrailingZeros().toPlainString(),request.reason()));

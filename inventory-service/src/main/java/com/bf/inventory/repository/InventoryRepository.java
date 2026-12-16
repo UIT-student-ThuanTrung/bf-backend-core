@@ -31,6 +31,13 @@ public class InventoryRepository {
         return jdbc.queryForObject("select coalesce((select revision from inventory_branch_revisions where tenant_id=? and branch_id=?),0)",
             Long.class,identity.tenantId(),identity.branchId());
     }
+
+    /** Caller holds the branch gate while checking whether a legacy write is allowed. */
+    public boolean hasOrderConsumptionStream(InventoryIdentity identity) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                select exists(select 1 from inventory_order_consumption_streams where tenant_id=? and branch_id=?)
+                """, Boolean.class, identity.tenantId(), identity.branchId()));
+    }
     /** No automatic posting of a physical correction that crosses a counted cut. */
     public void rejectHistoricalStocktakeChange(InventoryIdentity identity,java.util.Collection<UUID> ingredients,java.time.Instant occurredAt) {
         for(UUID ingredient:ingredients){

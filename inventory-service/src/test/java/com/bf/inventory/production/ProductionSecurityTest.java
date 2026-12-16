@@ -27,6 +27,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
@@ -99,6 +100,46 @@ class ProductionSecurityTest {
                         .content("{}"))
                 .andExpect(status().isUnauthorized());
         verifyNoInteractions(service, recipes);
+    }
+
+    @Test
+    void sequencedEndpointRequiresOrderAndNeverFallsBackToLegacy() throws Exception {
+        String legacy = "/internal/inventory/consumptions";
+        String sequenced = legacy + "/sequenced";
+        var source = new ProductionModels.Consumption(UUID.randomUUID(), UUID.randomUUID(), BigDecimal.ONE,
+                Instant.now(), List.of(), ProductionModels.Trigger.DONE, UUID.randomUUID(), 1L, UUID.randomUUID());
+        String body = json.writeValueAsString(source);
+        var oldSource = new ProductionModels.Consumption(source.sourcePartId(), source.variantId(),
+                source.quantity(), source.occurredAt(), source.optionItemIds(), source.trigger());
+
+        mvc.perform(consumptionRequest(sequenced, "test-production-gateway", body))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(consumptionRequest(sequenced, "test-production-read", body))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(consumptionRequest(legacy, "test-order-writer", body))
+                .andExpect(status().isBadRequest());
+        mvc.perform(consumptionRequest(sequenced, "test-order-writer", json.writeValueAsString(oldSource)))
+                .andExpect(status().isBadRequest());
+        verifyNoInteractions(service, recipes);
+
+        var snapshot = new ProductionModels.ConsumptionSnapshot("{}", List.of());
+        when(recipes.consumption(any(), any())).thenReturn(snapshot);
+        when(service.consume(any(), any(), any())).thenReturn(new ProductionModels.Document(
+                UUID.randomUUID(), tenant, branch, "SALE", source.occurredAt(), "{}", BigDecimal.ZERO, List.of()));
+        mvc.perform(consumptionRequest(sequenced, "test-order-writer", body)).andExpect(status().isOk());
+        verify(service).consume(argThat(w -> w.role().equals("ORDER") && w.tenantId().equals(tenant)
+                && w.branchId().equals(branch)), eq(source), eq(snapshot));
+    }
+
+    private MockHttpServletRequestBuilder consumptionRequest(
+            String path, String credential, String body) {
+        return post(path)
+                .header("X-Internal-Secret", credential)
+                .header("X-Tenant-Id", tenant)
+                .header("X-Branch-Id", branch)
+                .header("X-User-Id", user)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body);
     }
 
     @Test
