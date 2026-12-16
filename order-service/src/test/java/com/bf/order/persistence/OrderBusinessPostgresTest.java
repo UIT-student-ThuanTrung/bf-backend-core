@@ -113,6 +113,22 @@ class OrderBusinessPostgresTest {
         assertThat(page.entries()).extracting(CancellationReport.CancelledLine::reason)
                 .containsExactlyInAnyOrder(Reason.INPUT_ERROR, null);
         assertThat(page.toString()).doesNotContain("legacy free text");
+        var immutable = page.entries().stream().filter(row -> row.reason() == Reason.INPUT_ERROR)
+                .findFirst().orElseThrow();
+        String outbox = schema + ".order_outbox";
+        assertThatThrownBy(() -> root.update("UPDATE " + outbox
+                + " SET payload = jsonb_set(payload, '{reason}', to_jsonb('OTHER'::text)) WHERE event_id=?",
+                immutable.eventId())).hasMessageContaining("Order cancellation history is immutable");
+        assertThatThrownBy(() -> root.update("UPDATE " + outbox + " SET actor_id=? WHERE event_id=?",
+                UUID.randomUUID(), immutable.eventId())).hasMessageContaining("Order cancellation history is immutable");
+        assertThatThrownBy(() -> root.update("DELETE FROM " + outbox + " WHERE event_id=?",
+                immutable.eventId())).hasMessageContaining("Order cancellation history is immutable");
+        assertThat(root.update("UPDATE " + outbox + " SET acknowledged_at=now(), attempts=attempts+1"
+                + " WHERE event_id=?", immutable.eventId())).isEqualTo(1);
+        var acknowledged = as(owner, () -> report.list(actor, Reason.INPUT_ERROR, null, null, 0))
+                .entries().getFirst();
+        assertThat(acknowledged.kitchenAcknowledged()).isTrue();
+        assertThat(acknowledged.actorId()).isEqualTo(actor);
         assertThat(as(owner, () -> report.list(actor, Reason.INPUT_ERROR, null, null, 0)).entries()).hasSize(1);
         assertThat(as(owner, () -> report.list(UUID.randomUUID(), null, null, null, 0)).entries()).isEmpty();
         assertThat(as(owner, () -> report.list(null, null, null, Instant.EPOCH, 0)).entries()).isEmpty();
