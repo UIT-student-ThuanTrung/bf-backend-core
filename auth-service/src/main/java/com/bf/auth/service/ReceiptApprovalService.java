@@ -272,10 +272,10 @@ public class ReceiptApprovalService {
                         approver));
     }
 
-    void recordFailure(UUID tenant, UUID approver) {
+    boolean recordFailure(UUID tenant, UUID approver) {
         // Invalid credentials are a returned result so the caller's transaction commits the
         // counter.
-        jdbc.update(
+        return jdbc.queryForObject(
                 """
                 with decision as materialized (select clock_timestamp() as attempted_at)
                 update receipt_pin_attempts
@@ -287,7 +287,9 @@ public class ReceiptApprovalService {
                                    else failures+1 end)>=3
                         then attempted_at+interval '5 minutes' else null end
                 from decision where tenant_id=? and approver_id=?
+                returning locked_until is not null
                 """,
+                Boolean.class,
                 tenant,
                 approver);
     }
