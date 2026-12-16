@@ -570,7 +570,6 @@ class OrderBusinessPostgresTest {
                 + ".order_outbox WHERE order_id=? AND target='INVENTORY'", Integer.class, id)).isZero();
     }
 
-
     @Test
     void paidTakeawayRefundRequiresManagerAndRecordsOneCashflowEvent() throws Exception {
         var draft = add(takeaway(shift)).order();
