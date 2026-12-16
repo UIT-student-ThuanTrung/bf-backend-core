@@ -52,6 +52,8 @@ jwt:
   public-key-pem: ${JWT_PUBLIC_KEY_PEM:}
 
 auth:
+  owner-mfa:
+    enrollment-enabled: ${AUTH_OWNER_MFA_ENROLLMENT_ENABLED:false}
   payment-settings:
     webhook-key: ${AUTH_PAYMENT_WEBHOOK_KEY:}
 

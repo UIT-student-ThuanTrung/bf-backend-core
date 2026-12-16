@@ -50,6 +50,17 @@ public class AccessRevocationFilter extends OncePerRequestFilter {
                     .map(ROUTES::parse)
                     .toList();
 
+    private static final List<PathPattern> PUBLIC_OWNER_MFA_POSTS = List.of(
+                    "/api/v1/auth/owner-mfa/login",
+                    "/api/v1/auth/owner-mfa/verify",
+                    "/api/v1/auth/owner-mfa/recovery",
+                    "/api/v1/auth/owner-mfa/re-enrollment",
+                    "/api/v1/auth/owner-mfa/re-enrollment/confirm").stream().map(ROUTES::parse).toList();
+
+    public static final String OWNER_ADMISSION_ATTRIBUTE = AccessRevocationFilter.class.getName() + ".ownerAdmission";
+
+    public record OwnerAdmission(String userId, long revision) {}
+
     /** Stamp before existing local JWT authentication; attributes are server-owned. */
     public static final class AdmissionStart extends OncePerRequestFilter {
         @Override
@@ -75,7 +86,8 @@ public class AccessRevocationFilter extends OncePerRequestFilter {
     private static boolean requiresVerification(String method, PathContainer path) {
         return API.matches(path)
                 && !"OPTIONS".equals(method)
-                && !("POST".equals(method) && LOGOUT.matches(path))
+                && !("POST".equals(method) && (LOGOUT.matches(path)
+                        || PUBLIC_OWNER_MFA_POSTS.stream().anyMatch(pattern -> pattern.matches(path))))
                 && PUBLIC_PATHS.stream().noneMatch(pattern -> pattern.matches(path));
     }
 
@@ -125,6 +137,10 @@ public class AccessRevocationFilter extends OncePerRequestFilter {
                                 TenantContextHolder.getBranchId().toString(),
                                 claims.getStringClaim("branch_id"))) {
                     throw new RevocationOperationException(401);
+                }
+                if ("OWNER".equals(signedRole)) {
+                    q.setAttribute(OWNER_ADMISSION_ATTRIBUTE,
+                            new OwnerAdmission(claims.getSubject(), claims.getLongClaim("security_revision")));
                 }
             } catch (RevocationOperationException e) {
                 throw e;

@@ -21,6 +21,10 @@ public interface OwnerAuthService {
      */
     OwnerLoginResponse login(OwnerLoginRequest request);
 
+    Object authenticateWithMfa(OwnerLoginRequest request);
+
+    OwnerLoginResponse verifyMfa(String challengeToken, String code);
+
     /**
      * Chuyển đổi ngữ cảnh gian hàng làm việc sang một chi nhánh khác do OWNER sở hữu.
      */
