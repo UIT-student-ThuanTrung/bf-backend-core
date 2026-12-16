@@ -923,6 +923,23 @@ class InventoryPostgresTest {
                             .containsExactly(
                                     firstDocument.documentId(), secondDocument.documentId());
                 });
+
+        var otherTenant = new InventoryIdentity(
+                UUID.randomUUID(), owner.branchId(), owner.userId(), "ORDER");
+        for (var outsideScope : List.of(foreign, otherTenant)) {
+            tx.executeWithoutResult(
+                    status -> {
+                        new InventoryRepository(jdbc).scope(outsideScope);
+                        assertThat(jdbc.queryForObject(
+                                        "select count(*) from inventory_order_consumption_streams",
+                                        Long.class))
+                                .isZero();
+                        assertThat(jdbc.queryForObject(
+                                        "select count(*) from inventory_order_consumption_receipts",
+                                        Long.class))
+                                .isZero();
+                    });
+        }
     }
 
     private void assertCutoverConflict(
