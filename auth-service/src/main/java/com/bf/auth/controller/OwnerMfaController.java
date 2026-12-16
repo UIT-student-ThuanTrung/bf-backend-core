@@ -9,6 +9,9 @@ import com.bf.auth.dto.response.OwnerMfaResponses.BackupCodes;
 import com.bf.auth.dto.response.OwnerMfaResponses.Enrollment;
 import com.bf.auth.dto.response.OwnerMfaResponses.LoginChallenge;
 import com.bf.common.dto.ApiResponse;
+import io.swagger.v3.oas.annotations.enums.SecuritySchemeType;
+import io.swagger.v3.oas.annotations.security.SecurityRequirement;
+import io.swagger.v3.oas.annotations.security.SecurityScheme;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
@@ -26,6 +29,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/v1/auth/owner-mfa")
+@SecurityScheme(name = "ownerMfaSession", type = SecuritySchemeType.HTTP, scheme = "bearer", bearerFormat = "JWT")
 public class OwnerMfaController {
     private final OwnerAuthService auth;
     private final OwnerMfaService mfa;
@@ -91,6 +95,7 @@ public class OwnerMfaController {
     }
 
     @PreAuthorize("hasRole('OWNER')")
+    @SecurityRequirement(name = "ownerMfaSession")
     @PostMapping("/enrollment")
     public ResponseEntity<ApiResponse<Enrollment>> enroll(
             Authentication auth, @Valid @RequestBody Reauthenticate request) {
@@ -98,6 +103,7 @@ public class OwnerMfaController {
     }
 
     @PreAuthorize("hasRole('OWNER')")
+    @SecurityRequirement(name = "ownerMfaSession")
     @PostMapping("/enrollment/confirm")
     public ResponseEntity<ApiResponse<BackupCodes>> confirm(
             Authentication auth, @Valid @RequestBody Confirm request) {
