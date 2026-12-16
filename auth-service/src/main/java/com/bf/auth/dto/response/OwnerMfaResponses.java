@@ -7,8 +7,26 @@ import java.util.List;
 public final class OwnerMfaResponses {
     private OwnerMfaResponses() {}
 
-    @Schema(oneOf = {OwnerLoginResponse.class, LoginChallenge.class})
+    @Schema(oneOf = {OwnerMfaSession.class, LoginChallenge.class})
     public interface LoginResult {}
+
+    public record OwnerMfaSession(
+            String accessToken,
+            String tokenType,
+            long expiresIn,
+            UserSummaryResponse user,
+            TenantSummaryResponse currentTenant,
+            List<TenantSummaryResponse> availableTenants) implements LoginResult {
+        public static OwnerMfaSession from(OwnerLoginResponse response) {
+            return new OwnerMfaSession(response.accessToken(), response.tokenType(), response.expiresIn(),
+                    response.user(), response.currentTenant(), response.availableTenants());
+        }
+
+        @Override
+        public String toString() {
+            return "OwnerMfaSession[REDACTED]";
+        }
+    }
 
     public record LoginChallenge(String status, String challengeToken, Instant expiresAt) implements LoginResult {
         @Override

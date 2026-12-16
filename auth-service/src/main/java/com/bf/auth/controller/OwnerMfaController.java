@@ -1,6 +1,11 @@
 package com.bf.auth.controller;
 
 import com.bf.auth.dto.request.OwnerLoginRequest;
+import com.bf.auth.dto.request.OwnerMfaRequests.Confirm;
+import com.bf.auth.dto.request.OwnerMfaRequests.Reauthenticate;
+import com.bf.auth.dto.request.OwnerMfaRequests.Recovery;
+import com.bf.auth.dto.request.OwnerMfaRequests.Reenrollment;
+import com.bf.auth.dto.request.OwnerMfaRequests.Verify;
 import com.bf.auth.dto.response.OwnerLoginResponse;
 import com.bf.auth.dto.response.OwnerMfaResponses.LoginResult;
 import com.bf.auth.service.OwnerAuthService;
@@ -8,14 +13,12 @@ import com.bf.auth.service.OwnerMfaService;
 import com.bf.auth.dto.response.OwnerMfaResponses.BackupCodes;
 import com.bf.auth.dto.response.OwnerMfaResponses.Enrollment;
 import com.bf.auth.dto.response.OwnerMfaResponses.LoginChallenge;
+import com.bf.auth.dto.response.OwnerMfaResponses.OwnerMfaSession;
 import com.bf.common.dto.ApiResponse;
 import io.swagger.v3.oas.annotations.enums.SecuritySchemeType;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.security.SecurityScheme;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Pattern;
-import jakarta.validation.constraints.Size;
 import java.util.UUID;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
@@ -39,54 +42,18 @@ public class OwnerMfaController {
         this.mfa = mfa;
     }
 
-    public record Verify(@NotBlank @Size(max = 128) String challengeToken,
-                         @NotBlank @Pattern(regexp = "[0-9]{6}") String code) {
-        @Override
-        public String toString() {
-            return "OwnerMfaVerify[REDACTED]";
-        }
-    }
-
-    public record Recovery(@NotBlank @Size(max = 128) String challengeToken,
-                           @NotBlank @Size(max = 128) String backupCode) {
-        @Override
-        public String toString() {
-            return "OwnerMfaRecovery[REDACTED]";
-        }
-    }
-
-    public record Reauthenticate(@NotBlank @Size(max = 256) String password) {
-        @Override
-        public String toString() {
-            return "OwnerMfaReauthenticate[REDACTED]";
-        }
-    }
-
-    public record Reenrollment(@NotBlank @Size(max = 128) String challengeToken) {
-        @Override
-        public String toString() {
-            return "OwnerMfaReenrollment[REDACTED]";
-        }
-    }
-
-    public record Confirm(@NotBlank @Size(max = 128) String enrollmentToken,
-                          @NotBlank @Pattern(regexp = "[0-9]{6}") String code) {
-        @Override
-        public String toString() {
-            return "OwnerMfaConfirm[REDACTED]";
-        }
-    }
-
     @PostMapping("/login")
     public ResponseEntity<ApiResponse<LoginResult>> login(@Valid @RequestBody OwnerLoginRequest request) {
         LoginResult result = auth.authenticateWithMfa(request);
-        return result instanceof OwnerLoginResponse session ? session(session, result) : privateResponse(result);
+        return result instanceof OwnerLoginResponse session
+                ? session(session, OwnerMfaSession.from(session))
+                : privateResponse(result);
     }
 
     @PostMapping("/verify")
-    public ResponseEntity<ApiResponse<OwnerLoginResponse>> verify(@Valid @RequestBody Verify request) {
+    public ResponseEntity<ApiResponse<OwnerMfaSession>> verify(@Valid @RequestBody Verify request) {
         OwnerLoginResponse result = auth.verifyMfa(request.challengeToken(), request.code());
-        return session(result, result);
+        return session(result, OwnerMfaSession.from(result));
     }
 
     @PostMapping("/recovery")
