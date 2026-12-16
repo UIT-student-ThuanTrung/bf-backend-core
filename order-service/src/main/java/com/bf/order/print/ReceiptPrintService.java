@@ -197,7 +197,9 @@ public class ReceiptPrintService implements AutoCloseable {
 
         List<Map<String, Object>> hubItems = new ArrayList<>();
         for (var item : order.items()) {
-            if (item.status() == Order.Progress.CANCELLED) continue;
+            if (item.status() == Order.Progress.CANCELLED) {
+                continue;
+            }
             BigDecimal unitPrice = item.quote().unitPriceSnapshot();
             BigDecimal lineTotal = item.quote().gross(item.quantity());
             String name = "Món-" + item.orderItemId().toString().substring(0, 8);
@@ -220,7 +222,7 @@ public class ReceiptPrintService implements AutoCloseable {
         var totals = order.totals();
         sb.append(dash).append("\n");
         sb.append(leftRight("Tiền hàng (Net):", nf.format(totals.net()), cols)).append("\n");
-        BigDecimal discountAmount = order.orderDiscount() != null ? order.orderDiscount().appliedAmount() : BigDecimal.ZERO;
+        BigDecimal discountAmount = appliedDiscountTotal(order);
         if (discountAmount.compareTo(BigDecimal.ZERO) > 0) {
             sb.append(leftRight("Giảm giá:", "-" + nf.format(discountAmount), cols)).append("\n");
         }
@@ -238,7 +240,9 @@ public class ReceiptPrintService implements AutoCloseable {
         if (!order.payments().isEmpty()) {
             sb.append("Hình thức thanh toán:\n");
             for (var p : order.payments()) {
-                if ("CASH".equalsIgnoreCase(p.paymentMethod())) hasCashPayment = true;
+                if ("CASH".equalsIgnoreCase(p.paymentMethod())) {
+                    hasCashPayment = true;
+                }
                 sb.append(leftRight(" - " + p.paymentMethod() + ":", nf.format(p.amount()), cols)).append("\n");
                 hubPayments.add(Map.of("paymentMethod", p.paymentMethod(), "amount", p.amount()));
             }
@@ -307,7 +311,7 @@ public class ReceiptPrintService implements AutoCloseable {
 
         try {
             var scope = OrderScopeContext.require();
-            BigDecimal discount = order.orderDiscount() != null ? order.orderDiscount().appliedAmount() : BigDecimal.ZERO;
+            BigDecimal discount = appliedDiscountTotal(order);
             BigDecimal serviceFee = order.serviceFee() != null ? order.serviceFee().amount() : BigDecimal.ZERO;
             BigDecimal changeDue = request.cashReceived() != null
                     ? request.cashReceived().subtract(order.finalPayable()).max(BigDecimal.ZERO)
@@ -371,9 +375,22 @@ public class ReceiptPrintService implements AutoCloseable {
         return null;
     }
 
+    private static BigDecimal appliedDiscountTotal(Order order) {
+        var orderDiscount = order.orderDiscount();
+        BigDecimal orderAmount = orderDiscount == null ? BigDecimal.ZERO : orderDiscount.appliedAmount();
+        // Per-line applied amounts exclude any portion allocated from the order discount.
+        return order.lineDiscounts().stream()
+                .map(Order.LineDiscount::appliedAmount)
+                .reduce(orderAmount, BigDecimal::add);
+    }
+
     private String center(String text, int cols) {
-        if (text == null) return "";
-        if (text.length() >= cols) return text.substring(0, cols);
+        if (text == null) {
+            return "";
+        }
+        if (text.length() >= cols) {
+            return text.substring(0, cols);
+        }
         return " ".repeat((cols - text.length()) / 2) + text;
     }
 
@@ -389,7 +406,9 @@ public class ReceiptPrintService implements AutoCloseable {
     }
 
     private void appendWrapped(StringBuilder sb, String text, int cols) {
-        if (text == null || text.isEmpty()) return;
+        if (text == null || text.isEmpty()) {
+            return;
+        }
         int start = 0;
         while (start < text.length()) {
             int end = Math.min(start + cols, text.length());
