@@ -1,0 +1,149 @@
+package com.bf.order.service;
+
+import com.bf.order.api.OrderApi.ApplyDiscountInput;
+import com.bf.order.domain.ManualDiscountCalculator.AdjustmentInput;
+import com.bf.order.domain.ManualDiscountCalculator.AdjustmentType;
+import com.bf.order.domain.ManualDiscountCalculator.LineAdjustment;
+import com.bf.order.domain.Order;
+import com.bf.order.domain.OrderFailure;
+import com.bf.order.domain.ServiceFeeCalculator.Mode;
+import com.bf.order.domain.VatCalculator;
+import com.bf.order.security.OrderScope;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
+import org.springframework.stereotype.Component;
+
+/** Server-side authorization for the explicitly opted-in demo and test financial policy. */
+@Component
+final class DemoDiscountPolicy {
+    private static final String PREFIX = "order.demo-financial-policy.";
+    private final Environment environment;
+
+    DemoDiscountPolicy(Environment environment) {
+        this.environment = environment;
+    }
+
+    void authorizeActor(OrderScope actor) {
+        if (demoProfile()) {
+            requirePolicy(actor);
+            switch (actor.role()) {
+                case CASHIER, MANAGER, OWNER -> { }
+                default -> throw new OrderFailure(403, "DISCOUNT_NOT_ALLOWED");
+            }
+        }
+    }
+
+    void verify(OrderScope actor, Order order, ApplyDiscountInput input) {
+        if (!demoProfile()) {
+            return;
+        }
+        String prefix = requirePolicy(actor);
+        if (order.serviceFee() != null && order.serviceFee().mode() != Mode.DISABLED) {
+            throw new OrderFailure(403, "DEMO_FEE_AUTHORITY_UNAVAILABLE");
+        }
+        var caps = switch (actor.role()) {
+            case CASHIER -> cap(prefix + "cashier.", "10", "100000");
+            case MANAGER -> cap(prefix + "manager.", "20", "500000");
+            case OWNER -> new Cap(new BigDecimal("100"), null);
+            default -> throw new OrderFailure(403, "DISCOUNT_NOT_ALLOWED");
+        };
+
+        var snapshot = VatCalculator.calculate(order.items().stream()
+                .filter(item -> item.status() != Order.Progress.CANCELLED)
+                .map(item -> new VatCalculator.Basis(
+                        item.orderItemId(), item.quote().gross(item.quantity()), item.quote().vatRate()))
+                .toList());
+        Map<UUID, BigDecimal> targets = new HashMap<>();
+        snapshot.groups().forEach(group -> group.lines().forEach(line -> targets.put(line.orderItemId(), line.net())));
+
+        BigDecimal cumulative = BigDecimal.ZERO;
+        List<LineAdjustment> lines = input.lineDiscounts() == null ? List.of() : input.lineDiscounts();
+        for (var line : lines) {
+            BigDecimal net = targets.get(line.orderItemId());
+            if (net == null) {
+                throw new OrderFailure(400, "UNKNOWN_ADJUSTMENT_TARGET");
+            }
+            BigDecimal requested = requested(net, line.adjustment());
+            requireWithin(caps, net, requested);
+            cumulative = cumulative.add(requested);
+        }
+        if (input.orderDiscount() != null) {
+            BigDecimal requested = requested(snapshot.net(), input.orderDiscount());
+            requireWithin(caps, snapshot.net(), requested);
+            cumulative = cumulative.add(requested);
+        }
+        requireWithin(caps, snapshot.net(), cumulative);
+    }
+
+    void requireNoSavedDiscount(Order order) {
+        if (demoProfile() && (order.orderDiscount() != null || !order.lineDiscounts().isEmpty())) {
+            throw OrderFailure.conflict("CLEAR_DISCOUNT_BEFORE_EDIT");
+        }
+    }
+
+    void verifyFee(OrderScope actor) {
+        if (demoProfile()) {
+            requirePolicy(actor);
+            throw new OrderFailure(403, "DEMO_FEE_AUTHORITY_UNAVAILABLE");
+        }
+    }
+
+    private boolean demoProfile() {
+        return environment.acceptsProfiles(Profiles.of("demo", "test"));
+    }
+
+    private String requirePolicy(OrderScope actor) {
+        String prefix = PREFIX + "tenants." + actor.tenantId() + ".";
+        String state = environment.getProperty(prefix + "enabled");
+        if (state == null) {
+            throw new OrderFailure(503, "DISCOUNT_POLICY_UNAVAILABLE");
+        }
+        if (state.equals("false")) {
+            throw new OrderFailure(403, "DISCOUNT_POLICY_DISABLED");
+        }
+        if (!state.equals("true")) {
+            throw invalidPolicy();
+        }
+        return prefix;
+    }
+
+    private Cap cap(String key, String percentDefault, String amountDefault) {
+        try {
+            BigDecimal percent = new BigDecimal(environment.getProperty(key + "percent", percentDefault));
+            BigDecimal amount = new BigDecimal(environment.getProperty(key + "vnd", amountDefault));
+            if (percent.signum() < 0 || percent.compareTo(BigDecimal.valueOf(100)) > 0
+                    || percent.stripTrailingZeros().scale() > 2) {
+                throw invalidPolicy();
+            }
+            return new Cap(percent, VatCalculator.money(amount));
+        } catch (NumberFormatException | OrderFailure ex) {
+            throw invalidPolicy();
+        }
+    }
+
+    private static BigDecimal requested(BigDecimal net, AdjustmentInput input) {
+        if (input.type() == AdjustmentType.AMOUNT) {
+            return input.requestedValue();
+        }
+        return net.multiply(input.requestedValue()).movePointLeft(2).setScale(0, RoundingMode.HALF_UP);
+    }
+
+    private static void requireWithin(Cap cap, BigDecimal net, BigDecimal requested) {
+        if (requested.movePointRight(2).compareTo(net.multiply(cap.percent())) > 0
+                || (cap.amount() != null && requested.compareTo(cap.amount()) > 0)) {
+            throw new OrderFailure(403, "DISCOUNT_APPROVAL_REQUIRED");
+        }
+    }
+
+    private static OrderFailure invalidPolicy() {
+        return new OrderFailure(503, "DISCOUNT_POLICY_INVALID");
+    }
+
+    private record Cap(BigDecimal percent, BigDecimal amount) {}
+}
