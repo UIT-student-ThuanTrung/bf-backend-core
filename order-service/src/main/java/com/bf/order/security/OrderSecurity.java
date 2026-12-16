@@ -54,6 +54,8 @@ public class OrderSecurity {
                         .requestMatchers("/api/v1/orders/*/items/*/cancel")
                                 .hasAnyRole("CASHIER", "MANAGER", "OWNER")
                         .requestMatchers("/api/v1/orders/*/refund").hasAnyRole("MANAGER", "OWNER")
+                        .requestMatchers(HttpMethod.POST, "/api/v1/orders/*/discount-approval")
+                                .hasAnyRole("CASHIER", "MANAGER")
                         .requestMatchers("/api/v1/orders/*/discounts").hasAnyRole("CASHIER", "MANAGER", "OWNER")
                         .requestMatchers("/api/v1/orders/*/service-fee").hasAnyRole("CASHIER", "MANAGER", "OWNER")
                         .requestMatchers(HttpMethod.GET, "/api/v1/orders/cancellations").hasRole("OWNER")

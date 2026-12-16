@@ -40,14 +40,30 @@ final class DemoDiscountPolicy {
     }
 
     void verify(OrderScope actor, Order order, ApplyDiscountInput input) {
-        if (!demoProfile()) {
-            return;
+        if (demoProfile() && exceedsCaps(actor, order, input, false)) {
+            throw new OrderFailure(403, "DISCOUNT_APPROVAL_REQUIRED");
         }
+    }
+
+    void verifyForApproval(OrderScope actor, Order order, ApplyDiscountInput input) {
+        if (!demoProfile() || (actor.role() != OrderScope.Role.CASHIER && actor.role() != OrderScope.Role.MANAGER)) {
+            throw new OrderFailure(403, "DISCOUNT_APPROVAL_UNAVAILABLE");
+        }
+        if (!exceedsCaps(actor, order, input, false)) {
+            throw OrderFailure.conflict("DISCOUNT_APPROVAL_NOT_REQUIRED");
+        }
+        if (exceedsCaps(actor, order, input, true)) {
+            throw new OrderFailure(403, "DISCOUNT_ABOVE_ELIGIBLE_AMOUNT");
+        }
+    }
+
+    private boolean exceedsCaps(OrderScope actor, Order order, ApplyDiscountInput input, boolean checkCeiling) {
         String prefix = requirePolicy(actor);
         if (order.serviceFee() != null && order.serviceFee().mode() != Mode.DISABLED) {
             throw new OrderFailure(403, "DEMO_FEE_AUTHORITY_UNAVAILABLE");
         }
-        var caps = switch (actor.role()) {
+        OrderScope.Role capRole = checkCeiling ? OrderScope.Role.OWNER : actor.role();
+        var caps = switch (capRole) {
             case CASHIER -> cap(prefix + "cashier.", "10", "100000");
             case MANAGER -> cap(prefix + "manager.", "20", "500000");
             case OWNER -> new Cap(new BigDecimal("100"), null);
@@ -63,6 +79,7 @@ final class DemoDiscountPolicy {
         snapshot.groups().forEach(group -> group.lines().forEach(line -> targets.put(line.orderItemId(), line.net())));
 
         BigDecimal cumulative = BigDecimal.ZERO;
+        boolean exceeds = false;
         List<LineAdjustment> lines = input.lineDiscounts() == null ? List.of() : input.lineDiscounts();
         for (var line : lines) {
             BigDecimal net = targets.get(line.orderItemId());
@@ -70,15 +87,15 @@ final class DemoDiscountPolicy {
                 throw new OrderFailure(400, "UNKNOWN_ADJUSTMENT_TARGET");
             }
             BigDecimal requested = requested(net, line.adjustment());
-            requireWithin(caps, net, requested);
+            exceeds |= exceeds(caps, net, requested);
             cumulative = cumulative.add(requested);
         }
         if (input.orderDiscount() != null) {
             BigDecimal requested = requested(snapshot.net(), input.orderDiscount());
-            requireWithin(caps, snapshot.net(), requested);
+            exceeds |= exceeds(caps, snapshot.net(), requested);
             cumulative = cumulative.add(requested);
         }
-        requireWithin(caps, snapshot.net(), cumulative);
+        return exceeds || exceeds(caps, snapshot.net(), cumulative);
     }
 
     void requireNoSavedDiscount(Order order) {
@@ -134,11 +151,9 @@ final class DemoDiscountPolicy {
         return net.multiply(input.requestedValue()).movePointLeft(2).setScale(0, RoundingMode.HALF_UP);
     }
 
-    private static void requireWithin(Cap cap, BigDecimal net, BigDecimal requested) {
-        if (requested.movePointRight(2).compareTo(net.multiply(cap.percent())) > 0
-                || (cap.amount() != null && requested.compareTo(cap.amount()) > 0)) {
-            throw new OrderFailure(403, "DISCOUNT_APPROVAL_REQUIRED");
-        }
+    private static boolean exceeds(Cap cap, BigDecimal net, BigDecimal requested) {
+        return requested.movePointRight(2).compareTo(net.multiply(cap.percent())) > 0
+                || (cap.amount() != null && requested.compareTo(cap.amount()) > 0);
     }
 
     private static OrderFailure invalidPolicy() {

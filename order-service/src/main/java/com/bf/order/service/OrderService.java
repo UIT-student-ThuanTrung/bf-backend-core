@@ -2,6 +2,7 @@ package com.bf.order.service;
 
 import com.bf.order.api.OrderApi.ApplyDiscountInput;
 import com.bf.order.api.OrderApi.ApplyServiceFeeInput;
+import com.bf.order.api.OrderApi.ApprovedDiscountInput;
 import com.bf.order.api.OrderApi.CancelItemInput;
 import com.bf.order.api.OrderApi.Create;
 import com.bf.order.api.OrderApi.Delivery;
@@ -23,8 +24,10 @@ import com.bf.order.domain.OrderFailure;
 import com.bf.order.domain.RecipeReferenceSet;
 import com.bf.order.domain.TakeawayPolicy;
 import com.bf.order.dto.request.RefundOrderRequest;
+import com.bf.order.integration.ItemPinClient;
 import com.bf.order.integration.OrderDependencies;
 import com.bf.order.persistence.BillAllocation;
+import com.bf.order.persistence.DiscountApprovals;
 import com.bf.order.persistence.OrderRepository;
 import com.bf.order.persistence.OrderRepository.Stored;
 import com.bf.order.persistence.OrderShiftSeal;
@@ -61,6 +64,7 @@ public class OrderService {
     private final OrderDependencies dependencies;
     private final OrderOutbox outbox;
     private final DemoDiscountPolicy demoDiscountPolicy;
+    private final ItemPinClient itemPinClient;
 
     public OrderService(
             OrderRepository repository,
@@ -77,18 +81,29 @@ public class OrderService {
         this(repository, transactions, dependencies, outbox, null);
     }
 
+    OrderService(
+            OrderRepository repository,
+            OrderTransactionExecutor transactions,
+            OrderDependencies dependencies,
+            OrderOutbox outbox,
+            DemoDiscountPolicy demoDiscountPolicy) {
+        this(repository, transactions, dependencies, outbox, demoDiscountPolicy, null);
+    }
+
     @Autowired
     OrderService(
             OrderRepository repository,
             OrderTransactionExecutor transactions,
             OrderDependencies dependencies,
             @Autowired(required = false) OrderOutbox outbox,
-            DemoDiscountPolicy demoDiscountPolicy) {
+            DemoDiscountPolicy demoDiscountPolicy,
+            ItemPinClient itemPinClient) {
         this.repository = repository;
         this.transactions = transactions;
         this.dependencies = dependencies;
         this.outbox = outbox;
         this.demoDiscountPolicy = demoDiscountPolicy;
+        this.itemPinClient = itemPinClient;
     }
 
     public List<TakeawayTicket> takeawayQueue() {
@@ -400,6 +415,48 @@ public class OrderService {
                         OrderScopeContext.require().userId(),
                         now());
         return commit(stored, version, key, hash, null);
+    }
+
+    public Result approveDiscounts(UUID id, int version, String key, ApprovedDiscountInput input) {
+        authorizeMutation(id);
+        var scope = OrderScopeContext.require();
+        if (input.approverId().equals(scope.userId())) {
+            throw new OrderFailure(403, "INDEPENDENT_APPROVER_REQUIRED");
+        }
+        String fingerprint = hash("DISCOUNT_APPROVAL:" + id + ":" + version + ":"
+                + scope.userId() + ":" + input.approverId(), input.discount());
+        return concurrentReplay(key, fingerprint, () -> approveDiscountsOnce(id, version, key, input, fingerprint));
+    }
+
+    private Result approveDiscountsOnce(
+            UUID id, int version, String key, ApprovedDiscountInput input, String fingerprint) {
+        var replay = replay(key, fingerprint);
+        if (replay != null) {
+            return replay;
+        }
+        if (demoDiscountPolicy == null || itemPinClient == null) {
+            throw new OrderFailure(503, "DISCOUNT_APPROVAL_UNAVAILABLE");
+        }
+
+        var stored = prepare(id, version);
+        var scope = OrderScopeContext.require();
+        var order = stored.order();
+        demoDiscountPolicy.verifyForApproval(scope, order, input.discount());
+        var shift = verifyOpenShift(order.shiftId(), scope.tenantId(), scope.branchId());
+        if (!"ACTIVE".equals(shift.deviceStatus()) || shift.deviceId() == null
+                || !shift.deviceId().equals(dependencies.currentPos())) {
+            throw new OrderFailure(403, "ORIGINAL_POS_REQUIRED");
+        }
+
+        order.applyDiscounts(
+                input.discount().orderDiscount(), input.discount().lineDiscounts(), scope.userId(), now());
+        var requestId = UUID.randomUUID();
+        var binding = new ItemPinClient.DiscountBinding(id, version, fingerprint);
+        Instant issuedAt = itemPinClient.verifyDiscount(
+                requestId, shift.deviceId(), input.approverId(), input.pin(), binding);
+        var approval = new DiscountApprovals.Grant(
+                requestId, id, version, shift.deviceId(), input.approverId(), fingerprint, issuedAt);
+        return commit(stored, version, key, fingerprint, null, approval);
     }
 
     public Result applyServiceFee(UUID id, int version, String key, ApplyServiceFeeInput input) {
@@ -1150,12 +1207,21 @@ public class OrderService {
 
     private Result commit(
             Stored prepared, int expectedVersion, String key, String hash, Order.Batch batch) {
+        return commit(prepared, expectedVersion, key, hash, batch, null);
+    }
+
+    private Result commit(
+            Stored prepared, int expectedVersion, String key, String hash, Order.Batch batch,
+            DiscountApprovals.Grant approval) {
         return transactions.write(
                 sql -> {
                     lockKey(sql, key);
                     var repeated = replay(sql, key, hash);
                     if (repeated != null) {
                         return repeated;
+                    }
+                    if (approval != null) {
+                        DiscountApprovals.consume(sql, approval);
                     }
                     var saved = repository.save(sql, prepared, expectedVersion);
                     UUID operationId = batch == null ? null : batch.batchId();

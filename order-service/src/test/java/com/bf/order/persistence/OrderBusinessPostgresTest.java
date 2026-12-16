@@ -173,6 +173,34 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void discountGrantConsumptionRollsBackAndCannotBeRepeatedOrExpired() {
+        var grant = new DiscountApprovals.Grant(UUID.randomUUID(), UUID.randomUUID(), 2,
+                UUID.randomUUID(), UUID.randomUUID(), "d".repeat(64), Instant.now());
+        assertThatThrownBy(() -> as(scope, () -> transactions.write(sql -> {
+            DiscountApprovals.consume(sql, grant);
+            throw new IllegalStateException("rollback");
+        }))).hasMessage("rollback");
+        as(scope, () -> transactions.write(sql -> {
+            DiscountApprovals.consume(sql, grant);
+            return null;
+        }));
+        assertThatThrownBy(() -> as(scope, () -> transactions.write(sql -> {
+            DiscountApprovals.consume(sql, grant);
+            return null;
+        }))).hasMessage("DISCOUNT_APPROVAL_INVALID");
+        var expired = new DiscountApprovals.Grant(UUID.randomUUID(), grant.orderId(), grant.version(),
+                grant.deviceId(), grant.approverId(), grant.fingerprint(), Instant.now().minusSeconds(301));
+        assertThatThrownBy(() -> as(scope, () -> transactions.write(sql -> {
+            DiscountApprovals.consume(sql, expired);
+            return null;
+        }))).hasMessage("DISCOUNT_APPROVAL_INVALID");
+        var outside = new OrderScope(tenant, UUID.randomUUID(), actor, scope.role());
+        Long visible = as(outside, () -> transactions.read(sql -> sql.queryForObject(
+                "SELECT count(*) FROM order_discount_approval_uses", Long.class)));
+        assertThat(visible).isZero();
+    }
+
+    @Test
     void tableReservationsProtectArrivalsAndPurgeContactsInBranchScope() {
         var bookings = app.getBean(TableReservations.class);
         var table = UUID.randomUUID();
@@ -915,6 +943,7 @@ class OrderBusinessPostgresTest {
                 "GRANT SELECT,INSERT,UPDATE,DELETE ON " + schema + ".order_contacts TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_contact_audit TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_shift_seals TO " + role);
+        root.execute("GRANT SELECT,INSERT ON " + schema + ".order_discount_approval_uses TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_item_approvals,"
                 + schema + ".order_item_approval_uses TO " + role);
         root.execute("GRANT SELECT ON " + schema + ".order_refunds TO " + role);
@@ -1110,6 +1139,7 @@ class OrderBusinessPostgresTest {
                 "orders",
                 "order_item_approvals",
                 "order_item_approval_uses",
+                "order_discount_approval_uses",
                 "reservation_windows",
                 "table_reservations",
                 "order_table_epochs",

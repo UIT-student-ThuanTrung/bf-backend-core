@@ -20,6 +20,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -54,6 +57,16 @@ public final class ItemPinClient implements AutoCloseable {
     }
 
     public void verify(UUID requestId, UUID deviceId, UUID reviewer, String pin) {
+        verifyPin(requestId, deviceId, reviewer, pin, null);
+    }
+
+    public record DiscountBinding(UUID orderId, int version, String fingerprint) {}
+
+    public Instant verifyDiscount(UUID requestId, UUID deviceId, UUID reviewer, String pin, DiscountBinding binding) {
+        return verifyPin(requestId, deviceId, reviewer, pin, binding);
+    }
+
+    private Instant verifyPin(UUID requestId, UUID deviceId, UUID reviewer, String pin, DiscountBinding discount) {
         var scope = OrderScopeContext.require();
         if ((scope.role() != OrderScope.Role.CASHIER && scope.role() != OrderScope.Role.MANAGER)
                 || reviewer == null
@@ -79,9 +92,16 @@ public final class ItemPinClient implements AutoCloseable {
                                     && List.of("localhost", "127.0.0.1", "[::1]").contains(uri.getHost())))) {
                 throw unavailable();
             }
-            var body = Map.of("requestId", requestId, "deviceId", deviceId, "approverId", reviewer, "pin", pin);
+            Map<String, Object> body = new HashMap<>(Map.of(
+                    "requestId", requestId, "deviceId", deviceId, "approverId", reviewer, "pin", pin));
+            if (discount != null) {
+                body.put("orderId", discount.orderId());
+                body.put("version", discount.version());
+                body.put("fingerprint", discount.fingerprint());
+            }
+            String path = discount == null ? "/internal/order/item-change-pin" : "/internal/order/discount-pin";
             var request =
-                    HttpRequest.newBuilder(uri.resolve("/internal/order/item-change-pin"))
+                    HttpRequest.newBuilder(uri.resolve(path))
                             .timeout(Duration.ofSeconds(4))
                             .header("Authorization", bearer)
                             .header("X-Order-Secret", secret)
@@ -106,13 +126,24 @@ public final class ItemPinClient implements AutoCloseable {
                     || !reviewer.toString().equals(result.path("approverId").asText())) {
                 throw denied();
             }
-            switch (result.path("decision").asText()) {
-                case "ITEM_CHANGE_VERIFIED" -> {
-                    return;
-                }
-                case "LOCKED" -> throw new OrderFailure(429, "ITEM_PIN_LOCKED");
-                default -> throw denied();
+            String decision = result.path("decision").asText();
+            if ("LOCKED".equals(decision)) {
+                throw new OrderFailure(429, discount == null ? "ITEM_PIN_LOCKED" : "DISCOUNT_PIN_LOCKED");
             }
+            if (discount == null && "ITEM_CHANGE_VERIFIED".equals(decision)) {
+                return null;
+            }
+            if (discount != null && "DISCOUNT_VERIFIED".equals(decision)
+                    && discount.orderId().toString().equals(result.path("orderId").asText())
+                    && discount.version() == result.path("version").asInt()
+                    && discount.fingerprint().equals(result.path("fingerprint").asText())) {
+                try {
+                    return Instant.parse(result.path("issuedAt").asText());
+                } catch (DateTimeParseException invalid) {
+                    throw unavailable();
+                }
+            }
+            throw denied();
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
             throw unavailable();

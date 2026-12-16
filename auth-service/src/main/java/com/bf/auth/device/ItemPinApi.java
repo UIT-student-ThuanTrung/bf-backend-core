@@ -2,6 +2,7 @@ package com.bf.auth.device;
 
 import com.bf.auth.service.ShiftApprovalPinService;
 
+import java.time.Instant;
 import java.util.UUID;
 
 public final class ItemPinApi {
@@ -21,5 +22,19 @@ public final class ItemPinApi {
             UUID deviceId,
             UUID requesterId,
             UUID approverId,
+            ShiftApprovalPinService.Decision decision) {}
+
+    public record DiscountCheck(
+            UUID requestId, UUID deviceId, UUID approverId, UUID orderId,
+            int version, String fingerprint, String pin) {
+        @Override
+        public String toString() {
+            return "Discount PIN check";
+        }
+    }
+
+    public record DiscountResult(
+            UUID requestId, UUID tenantId, UUID branchId, UUID deviceId, UUID requesterId,
+            UUID approverId, UUID orderId, int version, String fingerprint, Instant issuedAt,
             ShiftApprovalPinService.Decision decision) {}
 }
