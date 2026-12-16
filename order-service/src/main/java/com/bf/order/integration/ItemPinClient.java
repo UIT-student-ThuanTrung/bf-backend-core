@@ -62,6 +62,40 @@ public final class ItemPinClient implements AutoCloseable {
         verifyPin(requestId, deviceId, reviewer, pin, null);
     }
 
+    public record RefundApproval(
+            UUID requestId, UUID deviceId, UUID approverId, String fingerprint, Instant issuedAt) {}
+
+    public RefundApproval verifyRefund(UUID deviceId, UUID orderId, int version, String fingerprint, String pin) {
+        var scope = OrderScopeContext.require();
+        if (scope.role() != OrderScope.Role.MANAGER || deviceId == null || !pin.matches("[0-9]{4}")) {
+            throw new OrderFailure(403, "REFUND_OWNER_REQUIRED");
+        }
+        var requestId = UUID.randomUUID();
+        try {
+            var result = call("/internal/order/refund-pin", bearer(), Map.of(
+                    "requestId", requestId, "deviceId", deviceId, "orderId", orderId,
+                    "version", version, "fingerprint", fingerprint, "pin", pin));
+            requireBinding(result, scope, requestId, deviceId);
+            if ("LOCKED".equals(result.path("decision").asText())) {
+                throw new OrderFailure(429, "REFUND_PIN_LOCKED");
+            }
+            UUID owner = UUID.fromString(result.path("approverId").asText());
+            if (owner.equals(scope.userId()) || !"REFUND_VERIFIED".equals(result.path("decision").asText())
+                    || !orderId.toString().equals(result.path("orderId").asText())
+                    || version != result.path("version").asInt()
+                    || !fingerprint.equals(result.path("fingerprint").asText())) {
+                throw new OrderFailure(403, "REFUND_PIN_DENIED");
+            }
+            return new RefundApproval(requestId, deviceId, owner, fingerprint,
+                    Instant.parse(result.path("issuedAt").asText()));
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw unavailable();
+        } catch (IOException | JacksonException | IllegalArgumentException | DateTimeParseException error) {
+            throw unavailable();
+        }
+    }
+
     public record DiscountBinding(UUID orderId, int version, String fingerprint) {}
 
     public Instant verifyDiscount(UUID requestId, UUID deviceId, UUID reviewer, String pin, DiscountBinding binding) {

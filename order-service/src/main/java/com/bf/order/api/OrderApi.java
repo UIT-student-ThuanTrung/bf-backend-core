@@ -155,7 +155,8 @@ public final class OrderApi {
             BigDecimal finalPayable,
             BigDecimal paidTotal,
             BigDecimal balanceDue,
-            List<UUID> refundedItemIds) {
+            List<UUID> refundedItemIds,
+            boolean refundApprovalRequired) {
         public View {
             if (orderType == null && tableId != null) {
                 orderType = Order.Type.DINE_IN;
@@ -211,7 +212,8 @@ public final class OrderApi {
                     totals != null ? totals.gross() : BigDecimal.ZERO,
                     BigDecimal.ZERO,
                     totals != null ? totals.gross() : BigDecimal.ZERO,
-                    List.of());
+                    List.of(),
+                    false);
         }
 
         public View(
@@ -250,6 +252,10 @@ public final class OrderApi {
         }
 
         public static View of(Stored stored) {
+            return of(stored, false);
+        }
+
+        public static View of(Stored stored, boolean refundApprovalRequired) {
             var order = stored.order();
             return new View(
                     order.orderId(),
@@ -276,7 +282,8 @@ public final class OrderApi {
                     order.finalPayable(),
                     order.paidTotal(),
                     order.balanceDue(),
-                    stored.refundedItemIds());
+                    stored.refundedItemIds(),
+                    refundApprovalRequired);
         }
     }
 

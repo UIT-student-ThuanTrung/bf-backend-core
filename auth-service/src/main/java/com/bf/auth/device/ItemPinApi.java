@@ -25,6 +25,19 @@ public final class ItemPinApi {
             UUID approverId,
             ShiftApprovalPinService.Decision decision) {}
 
+    public record RefundCheck(
+            UUID requestId, UUID deviceId, UUID orderId, int version, String fingerprint, String pin) {
+        @Override
+        public String toString() {
+            return "Refund PIN check";
+        }
+    }
+
+    public record RefundResult(
+            UUID requestId, UUID tenantId, UUID branchId, UUID deviceId, UUID requesterId,
+            UUID approverId, UUID orderId, int version, String fingerprint, Instant issuedAt,
+            ShiftApprovalPinService.Decision decision) {}
+
     public record DiscountCheck(
             UUID requestId, UUID deviceId, UUID approverId, UUID orderId,
             int version, String fingerprint, String pin) {
