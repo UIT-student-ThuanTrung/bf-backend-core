@@ -35,6 +35,7 @@ class Us18PostPaymentAndRefundTest {
     private final OrderScope scope = new OrderScope(tenantId, branchId, userId, OrderScope.Role.MANAGER);
 
     private final List<JsonNode> consumeRequests = new CopyOnWriteArrayList<>();
+    private final List<String> consumePaths = new CopyOnWriteArrayList<>();
     private final List<JsonNode> reverseRequests = new CopyOnWriteArrayList<>();
     private final List<JsonNode> cashflowRefundRequests = new CopyOnWriteArrayList<>();
     private final List<Map<String, List<String>>> inventoryHeaders = new CopyOnWriteArrayList<>();
@@ -56,6 +57,7 @@ class Us18PostPaymentAndRefundTest {
                 reverseRequests.add(body);
             } else {
                 consumeRequests.add(body);
+                consumePaths.add(path);
             }
             int code = isReverse ? reverseStatus.get() : consumeStatus.get();
             byte[] res = code == 200
@@ -82,6 +84,8 @@ class Us18PostPaymentAndRefundTest {
         server.start();
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
         env.withProperty("order.dependencies.inventory.consume-url", baseUrl + "/internal/inventory/consumptions")
+                .withProperty("order.dependencies.inventory.consume-sequenced-url",
+                        baseUrl + "/internal/inventory/consumptions/sequenced")
                 .withProperty("order.dependencies.inventory.reverse-url", baseUrl + "/internal/inventory/consumptions/reverse")
                 .withProperty("order.dependencies.inventory.secret", "inventory-order-secret")
                 .withProperty("order.dependencies.cashflow.refund-url", baseUrl + "/internal/cashflow/refund")
@@ -125,6 +129,8 @@ class Us18PostPaymentAndRefundTest {
         JsonNode sentConsume = consumeRequests.getFirst();
         assertThat(sentConsume.has("action")).isFalse();
         assertThat(sentConsume.has("eventId")).isFalse();
+        assertThat(sentConsume.has("sourceEpoch")).isFalse();
+        assertThat(consumePaths).containsExactly("/internal/inventory/consumptions");
         assertThat(sentConsume.path("sourcePartId").asText()).isEqualTo(sourcePartId.toString());
         assertThat(sentConsume.path("variantId").asText()).isEqualTo(variantId.toString());
         assertThat(sentConsume.path("trigger").asText()).isEqualTo("DONE");
@@ -173,6 +179,54 @@ class Us18PostPaymentAndRefundTest {
         assertThat(cashflowRefundRequests).hasSize(1);
         assertThat(cashflowRefundRequests.getFirst().has("action")).isFalse();
         assertThat(cashflowRefundRequests.getFirst().path("eventId").asText()).isEqualTo(refundEventId.toString());
+    }
+
+    @Test
+    void sendsTheSameSourcePositionOnRetryOnlyToSequencedIngress() {
+        var event = json.createObjectNode();
+        event.put("action", "CONSUME");
+        event.put("trigger", "DONE");
+        var eventId = UUID.randomUUID().toString();
+        var epoch = UUID.randomUUID().toString();
+        event.put("eventId", eventId);
+        event.put("sourceEpoch", epoch);
+        event.put("sourceSequence", 9L);
+        event.put("sourcePartId", UUID.randomUUID().toString());
+        event.put("variantId", UUID.randomUUID().toString());
+        event.put("quantity", 1);
+        event.put("occurredAt", Instant.now().toString());
+        event.putArray("optionItemIds");
+
+        OrderScopeContext.call(scope, () -> {
+            client.deliver("INVENTORY", event.toString());
+            client.deliver("INVENTORY", event.toString());
+            return null;
+        });
+
+        assertThat(consumePaths).containsExactly(
+                "/internal/inventory/consumptions/sequenced", "/internal/inventory/consumptions/sequenced");
+        assertThat(consumeRequests.getFirst()).isEqualTo(consumeRequests.getLast());
+        var sent = consumeRequests.getFirst();
+        assertThat(sent.path("sourceEventId").asText()).isEqualTo(eventId);
+        assertThat(sent.path("sourceEpoch").asText()).isEqualTo(epoch);
+        assertThat(sent.path("sourceSequence").asLong()).isEqualTo(9);
+        consumeRequests.clear();
+
+        env.withProperty("order.dependencies.inventory.consume-sequenced-url",
+                env.getRequiredProperty("order.dependencies.inventory.consume-url"));
+        assertThatThrownBy(() -> OrderScopeContext.call(scope, () -> {
+            client.deliver("INVENTORY", event.toString());
+            return null;
+        })).isInstanceOf(OrderFailure.class).extracting(ex -> ((OrderFailure) ex).code())
+                .isEqualTo("DEPENDENCY_CONFIGURATION_INVALID");
+
+        event.remove("sourceSequence");
+        assertThatThrownBy(() -> OrderScopeContext.call(scope, () -> {
+            client.deliver("INVENTORY", event.toString());
+            return null;
+        })).isInstanceOf(OrderFailure.class).extracting(ex -> ((OrderFailure) ex).code())
+                .isEqualTo("INVALID_CONSUMPTION_SOURCE_POSITION");
+        assertThat(consumeRequests).isEmpty();
     }
 
     @Test
