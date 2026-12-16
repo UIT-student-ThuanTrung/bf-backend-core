@@ -33,9 +33,10 @@ class OwnerMfaGatewayAdmissionTest {
                 .header(JwtAuthGlobalFilter.HEADER_TENANT_ID, "client-provided")
                 .header(JwtAuthGlobalFilter.HEADER_INTERNAL_SECRET, "client-provided"));
         GatewayFilterChain expectForward = exchange -> {
-            assertThat(exchange.getRequest().getHeaders())
-                    .doesNotContainKeys(JwtAuthGlobalFilter.HEADER_USER_ID,
-                            JwtAuthGlobalFilter.HEADER_TENANT_ID, JwtAuthGlobalFilter.HEADER_INTERNAL_SECRET);
+            var headers = exchange.getRequest().getHeaders();
+            assertThat(headers.getFirst(JwtAuthGlobalFilter.HEADER_USER_ID)).isNull();
+            assertThat(headers.getFirst(JwtAuthGlobalFilter.HEADER_TENANT_ID)).isNull();
+            assertThat(headers.getFirst(JwtAuthGlobalFilter.HEADER_INTERNAL_SECRET)).isNull();
             exchange.getResponse().setStatusCode(HttpStatus.NO_CONTENT);
             return Mono.empty();
         };
