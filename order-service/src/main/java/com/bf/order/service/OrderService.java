@@ -60,6 +60,7 @@ public class OrderService {
     private final OrderTransactionExecutor transactions;
     private final OrderDependencies dependencies;
     private final OrderOutbox outbox;
+    private final DemoDiscountPolicy demoDiscountPolicy;
 
     public OrderService(
             OrderRepository repository,
@@ -68,16 +69,26 @@ public class OrderService {
         this(repository, transactions, dependencies, null);
     }
 
-    @Autowired
     public OrderService(
             OrderRepository repository,
             OrderTransactionExecutor transactions,
             OrderDependencies dependencies,
-            @Autowired(required = false) OrderOutbox outbox) {
+            OrderOutbox outbox) {
+        this(repository, transactions, dependencies, outbox, null);
+    }
+
+    @Autowired
+    OrderService(
+            OrderRepository repository,
+            OrderTransactionExecutor transactions,
+            OrderDependencies dependencies,
+            @Autowired(required = false) OrderOutbox outbox,
+            DemoDiscountPolicy demoDiscountPolicy) {
         this.repository = repository;
         this.transactions = transactions;
         this.dependencies = dependencies;
         this.outbox = outbox;
+        this.demoDiscountPolicy = demoDiscountPolicy;
     }
 
     public List<TakeawayTicket> takeawayQueue() {
@@ -193,6 +204,7 @@ public class OrderService {
             return replay;
         }
         var stored = prepare(id, version);
+        requireNoSavedDiscount(stored.order());
         // Validate financial mutability before making an external request.
         if (stored.order().status() != Order.Status.DRAFT
                 && stored.order().status() != Order.Status.PENDING) {
@@ -231,6 +243,7 @@ public class OrderService {
             return replay;
         }
         var stored = prepare(id, version);
+        requireNoSavedDiscount(stored.order());
         validateOptions(input);
         var item =
                 stored.order().items().stream()
@@ -273,6 +286,7 @@ public class OrderService {
             return replay;
         }
         var stored = prepare(id, version);
+        requireNoSavedDiscount(stored.order());
         stored.order().remove(itemId);
         return commit(stored, version, key, hash, null);
     }
@@ -360,6 +374,9 @@ public class OrderService {
 
     public Result applyDiscounts(UUID id, int version, String key, ApplyDiscountInput input) {
         authorizeMutation(id);
+        if (demoDiscountPolicy != null) {
+            demoDiscountPolicy.authorizeActor(OrderScopeContext.require());
+        }
         return concurrentReplay(
                 key,
                 hash("DISCOUNT:" + id, input),
@@ -373,6 +390,9 @@ public class OrderService {
             return replay;
         }
         var stored = prepare(id, version);
+        if (demoDiscountPolicy != null) {
+            demoDiscountPolicy.verify(OrderScopeContext.require(), stored.order(), input);
+        }
         stored.order()
                 .applyDiscounts(
                         input.orderDiscount(),
@@ -384,6 +404,9 @@ public class OrderService {
 
     public Result applyServiceFee(UUID id, int version, String key, ApplyServiceFeeInput input) {
         authorizeMutation(id);
+        if (demoDiscountPolicy != null) {
+            demoDiscountPolicy.verifyFee(OrderScopeContext.require());
+        }
         return concurrentReplay(
                 key, hash("FEE:" + id, input), () -> applyServiceFeeOnce(id, version, key, input));
     }
@@ -747,6 +770,7 @@ public class OrderService {
             return replay;
         }
         var stored = prepare(id, version);
+        requireNoSavedDiscount(stored.order());
         var scope = OrderScopeContext.require();
         boolean isManager =
                 scope.role() == OrderScope.Role.MANAGER || scope.role() == OrderScope.Role.OWNER;
@@ -1429,6 +1453,12 @@ public class OrderService {
         }
         shift.require(tenantId, branchId);
         return shift;
+    }
+
+    private void requireNoSavedDiscount(Order order) {
+        if (demoDiscountPolicy != null) {
+            demoDiscountPolicy.requireNoSavedDiscount(order);
+        }
     }
 
     private void authorizeMutation(UUID id) {
