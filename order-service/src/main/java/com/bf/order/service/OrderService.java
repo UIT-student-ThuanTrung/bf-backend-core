@@ -738,7 +738,7 @@ public class OrderService {
         if (replay != null) {
             return replay;
         }
-        var stored = prepare(id, version);
+        var stored = requireVersion(repository.get(id), version);
         verifyOpenShift(stored.order().shiftId(), stored.order().tenantId(), stored.order().branchId());
         stored.order().refund(input.reason());
         var payments = stored.order().payments().stream()
