@@ -56,7 +56,14 @@ public class BranchContextController {
 
     @PostMapping("/branches")
     @PreAuthorize("hasRole('OWNER')")
-    @Operation(summary = "Create a branch in the current owned tenant")
+    @Operation(
+            summary = "Create a branch in the current owned tenant",
+            description = "When enabled, supports the configured active-branch cap of the current plan."
+                    + " Existing branches remain accessible after a plan downgrade.")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(
+            responseCode = "409",
+            description = "BRANCH_CODE_ALREADY_EXISTS or BRANCH_PLAN_LIMIT_REACHED",
+            content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResponse.class)))
     @io.swagger.v3.oas.annotations.responses.ApiResponse(
             responseCode = "201",
             description = "Branch created",

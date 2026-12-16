@@ -1,5 +1,6 @@
 package com.bf.auth.service;
 
+import com.bf.auth.config.BranchPlanLimits;
 import com.bf.auth.dto.request.CreateBranchRequest;
 import com.bf.auth.dto.response.BranchContextList;
 import com.bf.auth.dto.response.BranchContextSelection;
@@ -39,6 +40,7 @@ public class BranchContextService {
     private final AccessVerificationService verification;
     private final AccessRevocationStore accessStore;
     private final JwtTokenService tokens;
+    private final BranchPlanLimits planLimits;
 
     @Transactional(readOnly = true)
     public BranchContextList list(String authorization) {
@@ -79,6 +81,11 @@ public class BranchContextService {
             // The tenant lock acquired by actor serializes code allocation for this tenant.
             if (branches.existsByTenantIdAndBranchCodeIgnoreCase(tenantId, code)) {
                 throw rejected(409, "BRANCH_CODE_ALREADY_EXISTS");
+            }
+            if (planLimits.enabled()
+                    && branches.countByTenantIdAndStatus(tenantId, "ACTIVE")
+                            >= planLimits.limit(actor.tenant().getSubscriptionPlan())) {
+                throw rejected(409, "BRANCH_PLAN_LIMIT_REACHED");
             }
             Branch branch = branches.save(Branch.builder()
                     .tenantId(tenantId)

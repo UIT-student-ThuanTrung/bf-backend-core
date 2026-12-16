@@ -200,6 +200,11 @@ class BranchContextProvidersPostgresTest {
         var duplicate = call(
                 GATEWAY.getLast(), "POST", "/api/v1/auth/branches", owner.token(), request, Map.of());
         assertThat(duplicate.status()).isEqualTo(409);
+        assertThat(duplicate.body().path("errors").path("reason").asText()).isEqualTo("BRANCH_CODE_ALREADY_EXISTS");
+        var overflow = call(GATEWAY.getLast(), "POST", "/api/v1/auth/branches", owner.token(),
+                Map.of("branchCode", "third", "name", "Third"), Map.of());
+        assertThat(overflow.status()).isEqualTo(409);
+        assertThat(overflow.body().path("errors").path("reason").asText()).isEqualTo("BRANCH_PLAN_LIMIT_REACHED");
         var foreignOwner = owner();
         UUID foreign = foreignOwner.actor().branch();
         UUID inactive = staffBranch(owner.actor().tenant(), false);
