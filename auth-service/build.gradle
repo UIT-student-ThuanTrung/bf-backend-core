@@ -58,6 +58,7 @@ tasks.named('test') {
 }
 
 ['mfaLifecyclePostgresTest': 'com.bf.auth.identity.MfaLifecyclePostgresTest',
+ 'ownerMfaPostgresTest': 'com.bf.auth.identity.OwnerMfaPostgresTest',
  'registrationLifecyclePostgresTest': 'com.bf.auth.identity.RegistrationLifecyclePostgresTest',
  'identityProvidersTest': 'com.bf.auth.identity.IdentityLifecycleProvidersPostgresTest'].each { taskName, testClass ->
     tasks.register(taskName, Test) {

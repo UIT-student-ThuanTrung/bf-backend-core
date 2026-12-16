@@ -48,7 +48,7 @@ class OwnerPasswordRecoveryLoggingTest {
     private final TokenRevocationService revocation = mock(TokenRevocationService.class);
     private final OwnerAuthServiceImpl service = new OwnerAuthServiceImpl(users, mock(TenantRepository.class),
             mock(PasswordEncoder.class), mock(JwtTokenService.class), mock(LoginAttemptService.class),
-            tokens, new LogEmailServiceImpl(), revocation);
+            tokens, new LogEmailServiceImpl(), revocation, mock(OwnerMfaService.class));
     private final OwnerAuthController controller = new OwnerAuthController(service);
     private final ListAppender<ILoggingEvent> captured = new ListAppender<>();
     private final Logger root = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);

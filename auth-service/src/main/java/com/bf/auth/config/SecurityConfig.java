@@ -16,6 +16,7 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -54,6 +55,14 @@ public class SecurityConfig {
                 .authorizeHttpRequests(
                         auth ->
                                 auth.requestMatchers(
+                                                HttpMethod.POST,
+                                                "/api/v1/auth/owner-mfa/login",
+                                                "/api/v1/auth/owner-mfa/verify",
+                                                "/api/v1/auth/owner-mfa/recovery",
+                                                "/api/v1/auth/owner-mfa/re-enrollment",
+                                                "/api/v1/auth/owner-mfa/re-enrollment/confirm")
+                                        .permitAll()
+                                        .requestMatchers(
                                                 "/api/v1/auth/registration/**",
                                                 "/api/v1/auth/tenants/resolve",
                                                 "/api/v1/auth/staffs/login",

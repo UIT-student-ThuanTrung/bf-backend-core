@@ -55,6 +55,10 @@ MFA_DATABASE = {
     'failedAttemptCommitsBeforeAuthenticationErrorIsThrown',
 }
 TASKS = {
+    "auth-service:ownerMfaPostgresTest": (
+        "com.bf.auth.identity.OwnerMfaPostgresTest",
+        {"enrollmentVerificationAndBackupRecoveryPreserveAuthorizationAndRevokeSessions"},
+    ),
     "auth-service:mfaLifecyclePostgresTest": ("com.bf.auth.identity.MfaLifecyclePostgresTest", MFA_DATABASE),
     "auth-service:registrationLifecyclePostgresTest": ("com.bf.auth.identity.RegistrationLifecyclePostgresTest", REGISTRATION),
     "auth-service:identityProvidersTest": ("com.bf.auth.identity.IdentityLifecycleProvidersPostgresTest", PROVIDERS),
@@ -136,7 +140,7 @@ def expected_tasks(slice_name):
         return ["auth-service:registrationLifecyclePostgresTest", "auth-service:identityProvidersTest"]
     if slice_name == "All":
         return ["auth-service:registrationLifecyclePostgresTest", "auth-service:mfaLifecyclePostgresTest",
-                "auth-service:identityProvidersTest", STAFF_TASK, PLATFORM_TASK, BRANCH_TASK]
+                "auth-service:ownerMfaPostgresTest", "auth-service:identityProvidersTest", STAFF_TASK, PLATFORM_TASK, BRANCH_TASK]
     raise ValueError("Unknown identity slice")
 
 

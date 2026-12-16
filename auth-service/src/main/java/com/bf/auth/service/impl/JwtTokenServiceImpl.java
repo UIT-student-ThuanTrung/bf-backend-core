@@ -1,5 +1,7 @@
 package com.bf.auth.service.impl;
 
+import com.bf.auth.config.AccessRevocationFilter;
+import com.bf.auth.config.AccessRevocationFilter.OwnerAdmission;
 import com.bf.auth.config.JwtProperties;
 import com.bf.auth.config.RsaKeyProvider;
 import com.bf.auth.entity.Branch;
@@ -23,6 +25,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.stereotype.Service;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
 
 import java.time.Instant;
 import java.util.Collections;
@@ -60,10 +64,24 @@ public class JwtTokenServiceImpl implements JwtTokenService {
         return generateTenantToken(owner, tenantId, 900L, branchId);
     }
 
+    private void enforceOwnerAdmission(User user, long signingRevision) {
+        RequestAttributes request = RequestContextHolder.getRequestAttributes();
+        if (request == null || !"OWNER".equals(user.getRoleCode())) {
+            return;
+        }
+        Object admission = request.getAttribute(
+                AccessRevocationFilter.OWNER_ADMISSION_ATTRIBUTE, RequestAttributes.SCOPE_REQUEST);
+        if (admission instanceof OwnerAdmission owner
+                && (!user.getId().toString().equals(owner.userId()) || signingRevision != owner.revision())) {
+            throw new RevocationOperationException(401);
+        }
+    }
+
     private String generateTenantToken(
             User staff, UUID tenantId, Long customExpirationSeconds, UUID selectedBranch) {
         try {
             var snapshot = accessStore.issuance(staff.getId(), tenantId);
+            enforceOwnerAdmission(staff, snapshot.userRevision());
             Instant now = snapshot.now();
             long expSeconds =
                     (customExpirationSeconds != null && customExpirationSeconds > 0)

@@ -198,7 +198,9 @@ class IdentityLifecycleProvidersPostgresTest {
                                 "JWT_PUBLIC_KEY_PATH",
                                 publicKey.toUri().toString(),
                                 "AUTH_MFA_KEYSET_FILE",
-                                mfaKeys.toString()));
+                                mfaKeys.toString(),
+                                "AUTH_OWNER_MFA_ENROLLMENT_ENABLED",
+                                "true"));
                 int gateway = port();
                 GATEWAY.add(gateway);
                 startBinary(
@@ -1431,6 +1433,97 @@ class IdentityLifecycleProvidersPostgresTest {
                         HttpResponse.BodyHandlers.ofString());
         assertThat(switched.statusCode()).isEqualTo(200);
         CANARIES.add(JSON.readTree(switched.body()).path("data").path("accessToken").asText());
+        verifyOwnerMfaLifecycle(AUTH, actor.path("email").asText(), body.get("password"), jwt);
+    }
+
+    private static void verifyOwnerMfaLifecycle(List<Integer> ports, String email, Object password, String initialJwt)
+            throws Exception {
+        int first = ports.getFirst();
+        int second = ports.getLast();
+        var credentials = Map.of("email", email, "password", password);
+        var enrollment = ownerMfa(first, "enrollment", Map.of("password", password), initialJwt);
+        assertThat(enrollment.status()).isEqualTo(200);
+        var provision = enrollment.body().path("data");
+        String secret = provision.path("secret").asText();
+        var confirmBody = Map.of("enrollmentToken", provision.path("enrollmentToken").asText(),
+                "code", currentCode(secret));
+        var confirmed = ownerMfa(second, "enrollment/confirm", confirmBody, initialJwt);
+        assertThat(confirmed.status()).isEqualTo(200);
+        var backup = confirmed.body().path("data").path("backupCodes");
+        assertThat(backup).hasSize(8);
+        assertThat(ownerMfa(first, "enrollment/confirm", confirmBody, initialJwt).status()).isEqualTo(401);
+        assertThat(post(first, "/api/v1/auth/login", credentials, null).status()).isEqualTo(409);
+
+        var login = ownerMfa(first, "login", credentials, null);
+        assertChallenge(login, "MFA_REQUIRED");
+        String challenge = login.body().path("data").path("challengeToken").asText();
+        var verified = ownerMfa(second, "verify", Map.of("challengeToken", challenge, "code", currentCode(secret)), null);
+        assertThat(verified.status()).isEqualTo(200);
+        String signedJwt = verified.body().path("data").path("accessToken").asText();
+        assertThat(signedJwt).isNotBlank();
+
+        var reauth = ownerMfa(first, "login", credentials, null);
+        assertChallenge(reauth, "MFA_REQUIRED");
+        String reauthToken = reauth.body().path("data").path("challengeToken").asText();
+        String consumedCode = backup.get(0).asText();
+        var recovery = ownerMfa(second, "recovery", Map.of("challengeToken", reauthToken, "backupCode", consumedCode), null);
+        assertChallenge(recovery, "MFA_REENROLL_REQUIRED");
+        assertThat(ownerMfa(first, "enrollment", Map.of("password", password), signedJwt).status()).isEqualTo(401);
+        assertThat(ownerMfa(first, "recovery", Map.of("challengeToken", reauthToken, "backupCode", consumedCode), null)
+                .status()).isEqualTo(401);
+
+        var next = ownerMfa(first, "re-enrollment",
+                Map.of("challengeToken", recovery.body().path("data").path("challengeToken").asText()), null);
+        assertThat(next.status()).isEqualTo(200);
+        String newSecret = next.body().path("data").path("secret").asText();
+        var replacement = ownerMfa(second, "re-enrollment/confirm",
+                Map.of("enrollmentToken", next.body().path("data").path("enrollmentToken").asText(),
+                        "code", currentCode(newSecret)), null);
+        assertThat(replacement.status()).isEqualTo(200);
+        assertThat(replacement.body().path("data").path("backupCodes")).hasSize(8);
+
+        var nextLogin = ownerMfa(first, "login", credentials, null);
+        assertChallenge(nextLogin, "MFA_REQUIRED");
+        var nextVerified = ownerMfa(second, "verify",
+                Map.of("challengeToken", nextLogin.body().path("data").path("challengeToken").asText(),
+                        "code", currentCode(newSecret)), null);
+        assertThat(nextVerified.status()).isEqualTo(200);
+        assertThat(nextVerified.body().path("data").path("accessToken").asText()).isNotBlank();
+    }
+
+    private static void assertChallenge(Response response, String state) {
+        assertThat(response.status()).isEqualTo(200);
+        var body = response.body().path("data");
+        assertThat(body.path("status").asText()).isEqualTo(state);
+        assertThat(body.hasNonNull("accessToken")).isFalse();
+        assertThat(body.hasNonNull("refreshToken")).isFalse();
+        assertThat(response.raw().headers().allValues("Set-Cookie")).isEmpty();
+    }
+
+    private static Response ownerMfa(int port, String operation, Map<String, ?> fields, String bearer)
+            throws Exception {
+        fields.values().stream().filter(String.class::isInstance).map(String.class::cast).forEach(CANARIES::add);
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/auth/owner-mfa/" + operation))
+                .timeout(Duration.ofSeconds(65))
+                .header("Content-Type", "application/json");
+        if (bearer != null) {
+            request.header("Authorization", "Bearer " + bearer);
+        }
+        var response = HTTP.send(request.POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(fields)))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        var parsed = JSON.readTree(response.body());
+        var data = parsed.path("data");
+        for (String field : List.of("accessToken", "challengeToken", "enrollmentToken", "secret", "otpAuthUri")) {
+            if (data.path(field).isTextual()) {
+                CANARIES.add(data.path(field).asText());
+            }
+        }
+        data.path("backupCodes").forEach(node -> CANARIES.add(node.asText()));
+        return new Response(response.statusCode(), parsed, response);
+    }
+
+    private static String currentCode(String secret) {
+        return TOTP.generateCode(secret, Instant.now().getEpochSecond());
     }
 
     record Admin(UUID id, String username, String password, String secret) {
