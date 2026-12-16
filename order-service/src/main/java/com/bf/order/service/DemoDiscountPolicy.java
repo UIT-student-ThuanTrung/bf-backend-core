@@ -11,6 +11,7 @@ import com.bf.order.domain.VatCalculator;
 import com.bf.order.security.OrderScope;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,7 +67,8 @@ final class DemoDiscountPolicy {
 
     private boolean exceedsCaps(OrderScope actor, Order order, ApplyDiscountInput input, boolean checkCeiling) {
         String prefix = requirePolicy(actor);
-        if (order.serviceFee() != null && order.serviceFee().mode() != Mode.DISABLED) {
+        if (order.serviceFee() != null && order.serviceFee().mode() != Mode.DISABLED
+                && !configuredFee(order.serviceFee())) {
             throw new OrderFailure(403, "DEMO_FEE_AUTHORITY_UNAVAILABLE");
         }
         OrderScope.Role capRole = checkCeiling ? OrderScope.Role.OWNER : actor.role();
@@ -109,6 +111,48 @@ final class DemoDiscountPolicy {
         if (demoProfile() && (order.orderDiscount() != null || !order.lineDiscounts().isEmpty())) {
             throw OrderFailure.conflict("CLEAR_DISCOUNT_BEFORE_EDIT");
         }
+    }
+
+    private static final String FEE_VERSION = "DEMO_GROSS_AFTER_DISCOUNT_V1";
+
+    void refreshFee(Order order, Instant now) {
+        if (!demoProfile() || order.source() != Order.Source.POS) {
+            return;
+        }
+        var saved = order.serviceFee();
+        BigDecimal rate;
+        if (saved != null) {
+            if (!configuredFee(saved)) {
+                return;
+            }
+            rate = saved.rate();
+        } else {
+            String prefix = PREFIX + "tenants." + order.tenantId() + ".";
+            if (!"true".equals(environment.getProperty(prefix + "enabled"))) {
+                return;
+            }
+            String type = order.orderType() == Order.Type.DINE_IN ? "dine-in" : "takeaway";
+            String value = environment.getProperty(prefix + "fee." + type + ".percent");
+            if (value == null) {
+                return;
+            }
+            if (!value.matches("[0-9]{1,3}([.][0-9]{1,2})?")) {
+                throw invalidPolicy();
+            }
+            rate = new BigDecimal(value);
+            if (rate.compareTo(BigDecimal.valueOf(100)) > 0) {
+                throw invalidPolicy();
+            }
+            if (rate.signum() == 0) {
+                return;
+            }
+        }
+        order.applyServiceFee(Mode.ENABLED, FEE_VERSION, rate, "GROSS_AFTER_DISCOUNT", now);
+    }
+
+    private static boolean configuredFee(Order.ServiceFee fee) {
+        return fee.mode() == Mode.ENABLED && FEE_VERSION.equals(fee.policyVersion())
+                && "GROSS_AFTER_DISCOUNT".equals(fee.basisLabel());
     }
 
     void verifyFee(OrderScope actor) {
