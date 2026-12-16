@@ -798,26 +798,7 @@ public class OrderService {
                                         refundEvent);
                             }
 
-                            for (var item : saved.order().items()) {
-                                if (item.status() == Order.Progress.CANCELLED) {
-                                    continue;
-                                }
-                                UUID invEventId = UUID.randomUUID();
-                                var reverseEvent =
-                                        new InventoryReverseEvent(
-                                                "REVERSE_SALE",
-                                                invEventId,
-                                                invEventId,
-                                                item.orderItemId(),
-                                                input.reason());
-                                enqueue(
-                                        sql,
-                                        saved.order().orderId(),
-                                        refundOpId,
-                                        invEventId,
-                                        "INVENTORY",
-                                        reverseEvent);
-                            }
+                            // QD-02: A refund alone does not authorize an inventory reversal.
                             return remember(sql, key, hash, new Result(View.of(saved), refundOpId));
                         });
         triggerFastDispatch();
@@ -1166,13 +1147,6 @@ public class OrderService {
             BigDecimal amount,
             String reason,
             Instant occurredAt) {}
-
-    public record InventoryReverseEvent(
-            String action,
-            UUID eventId,
-            UUID operationKey,
-            UUID sourcePartId,
-            String reason) {}
 
     public Operation operation(UUID id, UUID operationId) {
         return transactions.read(

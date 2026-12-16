@@ -503,6 +503,29 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void cashRefundAndReplayRecordCashflowWithoutReturningIngredients() throws Exception {
+        var draft = add(create(UUID.randomUUID())).order();
+        UUID id = draft.orderId();
+        var paid = lifecycleResult(lifecycleHttp(id, "pay", draft.version(), "cash-for-refund",
+                new PaymentInput("CASH", draft.finalPayable(), null), scope)).order();
+        assertThat(paid.status()).isEqualTo(Order.Status.PAID);
+        var manager = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var request = Map.of("reason", "Customer refund");
+
+        var refunded = lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "cash-refund", request, manager));
+        assertThat(refunded.order().status()).isEqualTo(Order.Status.REFUNDED);
+        assertThat(lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "cash-refund", request, manager)))
+                .isEqualTo(refunded);
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_refunds WHERE order_id=?", Integer.class, id)).isOne();
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_outbox WHERE order_id=? AND target='CASHFLOW' AND payload->>'action'='ORDER_REFUND'",
+                Integer.class, id)).isOne();
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_outbox WHERE order_id=? AND target='INVENTORY'", Integer.class, id)).isZero();
+    }
+
+    @Test
     void changedTotalInvalidatesPreviewAndQrSettlesOnlyTheLastBill() throws Exception {
         var original = add(create(UUID.randomUUID()));
         var id = original.order().orderId();
@@ -946,7 +969,7 @@ class OrderBusinessPostgresTest {
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_discount_approval_uses TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_item_approvals,"
                 + schema + ".order_item_approval_uses TO " + role);
-        root.execute("GRANT SELECT ON " + schema + ".order_refunds TO " + role);
+        root.execute("GRANT SELECT,INSERT ON " + schema + ".order_refunds TO " + role);
         root.execute("GRANT SELECT ON " + schema + ".order_vietqr_sessions,"
                 + schema + ".order_vietqr_requests TO " + role);
         root.execute(
