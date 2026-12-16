@@ -551,6 +551,55 @@ class KitchenReceiveTransactionIntegrationTest {
                         "KDS_FALLBACK_PRINT_REQUIRED");
     }
 
+    @Test
+    void cancellationWaitsForAllExpectedPartsAndAcknowledgesTheReplayOnce() throws Exception {
+        var first = body(false);
+        var second = body(false);
+        second.put("orderId", first.path("orderId").asText());
+        String line = first.path("items").get(0).path("orderItemId").asText();
+        ((ObjectNode) second.path("items").get(0)).put("orderItemId", line);
+        ((ObjectNode) second.path("parts").get(0)).put("orderItemId", line);
+        UUID cancellationId = UUID.randomUUID();
+        var cancel = JSON.createObjectNode()
+                .put("eventId", cancellationId.toString())
+                .put("orderId", first.path("orderId").asText())
+                .put("orderItemId", line)
+                .put("reason", "INPUT_ERROR");
+        cancel.putArray("expectedPartIds")
+                .add(first.path("parts").get(0).path("partId").asText())
+                .add(second.path("parts").get(0).path("partId").asText());
+        var cancelRequest = post("/internal/kitchen/cancel-item")
+                .header("X-Tenant-Id", TENANT)
+                .header("X-Branch-Id", BRANCH)
+                .header("X-Internal-Secret", LEGACY)
+                .contentType("application/json")
+                .content(cancel.toString());
+
+        assertAck(mvc.perform(request(first, TOKEN)).andReturn(),
+                UUID.fromString(first.path("eventId").asText()));
+        events.clear();
+        assertThat(mvc.perform(cancelRequest).andReturn().getResponse().getStatus()).isEqualTo(400);
+        assertThat(freshCount("kitchen_inbox", cancellationId)).isZero();
+        assertThat(events).isEmpty();
+
+        assertAck(mvc.perform(request(second, TOKEN)).andReturn(),
+                UUID.fromString(second.path("eventId").asText()));
+        events.clear();
+        doAnswer(call -> {
+            KitchenRealtimeEvent event = call.getArgument(0);
+            assertThat(freshCount("kitchen_inbox", cancellationId)).isOne();
+            events.add(event);
+            return null;
+        }).when(publisher).publishEvent(any());
+        var applied = mvc.perform(cancelRequest).andReturn();
+        assertThat(applied.getResolvedException()).isNull();
+        assertAck(applied, cancellationId);
+        assertAck(mvc.perform(cancelRequest).andReturn(), cancellationId);
+        assertThat(freshCount("kitchen_inbox", cancellationId)).isOne();
+        assertThat(events).extracting(KitchenRealtimeEvent::getEventType)
+                .containsExactly("ITEM_CANCELLED", "ITEM_CANCELLED");
+    }
+
     private ObjectNode body(boolean takeaway) {
         UUID event = UUID.randomUUID(), ticket = UUID.randomUUID(), line = UUID.randomUUID();
         ObjectNode body =

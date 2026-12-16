@@ -60,10 +60,23 @@ public class KitchenTicketUpdateServiceImpl implements KitchenTicketUpdateServic
 
         Instant now = Instant.now();
         var tickets = findOrderTickets(tenantId, branchId, event.orderId());
+        var expected = event.expectedPartIds();
+        if (!expected.isEmpty()) {
+            var arrived = tickets.stream()
+                    .flatMap(ticket -> ticket.getItems().stream())
+                    .filter(item -> event.orderItemId().equals(item.getOrderItemId()))
+                    .map(KitchenTicketItem::getPartId)
+                    .toList();
+            if (!arrived.containsAll(expected)) {
+                // Roll back the inbox receipt so the same event can be retried after the send.
+                throw new IllegalStateException("Kitchen cancellation parts have not arrived");
+            }
+        }
         for (var ticket : tickets) {
             List<KitchenTicketItem> cancelledItems = new ArrayList<>();
             for (var item : ticket.getItems()) {
-                if (event.orderItemId().equals(item.getOrderItemId())) {
+                if (event.orderItemId().equals(item.getOrderItemId())
+                        && (expected.isEmpty() || expected.contains(item.getPartId()))) {
                     item.setPreviousStatus(item.getStatus());
                     item.setStatus(KitchenItemStatus.CANCELLED);
                     item.setCancelReason(event.reason());
