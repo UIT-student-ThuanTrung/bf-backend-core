@@ -5,6 +5,7 @@ import com.bf.auth.dto.request.OwnerLoginRequest;
 import com.bf.auth.dto.request.ResetPasswordRequest;
 import com.bf.auth.dto.request.SwitchTenantRequest;
 import com.bf.auth.dto.response.OwnerLoginResponse;
+import com.bf.auth.dto.response.OwnerMfaResponses.LoginResult;
 import com.bf.auth.dto.response.SwitchTenantResponse;
 import com.bf.auth.dto.response.TenantSummaryResponse;
 import com.bf.auth.dto.response.UserSummaryResponse;
@@ -74,7 +75,7 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
 
     @Override
     @Transactional
-    public Object authenticateWithMfa(OwnerLoginRequest request) {
+    public LoginResult authenticateWithMfa(OwnerLoginRequest request) {
         User user = authenticateOwner(request);
         var challenge = ownerMfaService.challengeFor(user, request.tenantId(), true);
         return challenge != null ? challenge : issueOwnerSession(user, request.tenantId());

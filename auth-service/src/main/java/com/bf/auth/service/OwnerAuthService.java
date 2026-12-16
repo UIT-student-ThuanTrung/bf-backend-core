@@ -5,6 +5,7 @@ import com.bf.auth.dto.request.OwnerLoginRequest;
 import com.bf.auth.dto.request.ResetPasswordRequest;
 import com.bf.auth.dto.request.SwitchTenantRequest;
 import com.bf.auth.dto.response.OwnerLoginResponse;
+import com.bf.auth.dto.response.OwnerMfaResponses.LoginResult;
 import com.bf.auth.dto.response.SwitchTenantResponse;
 import com.bf.auth.dto.response.ValidateResetTokenResponse;
 
@@ -21,7 +22,7 @@ public interface OwnerAuthService {
      */
     OwnerLoginResponse login(OwnerLoginRequest request);
 
-    Object authenticateWithMfa(OwnerLoginRequest request);
+    LoginResult authenticateWithMfa(OwnerLoginRequest request);
 
     OwnerLoginResponse verifyMfa(String challengeToken, String code);
 

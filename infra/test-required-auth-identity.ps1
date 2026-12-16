@@ -33,7 +33,7 @@ function Get-AuthIdentityTasks([string]$Mode) {
     }
     if ($Mode -eq 'All') {
         return @('auth-service:registrationLifecyclePostgresTest','auth-service:mfaLifecyclePostgresTest',
-            'auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest','auth-service:branchContextProvidersTest')
+            'auth-service:ownerMfaPostgresTest','auth-service:identityProvidersTest','auth-service:staffLoginProvidersTest','auth-service:platformTenantProvidersTest','auth-service:branchContextProvidersTest')
     }
     if ($Mode -eq 'PosDevice') { return @('auth-service:posDeviceProvidersTest') }
     throw 'Unknown identity slice.'

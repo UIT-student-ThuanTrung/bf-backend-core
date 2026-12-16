@@ -1,5 +1,8 @@
 package com.bf.auth.service;
 
+import com.bf.auth.dto.response.OwnerMfaResponses.BackupCodes;
+import com.bf.auth.dto.response.OwnerMfaResponses.Enrollment;
+import com.bf.auth.dto.response.OwnerMfaResponses.LoginChallenge;
 import com.bf.auth.entity.User;
 import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.exception.IdentityOperationException;
@@ -7,7 +10,6 @@ import com.bf.auth.repository.UserRepository;
 import com.bf.common.multitenancy.TenantContextHolder;
 import java.sql.Timestamp;
 import java.time.Instant;
-import java.util.List;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.IntStream;
@@ -53,27 +55,6 @@ public class OwnerMfaService {
         this.revocations = revocations;
         this.writes = new TransactionTemplate(transactionManager);
         this.enrollmentEnabled = enrollmentEnabled;
-    }
-
-    public record LoginChallenge(String status, String challengeToken, Instant expiresAt) {
-        @Override
-        public String toString() {
-            return status;
-        }
-    }
-
-    public record Enrollment(String enrollmentToken, String secret, String otpAuthUri, Instant expiresAt) {
-        @Override
-        public String toString() {
-            return "OwnerMfaEnrollment[REDACTED]";
-        }
-    }
-
-    public record BackupCodes(List<String> backupCodes) {
-        @Override
-        public String toString() {
-            return "OwnerMfaBackupCodes[REDACTED]";
-        }
     }
 
     public record VerifiedOwner(User user, UUID tenantId) {}

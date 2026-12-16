@@ -2,11 +2,12 @@ package com.bf.auth.controller;
 
 import com.bf.auth.dto.request.OwnerLoginRequest;
 import com.bf.auth.dto.response.OwnerLoginResponse;
+import com.bf.auth.dto.response.OwnerMfaResponses.LoginResult;
 import com.bf.auth.service.OwnerAuthService;
 import com.bf.auth.service.OwnerMfaService;
-import com.bf.auth.service.OwnerMfaService.BackupCodes;
-import com.bf.auth.service.OwnerMfaService.Enrollment;
-import com.bf.auth.service.OwnerMfaService.LoginChallenge;
+import com.bf.auth.dto.response.OwnerMfaResponses.BackupCodes;
+import com.bf.auth.dto.response.OwnerMfaResponses.Enrollment;
+import com.bf.auth.dto.response.OwnerMfaResponses.LoginChallenge;
 import com.bf.common.dto.ApiResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -73,8 +74,8 @@ public class OwnerMfaController {
     }
 
     @PostMapping("/login")
-    public ResponseEntity<ApiResponse<Object>> login(@Valid @RequestBody OwnerLoginRequest request) {
-        Object result = auth.authenticateWithMfa(request);
+    public ResponseEntity<ApiResponse<LoginResult>> login(@Valid @RequestBody OwnerLoginRequest request) {
+        LoginResult result = auth.authenticateWithMfa(request);
         return result instanceof OwnerLoginResponse session ? session(session, result) : privateResponse(result);
     }
 
