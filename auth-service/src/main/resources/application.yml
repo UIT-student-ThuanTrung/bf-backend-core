@@ -52,6 +52,13 @@ jwt:
   public-key-pem: ${JWT_PUBLIC_KEY_PEM:}
 
 auth:
+  branch-plan-caps:
+    enabled: ${AUTH_BRANCH_PLAN_CAPS_ENABLED:false}
+    # Project defaults for explicitly enabled environments. Billing terms are independent.
+    free-trial: ${AUTH_BRANCH_PLAN_CAP_FREE_TRIAL:2}
+    starter: ${AUTH_BRANCH_PLAN_CAP_STARTER:3}
+    growth: ${AUTH_BRANCH_PLAN_CAP_GROWTH:10}
+    enterprise: ${AUTH_BRANCH_PLAN_CAP_ENTERPRISE:50}
   owner-mfa:
     enrollment-enabled: ${AUTH_OWNER_MFA_ENROLLMENT_ENABLED:false}
   payment-settings:
