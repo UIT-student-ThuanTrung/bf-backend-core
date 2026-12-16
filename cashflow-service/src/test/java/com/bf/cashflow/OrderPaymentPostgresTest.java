@@ -29,7 +29,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.net.URI;
@@ -260,6 +262,61 @@ class OrderPaymentPostgresTest {
 
     static int count(String table) {
         return root.queryForObject("SELECT count(*) FROM " + schema + "." + table, Integer.class);
+    }
+
+    @Test
+    void refundReferenceIsPreservedForBankAndLegacyCashStillReplays() throws Exception {
+        var bank = payment("VIETQR", "120000");
+        var cash = payment("CASH", "50000");
+        var bankRefund = refundBody(bank);
+        bankRefund.put("manualQrRefundReference", "external-qr-refund-1");
+        var cashRefund = refundBody(cash);
+        assertThat(postRefund(bank, bankRefund).statusCode()).isEqualTo(200);
+        assertThat(postRefund(bank, bankRefund).statusCode()).isEqualTo(200);
+        assertThat(postRefund(cash, cashRefund).statusCode()).isEqualTo(200);
+        cashRefund.putNull("manualQrRefundReference");
+        assertThat(postRefund(cash, cashRefund).statusCode()).isEqualTo(200);
+        bankRefund.put("manualQrRefundReference", "changed-qr-refund");
+        assertThat(postRefund(bank, bankRefund).statusCode()).isEqualTo(409);
+
+        assertThat(root.queryForList("SELECT fund FROM " + schema
+                + ".cashbook_entries WHERE source_type='ORDER_REFUND' AND direction='OUT'",
+                String.class)).containsExactlyInAnyOrder("BANK", "CASH");
+        assertThat(root.queryForObject("SELECT amount FROM " + schema
+                + ".cashbook_entries WHERE source_id=? AND fund='BANK'",
+                BigDecimal.class, bank.paymentId())).isEqualByComparingTo("120000");
+        assertThat(root.queryForObject("SELECT payload->>'manualQrRefundReference' FROM " + schema
+                + ".cashflow_inbox WHERE event_id=?", String.class, bank.eventId()))
+                .isEqualTo("external-qr-refund-1");
+        assertThat(root.queryForObject("SELECT jsonb_exists(payload::jsonb,'manualQrRefundReference') FROM " + schema
+                + ".cashflow_inbox WHERE event_id=?", Boolean.class, cash.eventId())).isFalse();
+        assertThat(count("cashflow_inbox")).isEqualTo(2);
+    }
+
+    private static ObjectNode refundBody(Payment payment) {
+        return json.createObjectNode()
+                .put("eventId", payment.eventId().toString())
+                .put("tenantId", payment.tenantId().toString())
+                .put("branchId", payment.branchId().toString())
+                .put("shiftId", payment.shiftId().toString())
+                .put("orderId", payment.orderId().toString())
+                .put("refundId", payment.paymentId().toString())
+                .put("paymentMethod", payment.paymentMethod())
+                .put("amount", payment.amount())
+                .put("reason", "Refund");
+    }
+
+    private static HttpResponse<String> postRefund(Payment payment, JsonNode body)
+            throws Exception {
+        return client.send(
+                HttpRequest.newBuilder(URI.create(base + "/internal/cashflow/refund"))
+                        .header("Content-Type", "application/json")
+                        .header("X-Internal-Secret", secret)
+                        .header("X-Tenant-Id", payment.tenantId().toString())
+                        .header("X-Branch-Id", payment.branchId().toString())
+                        .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
     }
 
     @Test

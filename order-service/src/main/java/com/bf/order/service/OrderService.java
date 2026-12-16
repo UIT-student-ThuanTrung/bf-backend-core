@@ -34,6 +34,7 @@ import com.bf.order.persistence.OrderShiftSeal;
 import com.bf.order.persistence.OrderTransactionExecutor;
 import com.bf.order.persistence.TableLines;
 import com.bf.order.security.OrderScope;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcOperations;
@@ -726,12 +727,13 @@ public class OrderService {
         if (scope.role() != OrderScope.Role.MANAGER && scope.role() != OrderScope.Role.OWNER) {
             throw new OrderFailure(403, "FORBIDDEN");
         }
-        return concurrentReplay(
-                key, hash("REFUND:" + id, input), () -> refundOnce(id, version, key, input));
+        String reference = input.manualQrRefundReference();
+        var request = new RefundOrderRequest(input.reason(), reference == null ? null : reference.strip());
+        String hash = hash("REFUND:" + id, request);
+        return concurrentReplay(key, hash, () -> refundOnce(id, version, key, request, hash));
     }
 
-    private Result refundOnce(UUID id, int version, String key, RefundOrderRequest input) {
-        String hash = hash("REFUND:" + id, input);
+    private Result refundOnce(UUID id, int version, String key, RefundOrderRequest input, String hash) {
         var replay = replay(key, hash);
         if (replay != null) {
             return replay;
@@ -739,6 +741,11 @@ public class OrderService {
         var stored = prepare(id, version);
         verifyOpenShift(stored.order().shiftId(), stored.order().tenantId(), stored.order().branchId());
         stored.order().refund(input.reason());
+        var payments = stored.order().payments().stream()
+                .filter(payment -> "COMPLETED".equals(payment.status()))
+                .toList();
+        String reference = input.manualQrRefundReference();
+        requireManualQrRefundReference(payments, reference);
 
         var scope = OrderScopeContext.require();
         UUID refundOpId = UUID.randomUUID();
@@ -755,16 +762,18 @@ public class OrderService {
                             var saved = repository.save(sql, stored, version);
                             tableEvent(sql, saved, refundOpId);
 
-                            for (var payment : saved.order().payments()) {
-                                if (!"COMPLETED".equals(payment.status())) {
-                                    continue;
-                                }
+                            for (var payment : payments) {
                                 UUID refundId = UUID.randomUUID();
-                                sql.update(
-                                        "INSERT INTO order_refunds"
-                                            + " (refund_id,tenant_id,branch_id,order_id,shift_id,"
-                                            + "payment_method,amount,reason,refunded_by,refunded_at)"
-                                            + " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                                int inserted = sql.update(
+                                        """
+                                        INSERT INTO order_refunds
+                                            (refund_id,tenant_id,branch_id,order_id,shift_id,
+                                             payment_method,amount,reason,refunded_by,refunded_at,
+                                             manual_qr_refund_reference)
+                                        VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                                        ON CONFLICT (tenant_id,manual_qr_refund_reference)
+                                            WHERE manual_qr_refund_reference IS NOT NULL DO NOTHING
+                                        """,
                                         refundId,
                                         scope.tenantId(),
                                         scope.branchId(),
@@ -774,7 +783,11 @@ public class OrderService {
                                         payment.amount(),
                                         input.reason(),
                                         scope.userId(),
-                                        Timestamp.from(refundedAt));
+                                        Timestamp.from(refundedAt),
+                                        reference);
+                                if (inserted == 0) {
+                                    throw new OrderFailure(409, "MANUAL_QR_REFUND_REFERENCE_ALREADY_USED");
+                                }
                                 UUID cfEventId = UUID.randomUUID();
                                 var refundEvent =
                                         new OrderRefundEvent(
@@ -788,7 +801,8 @@ public class OrderService {
                                                 payment.paymentMethod(),
                                                 payment.amount(),
                                                 input.reason(),
-                                                refundedAt);
+                                                refundedAt,
+                                                reference);
                                 enqueue(
                                         sql,
                                         saved.order().orderId(),
@@ -803,6 +817,25 @@ public class OrderService {
                         });
         triggerFastDispatch();
         return result;
+    }
+
+    private void requireManualQrRefundReference(List<Order.Payment> payments, String reference) {
+        boolean hasVietQr = payments.stream().anyMatch(payment -> "VIETQR".equals(payment.paymentMethod()));
+        if (!hasVietQr) {
+            if (reference != null) {
+                throw new OrderFailure(400, "MANUAL_QR_REFUND_REFERENCE_INVALID");
+            }
+            return;
+        }
+        if (payments.size() != 1) {
+            throw new OrderFailure(409, "MANUAL_QR_REFUND_PAYMENT_UNSUPPORTED");
+        }
+        if (reference == null || reference.isEmpty()) {
+            throw new OrderFailure(400, "MANUAL_QR_REFUND_REFERENCE_REQUIRED");
+        }
+        if (reference.length() > 128 || reference.equals(payments.getFirst().transactionReference())) {
+            throw new OrderFailure(400, "MANUAL_QR_REFUND_REFERENCE_INVALID");
+        }
     }
 
     public Result releaseTable(UUID id, int version, String key) {
@@ -1152,7 +1185,8 @@ public class OrderService {
             String paymentMethod,
             BigDecimal amount,
             String reason,
-            Instant occurredAt) {}
+            Instant occurredAt,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String manualQrRefundReference) {}
 
     public Operation operation(UUID id, UUID operationId) {
         return transactions.read(

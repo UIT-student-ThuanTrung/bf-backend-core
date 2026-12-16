@@ -216,8 +216,9 @@ public class OrderController {
                     "An OWNER or MANAGER can refund a PAID Order for an open shift. Order records"
                         + " the refund against the original payment methods and enqueues Cashflow outflows."
                         + " Cashflow delivery is asynchronous. Ingredient balances are unaffected."
-                        + " Send If-Match and Idempotency-Key. Retry with the same headers and reason"
-                        + " to recover the original result.")
+                        + " For a single VietQR payment, record the completed manual transfer with"
+                        + " manualQrRefundReference. Send If-Match and Idempotency-Key. Retry with"
+                        + " the same headers and body to recover the original result.")
     public ResponseEntity<ApiResponse<Result>> refund(
             @PathVariable UUID orderId,
             @io.swagger.v3.oas.annotations.Parameter(required = true)

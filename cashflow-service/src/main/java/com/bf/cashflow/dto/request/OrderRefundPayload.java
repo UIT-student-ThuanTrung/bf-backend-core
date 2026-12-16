@@ -1,9 +1,12 @@
 package com.bf.cashflow.dto.request;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.UUID;
@@ -19,4 +22,6 @@ public record OrderRefundPayload(
         @NotNull @DecimalMin(value = "0", inclusive = false) @Digits(integer = 14, fraction = 0)
                 BigDecimal amount,
         String reason,
-        Instant occurredAt) {}
+        Instant occurredAt,
+        @JsonInclude(JsonInclude.Include.NON_NULL)
+        @Size(max = 128) String manualQrRefundReference) {}
