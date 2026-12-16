@@ -743,8 +743,8 @@ public class OrderService {
         verifyOpenShift(stored.order().shiftId(), stored.order().tenantId(), stored.order().branchId());
         var lines = input.orderItemIds();
         boolean byItem = lines != null || stored.order().status() == Order.Status.PARTIALLY_REFUNDED;
-        var amount = byItem ? cashRefundAmount(stored, lines) : null;
-        stored.order().refund(input.reason(), byItem && amount.compareTo(remainingCash(stored)) < 0);
+        var amount = byItem ? itemRefundAmount(stored, lines) : null;
+        stored.order().refund(input.reason(), byItem && amount.compareTo(remainingBalance(stored)) < 0);
         var payments = stored.order().payments().stream()
                 .filter(payment -> "COMPLETED".equals(payment.status()))
                 .toList();
@@ -832,21 +832,23 @@ public class OrderService {
         return result;
     }
 
-    private BigDecimal remainingCash(Stored stored) {
+    private BigDecimal remainingBalance(Stored stored) {
         var refunded = stored.order().totals().groups().stream().flatMap(group -> group.lines().stream())
                 .filter(line -> stored.refundedItemIds().contains(line.orderItemId()))
                 .map(line -> line.gross()).reduce(BigDecimal.ZERO, BigDecimal::add);
         return stored.order().paidTotal().subtract(refunded);
     }
 
-    private BigDecimal cashRefundAmount(Stored stored, List<UUID> lines) {
+    private BigDecimal itemRefundAmount(Stored stored, List<UUID> lines) {
         var order = stored.order();
+        var payments = order.payments().stream().filter(payment -> "COMPLETED".equals(payment.status())).toList();
+        boolean singleQr = payments.size() == 1 && "VIETQR".equals(payments.getFirst().paymentMethod());
         if (order.paidSnapshot() == null || order.paidTotal().compareTo(order.finalPayable()) != 0
-                || order.payments().stream().anyMatch(payment ->
-                        "COMPLETED".equals(payment.status()) && !"CASH".equals(payment.paymentMethod()))) {
+                || payments.isEmpty()
+                || (!singleQr && payments.stream().anyMatch(payment -> !"CASH".equals(payment.paymentMethod())))) {
             throw OrderFailure.conflict("ITEM_REFUND_UNSUPPORTED");
         }
-        var remaining = remainingCash(stored);
+        var remaining = remainingBalance(stored);
         if (lines == null) {
             return remaining;
         }
