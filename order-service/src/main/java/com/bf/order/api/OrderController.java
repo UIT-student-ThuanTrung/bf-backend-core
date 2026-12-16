@@ -3,6 +3,7 @@ package com.bf.order.api;
 import com.bf.common.dto.ApiResponse;
 import com.bf.order.api.OrderApi.ApplyDiscountInput;
 import com.bf.order.api.OrderApi.ApplyServiceFeeInput;
+import com.bf.order.api.OrderApi.ApprovedDiscountInput;
 import com.bf.order.api.OrderApi.CancelItemInput;
 import com.bf.order.api.OrderApi.Create;
 import com.bf.order.api.OrderApi.EqualBillRequest;
@@ -123,6 +124,15 @@ public class OrderController {
             @RequestHeader("Idempotency-Key") String key,
             @Valid @RequestBody ApplyDiscountInput input) {
         return result(200, service.applyDiscounts(orderId, version(version), key, input));
+    }
+
+    @PostMapping("/{orderId}/discount-approval")
+    public ResponseEntity<ApiResponse<Result>> approveDiscounts(
+            @PathVariable UUID orderId,
+            @RequestHeader("If-Match") String version,
+            @RequestHeader("Idempotency-Key") String key,
+            @Valid @RequestBody ApprovedDiscountInput input) {
+        return result(200, service.approveDiscounts(orderId, version(version), key, input));
     }
 
     @PostMapping("/{orderId}/service-fee")

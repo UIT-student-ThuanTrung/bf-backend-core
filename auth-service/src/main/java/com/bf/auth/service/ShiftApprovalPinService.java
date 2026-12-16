@@ -24,6 +24,7 @@ public class ShiftApprovalPinService {
 
     public enum Decision {
         ITEM_CHANGE_VERIFIED,
+        DISCOUNT_VERIFIED,
         VARIANCE_VERIFIED,
         FORCE_CLOSE_VERIFIED,
         DENIED,
@@ -57,7 +58,20 @@ public class ShiftApprovalPinService {
         return registeredPin(approver, pin, Decision.ITEM_CHANGE_VERIFIED);
     }
 
+    @Transactional
+    public Decision verifyDiscount(UUID approver, UUID requester, String requesterRole, String pin) {
+        if (requester == null || requester.equals(approver)
+                || (!"CASHIER".equals(requesterRole) && !"MANAGER".equals(requesterRole))) {
+            return Decision.DENIED;
+        }
+        return registeredPin(approver, pin, Decision.DISCOUNT_VERIFIED, "MANAGER".equals(requesterRole));
+    }
+
     private Decision registeredPin(UUID actor, String pin, Decision success) {
+        return registeredPin(actor, pin, success, false);
+    }
+
+    private Decision registeredPin(UUID actor, String pin, Decision success, boolean ownerOnly) {
         if (actor == null || pin == null || !pin.matches("[0-9]{4}")) {
             return Decision.DENIED;
         }
@@ -74,7 +88,7 @@ public class ShiftApprovalPinService {
                         join users u on u.id=p.user_id and u.status='ACTIVE'
                         join tenants t on t.id=p.tenant_id and t.status='ACTIVE'
                         join branches b on b.tenant_id=t.id and b.id=? and b.status='ACTIVE'
-                        where p.tenant_id=? and p.user_id=? and
+                        where p.tenant_id=? and p.user_id=? and (NOT ? OR u.role_code='OWNER') and
                         ((u.role_code='OWNER' and t.owner_id=u.id) or
                          (u.role_code='MANAGER' and u.tenant_id=t.id and u.branch_id=b.id))
                         for share of u,t,b,p
@@ -82,7 +96,8 @@ public class ShiftApprovalPinService {
                         (rs, n) -> rs.getString(1),
                         branch,
                         tenant,
-                        actor);
+                        actor,
+                        ownerOnly);
         if (hashes.size() != 1) {
             return Decision.DENIED;
         }
