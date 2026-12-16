@@ -8,6 +8,7 @@ import com.bf.inventory.api.InventoryException;
 import com.bf.inventory.api.InventoryModels.CreateIngredient;
 import com.bf.inventory.api.InventoryModels.Ingredient;
 import com.bf.inventory.api.InventoryModels.Opening;
+import com.bf.inventory.api.InventoryModels.PatchIngredient;
 import com.bf.inventory.api.InventoryModels.Receipt;
 import com.bf.inventory.api.InventoryModels.Unit;
 import com.bf.inventory.api.PurchaseModels;
