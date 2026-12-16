@@ -40,19 +40,27 @@ public class SalesQuotePreparationService implements SalesQuoteService {
     public SalesQuoteSelectionService.Selection prepare(
             UUID tenantId, UUID branchId, UUID variantId, List<UUID> optionItemIds
     ) {
-        SalesQuoteSelectionService.Selection selection = selections.select(tenantId, variantId, optionItemIds);
+        var selection = selectWithIdentity(tenantId, variantId, optionItemIds);
+        branchMenu(tenantId, branchId, selection.productId());
+        return selection;
+    }
+
+    private SalesQuoteSelectionService.Selection selectWithIdentity(
+            UUID tenantId, UUID variantId, List<UUID> optionItemIds
+    ) {
+        var selection = selections.select(tenantId, variantId, optionItemIds);
         if (selection.categoryId() == null) {
             throw new IdentityUnavailableException();
         }
-        validateAvailability(tenantId, branchId, selection.productId());
         return selection;
     }
 
     @Override
     public QuoteFacts quoteV2(QuoteV2Request request) {
         SalesQuoteSelectionService.Selection selection =
-                prepare(request.tenantId(), request.branchId(), request.variantId(), request.optionItemIds());
-        SalesQuoteResponse quote = calculate(selection, false);
+                selectWithIdentity(request.tenantId(), request.variantId(), request.optionItemIds());
+        var setting = branchMenu(request.tenantId(), request.branchId(), selection.productId());
+        SalesQuoteResponse quote = calculate(selection, setting, false);
         return new QuoteFacts(2, request.requestId(), request.tenantId(), request.branchId(), selection.productId(),
                 selection.categoryId(), selection.variantId(), quote.unitPriceSnapshot(), quote.vatRate(),
                 quote.revision(), quote.verifiedAt(), quote.options());
@@ -62,24 +70,27 @@ public class SalesQuotePreparationService implements SalesQuoteService {
     public SalesQuoteResponse quote(UUID tenantId, UUID branchId, SalesQuoteRequest request) {
         SalesQuoteSelectionService.Selection selection =
                 selections.select(tenantId, request.variantId(), request.optionItemIds());
-        validateAvailability(tenantId, branchId, selection.productId());
-        return calculate(selection, true);
+        var setting = branchMenu(tenantId, branchId, selection.productId());
+        return calculate(selection, setting, true);
     }
 
-    private void validateAvailability(UUID tenantId, UUID branchId, UUID productId) {
+    private ProductBranchSetting branchMenu(UUID tenantId, UUID branchId, UUID productId) {
         if (branchId == null) {
-            return;
+            return null;
         }
 
         ProductBranchSetting branchSetting = branchSettings
                 .findByTenantIdAndBranchIdAndProductId(tenantId, branchId, productId)
                 .orElse(null);
-        if (branchSetting != null && Boolean.FALSE.equals(branchSetting.getIsAvailable())) {
+        if (branchSetting != null && !branchSetting.allowsSale()) {
             throw new BadRequestException("Product is temporarily out of stock at this branch");
         }
+        return branchSetting;
     }
 
-    private SalesQuoteResponse calculate(SalesQuoteSelectionService.Selection selection, boolean legacy) {
+    private SalesQuoteResponse calculate(
+            SalesQuoteSelectionService.Selection selection, ProductBranchSetting setting, boolean legacy
+    ) {
         List<OptionQuote> optionQuotes = new ArrayList<>();
         for (var item : selection.options()) {
             BigDecimal delta = item.priceDelta() != null
@@ -87,8 +98,9 @@ public class SalesQuotePreparationService implements SalesQuoteService {
             optionQuotes.add(new OptionQuote(item.optionItemId(), delta));
         }
 
-        BigDecimal unitPrice = selection.basePrice() != null
-                ? selection.basePrice().setScale(0, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+        BigDecimal base = setting != null && setting.getMenuPrice() != null
+                ? setting.getMenuPrice() : selection.basePrice();
+        BigDecimal unitPrice = base != null ? base.setScale(0, RoundingMode.HALF_UP) : BigDecimal.ZERO;
         BigDecimal vatRate = selection.vatRate() != null ? selection.vatRate().stripTrailingZeros() : new BigDecimal("8");
         if (!Set.of("0", "5", "8", "10").contains(vatRate.toPlainString())) {
             vatRate = new BigDecimal("8");
@@ -100,6 +112,9 @@ public class SalesQuotePreparationService implements SalesQuoteService {
         }
 
         String revision = "v" + (selection.productUpdatedAt() != null ? selection.productUpdatedAt().toEpochMilli() : 1L);
+        if (setting != null && setting.getMenuPrice() != null) {
+            revision += "-b" + unitPrice.toPlainString();
+        }
         Instant verifiedAt = Instant.now();
 
         return new SalesQuoteResponse(

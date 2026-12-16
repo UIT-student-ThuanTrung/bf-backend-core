@@ -142,6 +142,7 @@ class EvidencePostgresTest {
                         + ".catalog_evidence_audit to "
                         + role);
         root.execute("grant update on " + schema + ".catalog_evidence_requests to " + role);
+        root.execute("grant insert, update on " + schema + ".product_branch_settings to " + role);
         var args =
                 new ArrayList<>(
                         List.of(
@@ -2173,6 +2174,56 @@ class EvidencePostgresTest {
                                 .statusCode())
                 .isEqualTo(200);
         assertThat(quoteDatabaseSnapshot()).isEqualTo(afterSetting);
+    }
+
+    @Test
+    void ownerOverridesBranchSaleWithoutChangingOtherBranchesOrToppingPrices() throws Exception {
+        root.update("update " + schema + ".products set prep_area_id=? where id=?", UUID.randomUUID(), product);
+        root.update("update " + schema + ".product_variants set base_price=45000 where id=?", variant);
+        root.update("update " + schema + ".option_items set price_delta=5000 where id=?", option);
+        String menuPath = "/api/v1/products/branch-menu";
+        String productPath = "/api/v1/products/" + product + "/branch-menu";
+        var owner = new String[] {"X-User-Role", "OWNER", "X-User-Id", UUID.randomUUID().toString(),
+                "Content-Type", "application/json"};
+        var cashier = new String[] {"X-User-Role", "CASHIER", "X-User-Id", UUID.randomUUID().toString(),
+                "Content-Type", "application/json"};
+
+        var baseline = call("GET", menuPath, gatewaySecret, BRANCH, null, owner);
+        assertThat(baseline.statusCode()).isEqualTo(200);
+        assertThat(stored(baseline.body()).at("/data/tenantId").asText()).isEqualTo(TENANT.toString());
+        assertThat(stored(baseline.body()).at("/data/branchId").asText()).isEqualTo(BRANCH.toString());
+        assertThat(call("PUT", productPath, gatewaySecret, BRANCH, "{\"priceOverride\":10}", cashier).statusCode())
+                .isEqualTo(403);
+        assertThat(call("PUT", productPath, gatewaySecret, BRANCH, "{\"priceOverride\":12.5}", owner).statusCode())
+                .isEqualTo(400);
+        var update = call("PUT", productPath, gatewaySecret, BRANCH, "{\"priceOverride\":55000}", owner);
+        assertThat(update.statusCode()).isEqualTo(200);
+        assertThat(stored(update.body()).at("/data/variants/0/effectivePrice").asInt()).isEqualTo(55000);
+
+        var pos = call("GET", "/api/v1/products?isTopping=false&branchId=" + BRANCH,
+                gatewaySecret, BRANCH, null, cashier);
+        assertThat(pos.statusCode()).isEqualTo(200);
+        assertThat(stored(pos.body()).path("data").valueStream().filter(row -> row.path("id").asText()
+                .equals(product.toString())).findFirst().orElseThrow().at("/variants/0/basePrice").asInt()).isEqualTo(55000);
+        assertThat(call("GET", "/api/v1/products?branchId=" + OTHER_BRANCH, gatewaySecret, BRANCH, null, cashier)
+                .statusCode()).isEqualTo(403);
+
+        var sale = stored(assertQuote(quoteInput(option), 200).body()).path("data");
+        assertThat(sale.path("unitPriceSnapshot").asInt()).isEqualTo(55000);
+        assertThat(sale.at("/options/0/priceDeltaSnapshot").asInt()).isEqualTo(5000);
+        var other = call("POST", QUOTE_PATH, quoteSecret, OTHER_BRANCH, quoteInput(option).toString(),
+                "Content-Type", "application/json");
+        assertThat(other.statusCode()).isEqualTo(200);
+        assertThat(stored(other.body()).at("/data/unitPriceSnapshot").asInt()).isEqualTo(45000);
+
+        assertThat(call("PUT", productPath, gatewaySecret, BRANCH,
+                "{\"available\":false,\"priceOverride\":55000}", owner).statusCode()).isEqualTo(200);
+        var options = call("GET", "/api/v1/products/" + product + "/pos-options", gatewaySecret, BRANCH, null, cashier);
+        assertThat(options.statusCode()).isEqualTo(200);
+        assertThat(stored(options.body()).at("/data/available").asBoolean()).isFalse();
+        assertQuote(quoteInput(option), 400);
+        assertThat(call("DELETE", productPath, gatewaySecret, BRANCH, null, owner).statusCode()).isEqualTo(204);
+        assertThat(stored(assertQuote(quoteInput(option), 200).body()).at("/data/unitPriceSnapshot").asInt()).isEqualTo(45000);
     }
 
     /** Observes actual Hibernate statements, including the HTTP server thread. */

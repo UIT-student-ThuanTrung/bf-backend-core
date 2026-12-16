@@ -220,6 +220,22 @@ class SalesQuotePreparationIntegrationTest {
     }
 
     @Test
+    void v2UsesBranchPriceAndRejectsAnAdministrativePause() throws Exception {
+        jdbc.update("insert into product_branch_settings"
+                + "(id,tenant_id,branch_id,product_id,is_available,menu_price,created_at,updated_at)"
+                + " values(?,?,?,?,true,57000,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)",
+                UUID.randomUUID(), TENANT, BRANCH, product);
+        QuoteSqlInspector.begin();
+        var result = mvc.perform(v2(TENANT, BRANCH, QUOTE_TOKEN)).andExpect(status().isOk()).andReturn();
+        assertThat(body(result).at("/data/unitPriceSnapshot").asInt()).isEqualTo(57000);
+        assertSelectionThenAvailability();
+        jdbc.update("update product_branch_settings set menu_available=false where product_id=?", product);
+        QuoteSqlInspector.begin();
+        mvc.perform(v2(TENANT, BRANCH, QUOTE_TOKEN)).andExpect(status().isBadRequest());
+        assertSelectionThenAvailability();
+    }
+
+    @Test
     void unavailableBranchRejectsAfterOneScopedAvailabilityRead() throws Exception {
         unavailable();
         QuoteSqlInspector.begin();
