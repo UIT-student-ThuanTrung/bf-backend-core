@@ -222,6 +222,12 @@ public class AccessVerificationService {
                                     throw new RevocationOperationException(401);
                                 }
                                 if (!c.support() && c.tenant() != null) {
+                                    for (var permission : RolePermission.values()) {
+                                        if (permission.applies(requiredRole, method, route)
+                                                && !store.allowed(c.tenant(), requiredRole, permission)) {
+                                            throw new RevocationOperationException(403);
+                                        }
+                                    }
                                     try {
                                         String branch = claims.getStringClaim("branch_id");
                                         store.verifyPosBinding(
