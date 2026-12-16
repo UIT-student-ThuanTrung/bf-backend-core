@@ -571,6 +571,25 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void paidTakeawayRefundRequiresManagerAndRecordsOneCashflowEvent() throws Exception {
+        var draft = add(takeaway(shift)).order();
+        UUID id = draft.orderId();
+        var paid = lifecycleResult(lifecycleHttp(id, "pay", draft.version(), "takeaway-pay",
+                new PaymentInput("CASH", draft.finalPayable(), null), scope)).order();
+        var request = Map.of("reason", "Customer refund");
+        assertThat(lifecycleHttp(id, "refund", paid.version(), "cashier-refund", request, scope)
+                .statusCode()).isEqualTo(403);
+        var manager = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var refund = lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "takeaway-refund", request, manager));
+        assertThat(refund.order().status()).isEqualTo(Order.Status.REFUNDED);
+        assertThat(as(manager, () -> service.operation(id, refund.operationId())).deliveries())
+                .singleElement()
+                .satisfies(delivery -> assertThat(delivery.target()).isEqualTo("CASHFLOW"));
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_refunds WHERE order_id=?", Integer.class, id)).isOne();
+    }
+
+    @Test
     void manualQrRefundRecordsOneReferenceAndPreservesOriginalPayment() throws Exception {
         var first = settledQrOrder("incoming-qr-1");
         var id = first.order().orderId();
