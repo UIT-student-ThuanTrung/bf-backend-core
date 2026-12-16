@@ -38,14 +38,26 @@ class ReceiptPrintServiceTest {
         Order.Item item = new Order.Item(UUID.randomUUID(), quote, 2, "Ít ngọt", Order.Progress.DRAFT, actor, now);
         order.add(item);
 
-        // Apply discount and payment
-        order.applyDiscounts(
-                new ManualDiscountCalculator.AdjustmentInput(ManualDiscountCalculator.AdjustmentType.PERCENT, new BigDecimal("10"), "PROMO10"),
-                List.of(), actor, now);
-        order.recordPayment(UUID.randomUUID(), "CASH", order.finalPayable(), "CASH-01", actor, now);
-
         OrderRepository.Stored stored = new OrderRepository.Stored(order, 1, 1L);
         when(repository.get(orderId)).thenReturn(stored);
+
+        var lineDiscounts = List.of(new ManualDiscountCalculator.LineAdjustment(
+                item.orderItemId(),
+                new ManualDiscountCalculator.AdjustmentInput(
+                        ManualDiscountCalculator.AdjustmentType.AMOUNT,
+                        new BigDecimal("5000"),
+                        "LINE_DISCOUNT")));
+        order.applyDiscounts(null, lineDiscounts, actor, now);
+
+        var lineOnly = service.formatReceipt(orderId, "PRE_BILL", false);
+        assertThat(lineOnly.printContent()).contains("Giảm giá:", "-5,000");
+        assertThat(lineOnly.htmlContent()).contains("Giảm giá:", "-5,000");
+
+        order.applyDiscounts(
+                new ManualDiscountCalculator.AdjustmentInput(
+                        ManualDiscountCalculator.AdjustmentType.PERCENT, new BigDecimal("10"), "PROMO10"),
+                lineDiscounts, actor, now);
+        order.recordPayment(UUID.randomUUID(), "CASH", order.finalPayable(), "CASH-01", actor, now);
 
         // 1. Pre-bill test
         var preBill = service.formatReceipt(orderId, "PRE_BILL", false);
@@ -61,6 +73,7 @@ class ReceiptPrintServiceTest {
         assertThat(receipt.printContent()).contains("HÓA ĐƠN THANH TOÁN");
         assertThat(receipt.printContent()).contains("*** BẢN IN LẠI ***");
         assertThat(receipt.printContent()).contains("CASH");
+        assertThat(receipt.printContent()).contains("Giảm giá:", "-14,500");
         assertThat(receipt.isReprint()).isTrue();
         assertThat(receipt.escPosBase64()).isNotBlank();
     }
