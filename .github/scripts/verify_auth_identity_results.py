@@ -268,7 +268,7 @@ def verify_suite(root, ledger_path, slice_name, run_id):
             if hashlib.sha256(archive.read_bytes()).hexdigest() != report.get("archiveSha256"):
                 raise ValueError("Archived identity report differs")
         total += count
-    if total != (8 if slice_name == "PosDevice" else 76 if slice_name == "All" else 20):
+    if total != (8 if slice_name == "PosDevice" else 77 if slice_name == "All" else 20):
         raise ValueError("Unexpected identity suite discovery")
     return total
 
