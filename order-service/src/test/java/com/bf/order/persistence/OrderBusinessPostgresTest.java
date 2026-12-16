@@ -943,6 +943,7 @@ class OrderBusinessPostgresTest {
                 "GRANT SELECT,INSERT,UPDATE,DELETE ON " + schema + ".order_contacts TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_contact_audit TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_shift_seals TO " + role);
+        root.execute("GRANT SELECT,INSERT ON " + schema + ".order_discount_approval_uses TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_item_approvals,"
                 + schema + ".order_item_approval_uses TO " + role);
         root.execute("GRANT SELECT ON " + schema + ".order_refunds TO " + role);
