@@ -136,6 +136,56 @@ class DemoDiscountPolicyTest {
         verify(transactions).write(any());
     }
 
+    @Test
+    void configuresFeesPerTypeAndKeepsTheSavedRateAcrossEditsAndDiscounts() {
+        var policy = new DemoDiscountPolicy(environment);
+        var now = Instant.parse("2026-11-20T10:00:00Z");
+        set("fee.dine-in.percent", "5");
+        policy.refreshFee(order, now);
+        assertThat(order.serviceFee()).isNull();
+        set("enabled", "true");
+        policy.refreshFee(order, now);
+        assertThat(order.finalPayable()).isEqualByComparingTo("1155000");
+        set("fee.dine-in.percent", "7");
+        apply(Role.CASHIER, "100000");
+        assertThat(order.serviceFee().amount()).isEqualByComparingTo("50000");
+        assertThat(order.finalPayable()).isEqualByComparingTo("1050000");
+
+        var takeaway = new Order(UUID.randomUUID(), tenant, branch,
+                new Order.OpenShift(UUID.randomUUID(), tenant, branch, "OPEN"),
+                null, actor, now, Order.Source.POS, Order.Type.TAKEAWAY);
+        var item = order.items().iterator().next();
+        takeaway.add(item);
+        policy.refreshFee(takeaway, now);
+        assertThat(takeaway.serviceFee()).isNull();
+        set("fee.takeaway.percent", "2.50");
+        policy.refreshFee(takeaway, now);
+        assertThat(takeaway.finalPayable()).isEqualByComparingTo("1127500");
+        takeaway.remove(item.orderItemId());
+        policy.refreshFee(takeaway, now);
+        assertThat(takeaway.finalPayable()).isZero();
+        takeaway.add(item);
+        policy.refreshFee(takeaway, now);
+        assertThat(takeaway.serviceFee().amount()).isEqualByComparingTo("27500");
+        takeaway.cancelItem(item.orderItemId(), "Customer cancelled", actor, false);
+        policy.refreshFee(takeaway, now);
+        assertThat(takeaway.finalPayable()).isZero();
+    }
+
+    @Test
+    void rejectsInvalidRatesAndIgnoresDemoConfigurationInProduction() {
+        set("enabled", "true");
+        var policy = new DemoDiscountPolicy(environment);
+        for (var value : List.of("101", "-1", "0.123", "NaN")) {
+            set("fee.dine-in.percent", value);
+            assertThatThrownBy(() -> policy.refreshFee(order, Instant.now())).hasMessage("DISCOUNT_POLICY_INVALID");
+        }
+        environment.setActiveProfiles("production");
+        set("fee.dine-in.percent", "5");
+        policy.refreshFee(order, Instant.now());
+        assertThat(order.serviceFee()).isNull();
+    }
+
     private void set(String name, String value) {
         environment.setProperty("order.demo-financial-policy.tenants." + tenant + "." + name, value);
     }

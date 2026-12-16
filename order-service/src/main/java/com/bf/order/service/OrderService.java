@@ -255,6 +255,7 @@ public class OrderService {
                                 Order.Progress.DRAFT,
                                 OrderScopeContext.require().userId(),
                                 now()));
+        refreshDemoFee(stored.order());
         return commit(stored, version, key, hash, null);
     }
 
@@ -300,6 +301,7 @@ public class OrderService {
                                 Order.Progress.DRAFT,
                                 item.createdBy(),
                                 item.createdAt()));
+        refreshDemoFee(stored.order());
         return commit(stored, version, key, hash, null);
     }
 
@@ -318,6 +320,7 @@ public class OrderService {
         var stored = prepare(id, version);
         requireNoSavedDiscount(stored.order());
         stored.order().remove(itemId);
+        refreshDemoFee(stored.order());
         return commit(stored, version, key, hash, null);
     }
 
@@ -465,6 +468,7 @@ public class OrderService {
                         input.lineDiscounts(),
                         OrderScopeContext.require().userId(),
                         now());
+        refreshDemoFee(stored.order());
         return commit(stored, version, key, hash, null);
     }
 
@@ -497,6 +501,7 @@ public class OrderService {
 
         order.applyDiscounts(
                 input.discount().orderDiscount(), input.discount().lineDiscounts(), scope.userId(), now());
+        demoDiscountPolicy.refreshFee(order, now());
         var requestId = UUID.randomUUID();
         var binding = new ItemPinClient.DiscountBinding(id, version, fingerprint);
         Instant issuedAt = itemPinClient.verifyDiscount(
@@ -976,6 +981,7 @@ public class OrderService {
         boolean isManager =
                 scope.role() == OrderScope.Role.MANAGER || scope.role() == OrderScope.Role.OWNER;
         stored.order().cancelItem(itemId, input.reason(), scope.userId(), isManager);
+        refreshDemoFee(stored.order());
 
         var result =
                 transactions.write(
@@ -1672,6 +1678,12 @@ public class OrderService {
         }
         shift.require(tenantId, branchId);
         return shift;
+    }
+
+    private void refreshDemoFee(Order order) {
+        if (demoDiscountPolicy != null) {
+            demoDiscountPolicy.refreshFee(order, now());
+        }
     }
 
     private void requireNoSavedDiscount(Order order) {
