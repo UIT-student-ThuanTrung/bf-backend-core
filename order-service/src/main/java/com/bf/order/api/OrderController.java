@@ -211,13 +211,17 @@ public class OrderController {
 
     @PostMapping("/{orderId}/refund")
     @io.swagger.v3.oas.annotations.Operation(
-            summary = "Refund and cancel a paid Order",
+            summary = "Record a full financial refund for a paid Order",
             description =
-                    "Transitions a PAID order to REFUNDED and atomically enqueues Cashflow refund"
-                        + " outflow and Inventory SALE_VOID reversal events via order_outbox.")
+                    "An OWNER or MANAGER can refund a PAID Order for an open shift. Order records"
+                        + " the refund against the original payment methods and enqueues Cashflow outflows."
+                        + " Cashflow delivery is asynchronous. Ingredient balances are unaffected."
+                        + " Send If-Match and Idempotency-Key. Retry with the same headers and reason"
+                        + " to recover the original result.")
     public ResponseEntity<ApiResponse<Result>> refund(
             @PathVariable UUID orderId,
-            @RequestHeader(value = "If-Match", required = false) String version,
+            @io.swagger.v3.oas.annotations.Parameter(required = true)
+                    @RequestHeader(value = "If-Match", required = false) String version,
             @RequestHeader("Idempotency-Key") String key,
             @Valid @RequestBody RefundOrderRequest input) {
         return result(200, service.refund(orderId, version(version), key, input));
