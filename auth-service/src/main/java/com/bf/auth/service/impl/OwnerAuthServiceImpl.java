@@ -27,6 +27,7 @@ import com.bf.auth.service.TokenRevocationService;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.exception.UnauthorizedException;
+import org.springframework.security.access.AccessDeniedException;
 import com.bf.common.multitenancy.TenantContextHolder;
 
 import lombok.RequiredArgsConstructor;
@@ -269,17 +270,11 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         Tenant targetTenant =
                 TenantContextHolder.executeAsSystem(
                                 () -> tenantRepository.findById(request.tenantId()))
-                        .orElseThrow(
-                                () ->
-                                        new ResourceNotFoundException(
-                                                "Store not found with ID: " + request.tenantId()));
-
-        if (!user.getId().equals(targetTenant.getOwnerId())) {
-            throw new BadRequestException(
-                    "You do not have permission to manage store '"
-                            + targetTenant.getTenantName()
-                            + "'.");
-        }
+                        .filter(tenant -> user.getId().equals(tenant.getOwnerId()))
+                        .orElseThrow(() -> {
+                            log.warn("Owner tenant switch denied for actor={}", userId);
+                            return new AccessDeniedException("Store access denied");
+                        });
 
         if (targetTenant.getStatus() != TenantStatus.ACTIVE) {
             throw new BadRequestException(
