@@ -1,18 +1,15 @@
-package com.bf.recipe;
+package com.bf.common.multitenancy;
 
-import com.bf.common.multitenancy.TenantContextHolder;
 import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.stereotype.Component;
 import org.springframework.transaction.TransactionExecution;
 import org.springframework.transaction.TransactionExecutionListener;
 
-@Component
-public class RecipeTenantTransaction implements TransactionExecutionListener {
+public class PostgresTenantTransaction implements TransactionExecutionListener {
 
     private final JdbcTemplate jdbc;
 
-    public RecipeTenantTransaction(JdbcTemplate jdbc) {
+    public PostgresTenantTransaction(JdbcTemplate jdbc) {
         this.jdbc = jdbc;
     }
 

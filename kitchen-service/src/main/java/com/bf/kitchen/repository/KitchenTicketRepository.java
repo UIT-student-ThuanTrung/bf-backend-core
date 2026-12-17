@@ -5,6 +5,7 @@ import com.bf.kitchen.entity.KitchenTicketItem;
 import com.bf.kitchen.entity.enums.KitchenItemStatus;
 import com.bf.kitchen.entity.enums.KitchenTicketStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.transaction.annotation.Transactional;
 import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -17,6 +18,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
+@Transactional
 public interface KitchenTicketRepository extends JpaRepository<KitchenTicket, UUID> {
 
     // A billing transfer preserves the original kitchen order id. Resolve by immutable line.
