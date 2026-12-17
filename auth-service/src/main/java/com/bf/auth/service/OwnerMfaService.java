@@ -209,6 +209,7 @@ public class OwnerMfaService {
     private Instant issue(UUID actor, UUID tenantId, String purpose, String proof, String factor) {
         long revision = identities.lockState(actor);
         Instant expiry = requireAvailableEpisode(actor).deadline();
+        jdbc.queryForObject("SELECT set_config('bf.mfa_actor',?,true)", String.class, actor.toString());
         jdbc.update("""
                 insert into auth_owner_mfa_pending(user_id,proof_hash,purpose,revision,expires_at,tenant_id,pending_factor)
                 values (?,?,?,?,?,?,?)
@@ -224,6 +225,7 @@ public class OwnerMfaService {
     }
 
     private Pending loadHash(String hash) {
+        jdbc.queryForObject("SELECT set_config('bf.mfa_digest',?,true)", String.class, hash);
         var rows = jdbc.query("""
                 select user_id,purpose,revision,expires_at,tenant_id,pending_factor
                 from auth_owner_mfa_pending where proof_hash=?

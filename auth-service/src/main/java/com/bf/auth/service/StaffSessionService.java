@@ -64,6 +64,7 @@ public class StaffSessionService {
         if (effectiveBranch == null) {
             return new RefreshGrant(null, null);
         }
+        bindSession(tenantId, effectiveBranch);
         jdbc.update(
                 """
                 INSERT INTO staff_refresh_sessions(id, token_hash, user_id, tenant_id, branch_id,
@@ -102,6 +103,7 @@ public class StaffSessionService {
         if (effectiveBranch == null) {
             throw new BadRequestException("A working branch is required for staff login");
         }
+        bindSession(tenantId, effectiveBranch);
         jdbc.update(
                 """
                 INSERT INTO staff_refresh_sessions(id, token_hash, user_id, tenant_id, branch_id,
@@ -126,6 +128,7 @@ public class StaffSessionService {
     @Transactional
     public StaffLoginResponse refresh(String rawToken) {
         String hash = proofs.hash(rawToken);
+        jdbc.queryForObject("SELECT set_config('bf.refresh_hash',?,true)", String.class, hash);
         var sessions =
                 jdbc.query(
                         """
@@ -154,6 +157,7 @@ public class StaffSessionService {
         try {
             TenantContextHolder.setTenantId(session.tenantId());
             TenantContextHolder.setBranchId(session.branchId());
+            bindSession(session.tenantId(), session.branchId());
             User staff = users.lockById(session.userId()).orElseThrow(this::invalidRefresh);
             var authority = accessStore.issuance(session.userId(), session.tenantId());
             if (session.revoked()
@@ -223,6 +227,11 @@ public class StaffSessionService {
     private StaffLoginResponse response(User staff, String access, String refresh, Instant expiry) {
         return mapper.toStaffLoginResponse(staff, access, "Bearer", ACCESS_SECONDS)
                 .withRefresh(refresh, expiry);
+    }
+
+    private void bindSession(UUID tenant, UUID branch) {
+        jdbc.queryForObject("SELECT set_config('app.tenant_id',?,true)", String.class, tenant.toString());
+        jdbc.queryForObject("SELECT set_config('app.branch_id',?,true)", String.class, branch.toString());
     }
 
     private UnauthorizedException invalidRefresh() {

@@ -147,6 +147,7 @@ public class AccessRevocationStore {
 
     /** Optional server-side POS binding; absent bindings preserve existing credential behavior. */
     public void verifyPosBinding(String key, UUID user, UUID tenant, UUID branch) {
+        jdbc.queryForObject("SELECT set_config('bf.pos_key',?,true)", String.class, key);
         var rows =
                 jdbc.query(
                         """
@@ -221,6 +222,8 @@ public class AccessRevocationStore {
     }
 
     public void revokeToken(String key, UUID user, Instant expiry) {
+        jdbc.queryForObject("SELECT set_config('bf.revoke_user',?,true)", String.class, user.toString());
+        jdbc.queryForObject("SELECT set_config('bf.logout_key',?,true)", String.class, key);
         int inserted =
                 jdbc.update(
                         "insert into auth_access_token_revocations(token_key,user_id,expires_at)"
@@ -245,6 +248,7 @@ public class AccessRevocationStore {
     }
 
     public void revokeUser(UUID user) {
+        jdbc.queryForObject("SELECT set_config('bf.revoke_user',?,true)", String.class, user.toString());
         if (jdbc.queryForList("select id from users where id=? for update", UUID.class, user)
                 .isEmpty()) {
             throw new RevocationOperationException(401);
@@ -271,6 +275,7 @@ public class AccessRevocationStore {
     }
 
     public void revokeTenant(UUID tenant) {
+        jdbc.queryForObject("SELECT set_config('bf.revoke_target',?,true)", String.class, tenant.toString());
         var status =
                 jdbc.queryForList(
                         "select status from tenants where id=? for update", String.class, tenant);

@@ -375,9 +375,12 @@ class PosDeviceProvidersPostgresTest {
                         "SELECT set_config('app.tenant_id','" + UUID.randomUUID() + "',true)");
                 statement.execute(
                         "SELECT set_config('app.branch_id','" + owner.actor().branch() + "',true)");
-                try (var rows = statement.executeQuery("SELECT count(*) FROM auth_pos_devices")) {
-                    assertThat(rows.next()).isTrue();
-                    assertThat(rows.getLong(1)).isZero();
+                for (String table : List.of("auth_pos_devices", "auth_pos_bindings",
+                        "auth_pos_device_audit", "staff_refresh_sessions")) {
+                    try (var rows = statement.executeQuery("SELECT count(*) FROM " + table)) {
+                        assertThat(rows.next()).isTrue();
+                        assertThat(rows.getLong(1)).as(table).isZero();
+                    }
                 }
             } finally {
                 connection.rollback();

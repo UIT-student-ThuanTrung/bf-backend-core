@@ -5,6 +5,7 @@ import com.bf.auth.config.VietQrCallbackPasswords;
 import com.bf.auth.dto.response.VietQrVerificationResponse;
 import com.bf.auth.entity.BranchPaymentSettings;
 import com.bf.auth.repository.BranchPaymentSettingsRepository;
+import com.bf.auth.service.BranchPaymentReader;
 import com.bf.auth.repository.BranchRepository;
 import com.bf.auth.service.PaymentWebhookSecretProtection;
 import com.bf.auth.service.VietQrMerchantService;
@@ -40,6 +41,7 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
     private final BranchRepository branches;
 
     private final BranchPaymentSettingsRepository settingsRepository;
+    private final BranchPaymentReader paymentReader;
 
     private final PaymentWebhookSecretProtection secrets;
 
@@ -155,7 +157,7 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
 
     private BranchPaymentSettings settings(UUID tenant, UUID branch) {
         return TenantContextHolder.executeForTenant(tenant, () ->
-                settingsRepository.findByTenantIdAndBranchId(tenant, branch))
+                paymentReader.read(tenant, branch))
                 .orElseThrow(VietQrMerchantServiceImpl::unauthorized);
     }
 

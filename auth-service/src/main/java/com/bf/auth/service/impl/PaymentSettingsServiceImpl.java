@@ -4,6 +4,7 @@ import com.bf.auth.dto.request.UpdatePaymentSettingsRequest;
 import com.bf.auth.dto.response.PaymentSettingsResponse;
 import com.bf.auth.entity.BranchPaymentSettings;
 import com.bf.auth.repository.BranchPaymentSettingsRepository;
+import com.bf.auth.service.BranchPaymentReader;
 import com.bf.auth.repository.BranchRepository;
 import com.bf.auth.service.PaymentSettingsService;
 import com.bf.auth.service.PaymentWebhookSecretProtection;
@@ -30,6 +31,7 @@ public class PaymentSettingsServiceImpl implements PaymentSettingsService {
     private final BranchRepository branches;
 
     private final BranchPaymentSettingsRepository settingsRepository;
+    private final BranchPaymentReader paymentReader;
 
     private final PaymentWebhookSecretProtection secretProtection;
 
@@ -94,7 +96,7 @@ public class PaymentSettingsServiceImpl implements PaymentSettingsService {
     }
 
     private BranchPaymentSettings loadSettings(UUID tenantId, UUID branchId) {
-        return settingsRepository.findByTenantIdAndBranchId(tenantId, branchId)
+        return paymentReader.read(tenantId, branchId)
                 .orElseGet(() -> new BranchPaymentSettings(tenantId, branchId));
     }
 

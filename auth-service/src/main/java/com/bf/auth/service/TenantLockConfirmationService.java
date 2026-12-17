@@ -29,9 +29,15 @@ public class TenantLockConfirmationService {
 
     public record Prepared(String proof, Instant expiresAt) {}
 
+    private void bindConfirmation(UUID tenantId, UUID adminId) {
+        jdbc.queryForObject("SELECT set_config('bf.lock_target',?,true)", String.class, tenantId.toString());
+        jdbc.queryForObject("SELECT set_config('bf.lock_actor',?,true)", String.class, adminId.toString());
+    }
+
     public Prepared prepare(UUID tenantId, UUID adminId, UpdateTenantStatusRequest request) {
         requireLockTarget(request.status());
         lockAdmin(adminId);
+        bindConfirmation(tenantId, adminId);
         var snapshot = access.issuance(adminId, tenantId);
         String rawProof = proofs.issue();
         Instant expiresAt = snapshot.now().plusSeconds(300);
@@ -64,6 +70,7 @@ public class TenantLockConfirmationService {
             throw rejected("INVALID_TENANT_LOCK_PROOF");
         }
         lockAdmin(adminId);
+        bindConfirmation(tenantId, adminId);
         var rows =
                 jdbc.query(
                         """
