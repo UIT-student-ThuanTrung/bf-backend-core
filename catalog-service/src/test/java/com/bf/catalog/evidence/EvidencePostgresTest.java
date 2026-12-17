@@ -17,6 +17,9 @@ import org.flywaydb.core.Flyway;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import com.bf.catalog.scheduler.BranchProductAvailabilityScheduler;
+import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.common.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -80,6 +83,38 @@ class EvidencePostgresTest {
     EvidenceService service;
     UUID variant, product, group, option;
 
+    private static void installQaGraphIsolation() {
+        String reader = role + "_graph";
+        String check = schema + ".catalog_owner_graph_valid(uuid)";
+        root.execute("create role " + reader + " nologin nosuperuser nobypassrls noinherit");
+        root.execute("grant usage, create on schema " + schema + " to " + reader);
+        root.execute("alter function " + check + " owner to " + reader);
+        root.execute("revoke create on schema " + schema + " from " + reader);
+        root.execute("revoke all on function " + check + " from public");
+        root.execute("alter function " + check + " set search_path = pg_catalog, pg_temp");
+        root.execute("alter function " + check + " security definer");
+        root.execute("grant execute on function " + check + " to " + role);
+        for (String name : List.of("products", "categories", "product_variants", "option_groups",
+                "option_items", "product_option_groups")) {
+            String table = schema + "." + name;
+            root.execute("alter table " + table + " enable row level security");
+            root.execute("alter table " + table + " force row level security");
+            root.execute("create policy qa_scope on " + table + " to " + role
+                    + " using (tenant_id=coalesce(nullif(current_setting('bf.evidence_tenant',true),''),"
+                    + "nullif(current_setting('app.tenant_id',true),''))::uuid)");
+            if (!name.equals("categories")) {
+                root.execute("create policy qa_integrity on " + table + " for select to " + reader + " using (true)");
+                String cols = switch (name) {
+                    case "product_variants" -> "id,tenant_id,product_id";
+                    case "product_option_groups" -> "tenant_id,product_id,option_group_id";
+                    case "option_items" -> "tenant_id,option_group_id";
+                    default -> "id,tenant_id";
+                };
+                root.execute("grant select (" + cols + ") on " + table + " to " + reader);
+            }
+        }
+    }
+
     @BeforeAll
     static void start() {
         var c = new HikariConfig();
@@ -129,6 +164,7 @@ class EvidencePostgresTest {
                         + password
                         + "'");
         root.execute("grant usage on schema " + schema + " to " + role);
+        installQaGraphIsolation();
         root.execute("grant select on all tables in schema " + schema + " to " + role);
         root.execute(
                 "grant insert on "
@@ -144,6 +180,7 @@ class EvidencePostgresTest {
         root.execute("grant update on " + schema + ".catalog_evidence_requests to " + role);
         root.execute("grant insert, update on " + schema + ".product_branch_settings to " + role);
         root.execute("grant insert on " + schema + ".price_activity to " + role);
+        root.execute("grant insert on " + schema + ".product_availability_logs to " + role);
         var args =
                 new ArrayList<>(
                         List.of(
@@ -161,6 +198,7 @@ class EvidencePostgresTest {
                                 "--spring.jpa.properties.hibernate.session_factory.statement_inspector="
                                         + OwnerQuerySqlInspector.class.getName(),
                                 "--spring.flyway.enabled=false",
+                                "--catalog.availability.auto-resume-cron=-",
                                 "--security.internal.secret-key=" + gatewaySecret,
                                 "--catalog.evidence.storage-attempts=4"));
         quoteSecret = UUID.randomUUID().toString();
@@ -229,6 +267,7 @@ class EvidencePostgresTest {
                 root.execute("drop schema if exists " + schema + " cascade");
             }
             if (role != null) {
+                root.execute("drop role if exists " + role + "_graph");
                 root.execute("drop role if exists " + role);
             }
         }
@@ -640,6 +679,26 @@ class EvidencePostgresTest {
             assertThat(List.of(results.get(0).get().created(), results.get(1).get().created()))
                     .containsExactlyInAnyOrder(true, false);
         }
+    }
+
+    @Test
+    void scheduledResumeKeepsFutureSettingAndWritesOneScopedLog() {
+        UUID later = UUID.randomUUID();
+        String settings = schema + ".product_branch_settings";
+        root.update("insert into " + settings
+                        + "(tenant_id,branch_id,product_id,is_available,available_again_at)"
+                        + " values(?,?,?,false,now()-interval '1 hour'),(?,?,?,false,now()+interval '1 day')",
+                TENANT, BRANCH, product, TENANT, later, product);
+        var scheduler = app.getBean(BranchProductAvailabilityScheduler.class);
+        scheduler.scanAndAutoResumeExpiredDishes();
+        scheduler.scanAndAutoResumeExpiredDishes();
+        assertThat(root.queryForObject("select is_available from " + settings
+                + " where tenant_id=? and branch_id=? and product_id=?", Boolean.class, TENANT, BRANCH, product)).isTrue();
+        assertThat(root.queryForObject("select is_available from " + settings
+                + " where tenant_id=? and branch_id=? and product_id=?", Boolean.class, TENANT, later, product)).isFalse();
+        assertThat(root.queryForObject("select count(*) from " + schema
+                + ".product_availability_logs where tenant_id=? and branch_id=? and product_id=?"
+                + " and action='RESUME_AUTO_SCHEDULE'", Integer.class, TENANT, BRANCH, product)).isEqualTo(1);
     }
 
     @Test
@@ -2046,14 +2105,18 @@ class EvidencePostgresTest {
     @Test
     void quoteSelectionMaterializesReadOnlyRepeatableReadWithoutOsiv() throws Exception {
         var before = quoteDatabaseSnapshot();
+        assertThatThrownBy(() -> app.getBean(SalesQuoteSelectionService.class)
+                .select(TENANT, variant, List.of(option))).isInstanceOf(ResourceNotFoundException.class);
         OwnerQuerySqlInspector.quoteObservations.clear();
         OwnerQuerySqlInspector.quoteCapturing = true;
         SalesQuoteSelectionService.Selection selected;
         try {
+            TenantContextHolder.setTenantId(TENANT);
             selected =
                     app.getBean(SalesQuoteSelectionService.class)
                             .select(TENANT, variant, List.of(option));
         } finally {
+            TenantContextHolder.clear();
             OwnerQuerySqlInspector.quoteCapturing = false;
         }
         assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
