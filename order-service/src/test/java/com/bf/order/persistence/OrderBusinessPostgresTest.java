@@ -145,6 +145,30 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void onlyFinalUnpaidCancellationReleasesTableAndReplayCannotReleaseNextClaim() {
+        var table = UUID.randomUUID();
+        var sent = send(add(add(create(table)))).order();
+        var id = sent.orderId();
+        var input = new CancelItemInput("INPUT_ERROR");
+        var first = sent.items().getFirst().orderItemId();
+        var last = sent.items().getLast().orderItemId();
+        var partial = as(scope, () -> service.cancelItem(id, first, sent.version(), "cancel-first", input));
+        assertThat(partial.order().holdsTable()).isTrue();
+        assertThat(partial.order().status()).isEqualTo(Order.Status.PENDING);
+        var result = as(scope, () -> service.cancelItem(id, last, partial.order().version(), "cancel-last", input));
+        assertThat(result.order().status()).isEqualTo(Order.Status.CANCELLED);
+        assertThat(result.order().holdsTable()).isFalse();
+        assertThat(as(scope, () -> repository.get(id).order().holdsTable())).isFalse();
+        var next = create(table);
+        assertThat(as(scope, () -> service.cancelItem(id, last, partial.order().version(), "cancel-last", input)))
+                .isEqualTo(result);
+        assertThat(as(scope, () -> repository.get(next.order().orderId()).order().holdsTable())).isTrue();
+        assertThat(root.queryForObject("select count(*) from " + schema
+                + ".order_outbox where order_id=? and target='TABLE' and payload->>'status'='AVAILABLE'",
+                Integer.class, id)).isEqualTo(1);
+    }
+
+    @Test
     void cancellationOutboxIdentifiesSentPartsAndKeepsDraftCompatibility() {
         var sent = send(add(create(UUID.randomUUID()))).order();
         var draft = add(create(UUID.randomUUID())).order();
@@ -165,6 +189,23 @@ class OrderBusinessPostgresTest {
                 assertThat(expected).isEmpty();
             }
         }
+    }
+
+    private void assertApprovalActivity(
+            OrderActivity.Action action, UUID approval, UUID reviewer, UUID order, UUID line, UUID device) {
+        var report = new OrderActivity(transactions);
+        var owner = role(OrderScope.Role.OWNER);
+        var entries = as(owner, () -> report.list(reviewer, action, null, null, 0)).entries();
+        assertThat(entries).hasSize(1);
+        var entry = entries.getFirst();
+        assertThat(entry.eventKey()).isEqualTo(action + "-" + approval);
+        assertThat(entry.actorId()).isEqualTo(reviewer);
+        assertThat(entry.requesterId()).isEqualTo(actor);
+        assertThat(entry.resourceId()).isEqualTo(order);
+        assertThat(entry.detailId()).isEqualTo(line);
+        assertThat(entry.deviceId()).isEqualTo(device);
+        var outside = new OrderScope(tenant, UUID.randomUUID(), owner.userId(), OrderScope.Role.OWNER);
+        assertThat(as(outside, () -> report.list(null, action, null, null, 0)).entries()).isEmpty();
     }
 
     private UUID consumeItemApproval(OrderScope user, UUID id, ItemApprovals.Binding binding) {
@@ -208,6 +249,7 @@ class OrderBusinessPostgresTest {
         }))).hasMessage("rollback");
         assertThat(consumeItemApproval(scope, id, change)).isEqualTo(reviewer);
         assertThatThrownBy(() -> consumeItemApproval(scope, id, change)).hasMessage("ITEM_APPROVAL_INVALID");
+        assertApprovalActivity(OrderActivity.Action.ITEM_APPROVAL, id, reviewer, order, line, device);
         var old = UUID.randomUUID();
         assertThatThrownBy(() -> root.update("UPDATE " + schema
                 + ".order_item_approvals SET approved_at=now()-interval '5 minutes' WHERE approval_id=?", id))
@@ -237,6 +279,8 @@ class OrderBusinessPostgresTest {
             DiscountApprovals.consume(sql, grant);
             return null;
         }))).hasMessage("DISCOUNT_APPROVAL_INVALID");
+        assertApprovalActivity(OrderActivity.Action.DISCOUNT_APPROVAL, grant.id(), grant.approverId(),
+                grant.orderId(), null, grant.deviceId());
         var expired = new DiscountApprovals.Grant(UUID.randomUUID(), grant.orderId(), grant.version(),
                 grant.deviceId(), grant.approverId(), grant.fingerprint(), Instant.now().minusSeconds(301));
         assertThatThrownBy(() -> as(scope, () -> transactions.write(sql -> {
