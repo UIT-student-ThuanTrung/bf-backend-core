@@ -40,7 +40,9 @@ class MfaLifecyclePostgresTest {
 
     @AfterAll
     static void stop() {
-        if (fixture != null) fixture.close();
+        if (fixture != null) {
+            fixture.close();
+        }
     }
 
     String issue(UUID actor) {
@@ -73,8 +75,9 @@ class MfaLifecyclePostgresTest {
         UUID actor = fixture.pending();
         String first = issue(actor);
         var before = fixture.transactions().execute(s -> store.episode(actor, false));
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 3; i++) {
             fixture.transactions().executeWithoutResult(s -> store.failed(store.mfa(first, true)));
+        }
         String next = issue(actor);
         var after = fixture.transactions().execute(s -> store.episode(actor, false));
         assertThat(after.id()).isEqualTo(before.id());
@@ -91,7 +94,7 @@ class MfaLifecyclePostgresTest {
         var barrier = new CyclicBarrier(6);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var futures = new ArrayList<Future<Boolean>>();
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < 6; i++) {
                 futures.add(
                         executor.submit(
                                 () -> {
@@ -118,8 +121,13 @@ class MfaLifecyclePostgresTest {
                                         return false;
                                     }
                                 }));
+            }
             int successes = 0;
-            for (var future : futures) if (future.get(15, TimeUnit.SECONDS)) successes++;
+            for (var future : futures) {
+                if (future.get(15, TimeUnit.SECONDS)) {
+                    successes++;
+                }
+            }
             assertThat(successes).isEqualTo(5);
         }
         assertThat(store.mfa(hash, false).failures()).isEqualTo(5);
@@ -137,8 +145,9 @@ class MfaLifecyclePostgresTest {
         int attempts = transactions.required(() -> store.failed(store.mfa(hash, true)));
         assertThatThrownBy(
                         () -> {
-                            if (attempts > 0)
+                            if (attempts > 0) {
                                 throw new IdentityOperationException(401, "INVALID_MFA_CODE");
+                            }
                         })
                 .isInstanceOf(IdentityOperationException.class);
         assertThat(store.mfa(hash, false).failures()).isEqualTo(1);
@@ -158,7 +167,8 @@ class MfaLifecyclePostgresTest {
                         () ->
                                 fixture.runtime.update(
                                         "insert into"
-                                            + " auth_mfa_bootstrap_authorizations(id,user_id,security_revision,approval_reference,expires_at)"
+                                            + " auth_mfa_bootstrap_authorizations(id,user_id,"
+                                            + "security_revision,approval_reference,expires_at)"
                                             + " values"
                                             + " (?,?,0,'unauthorized',clock_timestamp()+interval"
                                             + " '10 minutes')",

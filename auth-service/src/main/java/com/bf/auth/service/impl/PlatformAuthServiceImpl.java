@@ -57,6 +57,7 @@ public class PlatformAuthServiceImpl implements PlatformAuthService {
             return "CheckedMfa[REDACTED]";
         }
     }
+
     private record Completion(PlatformAuthTokenResponse token, int errorStatus, String reason, long retryAfter) {
         private Completion(PlatformAuthTokenResponse token, int errorStatus, String reason) {
             this(token, errorStatus, reason, 0);
