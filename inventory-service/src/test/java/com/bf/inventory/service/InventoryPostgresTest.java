@@ -3514,6 +3514,7 @@ class InventoryPostgresTest {
     @Test
     void quantityPolicyHttpEndpointsPersistRealApprovalWithoutActivatingStock() throws Exception {
         var i = create();
+        UUID foreign = UUID.randomUUID();
         try (var app =
                         new SpringApplicationBuilder(InventoryServiceApplication.class)
                                 .run(
@@ -3529,7 +3530,10 @@ class InventoryPostgresTest {
                                         "--security.internal.secret-key=qa-quantity-http",
                                         "--ORDER_INVENTORY_SECRET=",
                                         "--inventory.receipt-outbox.scopes=",
-                                        "--inventory.stocktake.inventory-only-scopes=");
+                                        "--inventory.stocktake.certification-reference=QA-only-isolated-fixture",
+                                        "--inventory.stocktake.inventory-only-scopes="
+                                                + owner.tenantId() + "/" + owner.branchId()
+                                                + "," + foreign + "/" + owner.branchId());
                 var client = HttpClient.newHttpClient()) {
             int port = app.getEnvironment().getProperty("local.server.port", Integer.class);
             String root = "http://127.0.0.1:" + port + "/api/v1/inventory/consumption-policies";
@@ -3596,7 +3600,6 @@ class InventoryPostgresTest {
                                             HttpResponse.BodyHandlers.ofString())
                                     .statusCode())
                     .isEqualTo(200);
-            UUID foreign = UUID.randomUUID();
             var receipt = tx.execute(s -> purchases().create(owner, UUID.randomUUID(),
                     input(i.ingredientId(), "1", "10", "PAID", null)));
             var batch = draft(i, semi());
@@ -3617,6 +3620,54 @@ class InventoryPostgresTest {
                         .setHeader("X-Tenant-Id", foreign.toString()).GET().build(), HttpResponse.BodyHandlers.ofString());
                 assertThat(denied.statusCode()).as("foreign %s", path).isIn(403, 404);
                 assertThat(denied.body()).doesNotContain(owner.tenantId().toString(), owner.userId().toString());
+            }
+            String stockPath = "inventory/stocktakes/" + stock.stocktakeId();
+            String receiptPath = "stock-receipts/" + receipt.receiptId();
+            String ingredientPath = "ingredients/" + i.ingredientId();
+            var review = StocktakeModels.ReviewInput.defaults();
+            record Attempt(String method, String path, Object input) {}
+
+            var attempts = new ArrayList<Attempt>();
+            for (String command : List.of("cancel", "reject", "recount", "submit")) {
+                attempts.add(new Attempt("POST", stockPath + "/" + command, new StocktakeModels.Action("QA")));
+            }
+            attempts.add(new Attempt("GET", stockPath + "/review", null));
+            attempts.add(new Attempt("POST", stockPath + "/review", review));
+            attempts.add(new Attempt("POST", stockPath + "/approve", new StocktakeModels.Approve("QA", "QA", review)));
+            attempts.add(new Attempt("PUT", stockPath + "/details/" + stock.details().getFirst().detailId(),
+                    new StocktakeModels.Count(List.of(), StocktakeModels.Reason.COUNT_ERROR)));
+            attempts.add(new Attempt("PUT", receiptPath, input(i.ingredientId(), "1", "10", "PAID", null)));
+            attempts.add(new Attempt("POST", receiptPath + "/copy", null));
+            attempts.add(new Attempt("POST", receiptPath + "/confirm", new PurchaseModels.Confirm(UUID.randomUUID(), true, null)));
+            attempts.add(new Attempt("PATCH", ingredientPath, Map.of("isActive", false)));
+            attempts.add(new Attempt("PUT", ingredientPath + "/barcode", Map.of("barcode", "1234567890128")));
+            attempts.add(new Attempt("DELETE", "inventory/production-batches/" + batch.batchId(), null));
+            for (String path : List.of("stock-movements", "stock-movements/export")) {
+                attempts.add(new Attempt("GET", path + "?ingredientId=" + i.ingredientId(), null));
+            }
+            for (var attempt : attempts) {
+                var payload = attempt.input() == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(attempt.input()));
+                var denied = client.send(request.apply(base + attempt.path())
+                        .setHeader("X-Tenant-Id", foreign.toString())
+                        .header("If-Match", "\"0\"")
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .method(attempt.method(), payload).build(), HttpResponse.BodyHandlers.ofString());
+                assertThat(denied.statusCode()).as("%s %s", attempt.method(), attempt.path()).isIn(403, 404);
+            }
+            for (String path : List.of("ingredients", "stock-balances", "stock-receipts", "inventory/stocktakes")) {
+                var visible = client.send(request.apply(base + path).GET().build(), HttpResponse.BodyHandlers.ofString());
+                var hidden = client.send(request.apply(base + path).setHeader("X-Tenant-Id", foreign.toString())
+                        .GET().build(), HttpResponse.BodyHandlers.ofString());
+                var key = switch (path) {
+                    case "stock-receipts" -> receipt.receiptId();
+                    case "inventory/stocktakes" -> stock.stocktakeId();
+                    default -> i.ingredientId();
+                };
+                assertThat(visible.statusCode()).as(path).isEqualTo(200);
+                assertThat(visible.body()).as(path).contains(key.toString());
+                assertThat(hidden.statusCode()).as(path).isEqualTo(200);
+                assertThat(hidden.body()).as(path).doesNotContain(key.toString(), owner.tenantId().toString());
             }
             var opening = client.send(request.apply(base + "ingredients/" + i.ingredientId() + "/opening-stock")
                     .setHeader("X-Tenant-Id", foreign.toString())
