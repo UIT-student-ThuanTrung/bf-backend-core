@@ -980,8 +980,10 @@ public class OrderService {
         var scope = OrderScopeContext.require();
         boolean isManager =
                 scope.role() == OrderScope.Role.MANAGER || scope.role() == OrderScope.Role.OWNER;
+        boolean heldTable = stored.order().holdsTable();
         stored.order().cancelItem(itemId, input.reason(), scope.userId(), isManager);
         refreshDemoFee(stored.order());
+        stored.order().closeIfAllItemsCancelled();
 
         var result =
                 transactions.write(
@@ -994,6 +996,9 @@ public class OrderService {
                             var saved = repository.save(sql, stored, version);
 
                             UUID eventId = UUID.randomUUID();
+                            if (heldTable && !saved.order().holdsTable()) {
+                                tableEvent(sql, saved, null);
+                            }
                             var cancelEvent =
                                     Map.of(
                                             "action",

@@ -1054,7 +1054,14 @@ public final class Order {
                 items.put(line, current);
                 throw failed;
             }
-        } else if (items.values().stream().allMatch(row -> row.status() == Progress.CANCELLED)) {
+        } else {
+            closeIfAllItemsCancelled();
+        }
+    }
+
+    public void closeIfAllItemsCancelled() {
+        requireFinancialEdit();
+        if (!items.isEmpty() && items.values().stream().allMatch(row -> row.status() == Progress.CANCELLED)) {
             status = Status.CANCELLED;
             holdsTable = false;
         }
