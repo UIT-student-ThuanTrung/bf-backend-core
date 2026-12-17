@@ -134,6 +134,7 @@ public class PlatformTenantServiceImpl implements PlatformTenantService {
                                 () -> userRepository.findById(tenant.getOwnerId()).orElse(null))
                         : null;
 
+        accessStore.supportScope(tenantId, null);
         boolean hasActiveSupportSession =
                 tenantSupportAccessLogRepository
                         .findFirstByTenantIdAndRevokedAtIsNullAndExpiresAtAfterOrderByCreatedAtDesc(

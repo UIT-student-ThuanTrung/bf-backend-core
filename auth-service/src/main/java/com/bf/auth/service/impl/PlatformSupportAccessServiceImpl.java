@@ -91,6 +91,7 @@ public class PlatformSupportAccessServiceImpl implements PlatformSupportAccessSe
                         ? request.consentBasis()
                         : "TERMS_OF_SERVICE";
 
+        accessStore.supportScope(tenantId, null);
         TenantSupportAccessLog accessLog =
                 TenantSupportAccessLog.builder()
                         .tenantId(tenantId)
@@ -156,6 +157,7 @@ public class PlatformSupportAccessServiceImpl implements PlatformSupportAccessSe
     @Transactional
     public void revokeSupportAccess(
             UUID sessionId, UUID adminId, String ipAddress, String userAgent) {
+        accessStore.supportScope(TenantContextHolder.getTenantId(), sessionId);
         TenantSupportAccessLog accessLog =
                 tenantSupportAccessLogRepository
                         .findLockedById(sessionId)
@@ -224,6 +226,7 @@ public class PlatformSupportAccessServiceImpl implements PlatformSupportAccessSe
             throw new ResourceNotFoundException("Tenant not found with id: " + tenantId);
         }
 
+        accessStore.supportScope(tenantId, null);
         Page<TenantSupportAccessLog> page =
                 tenantSupportAccessLogRepository.findByTenantIdOrderByCreatedAtDesc(
                         tenantId, pageable);

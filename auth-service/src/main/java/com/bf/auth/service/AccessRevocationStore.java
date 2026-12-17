@@ -4,8 +4,11 @@ import com.bf.auth.exception.RevocationOperationException;
 
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -57,8 +60,30 @@ public class AccessRevocationStore {
         }
     }
 
+    private void revisionScope(UUID tenant) {
+        jdbc.queryForObject("SELECT set_config('bf.revision_tenant',?,true)",
+                String.class, tenant == null ? "" : tenant.toString());
+    }
+
+    public void supportScope(UUID tenant, UUID session) {
+        jdbc.queryForObject("SELECT set_config('bf.support_tenant',?,true)",
+                String.class, tenant == null ? "" : tenant.toString());
+        jdbc.queryForObject("SELECT set_config('bf.support_session',?,true)",
+                String.class, session == null ? "" : session.toString());
+    }
+
     public Snapshot issuance(UUID user, UUID tenant) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()
+                && jdbc.getDataSource() != null) {
+            var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+            return tx.execute(status -> issuanceInTransaction(user, tenant));
+        }
+        return issuanceInTransaction(user, tenant);
+    }
+
+    private Snapshot issuanceInTransaction(UUID user, UUID tenant) {
         try {
+            revisionScope(tenant);
             var rows =
                     jdbc.query(
                             """
@@ -94,6 +119,8 @@ public class AccessRevocationStore {
 
     public State state(
             UUID user, UUID tenant, UUID session, String key, String role, boolean platform) {
+        revisionScope(tenant);
+        supportScope(tenant, session);
         var rows =
                 jdbc.query(
                         """
@@ -202,6 +229,7 @@ public class AccessRevocationStore {
 
     public Instant supportDeadline(UUID id, UUID user, UUID tenant) {
         try {
+            supportScope(tenant, id);
             var rows =
                     jdbc.query(
                             """
@@ -275,6 +303,7 @@ public class AccessRevocationStore {
     }
 
     public void revokeTenant(UUID tenant) {
+        revisionScope(tenant);
         jdbc.queryForObject("SELECT set_config('bf.revoke_target',?,true)", String.class, tenant.toString());
         var status =
                 jdbc.queryForList(
