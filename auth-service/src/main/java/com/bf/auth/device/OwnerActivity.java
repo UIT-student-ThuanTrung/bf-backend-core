@@ -58,9 +58,9 @@ public class OwnerActivity {
         }
         var now = Instant.now();
         var earliest = now.atZone(ZoneOffset.UTC).minusMonths(12).toInstant();
-        var start = from == null ? earliest : from;
+        var start = from == null || from.isBefore(earliest) ? earliest : from;
         var end = to == null ? now : to;
-        if (page < 0 || page > 10000 || start.isBefore(earliest) || !start.isBefore(end)) {
+        if (page < 0 || page > 10000 || !start.isBefore(end)) {
             throw new IdentityOperationException(400, "INVALID_ACTIVITY_FILTER");
         }
         String query = """

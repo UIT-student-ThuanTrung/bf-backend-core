@@ -2215,6 +2215,11 @@ class EvidencePostgresTest {
         var events = call("GET", history, gatewaySecret, BRANCH, null, owner);
         assertThat(events.statusCode()).isEqualTo(200);
         var items = stored(events.body()).at("/data/entries");
+        String range = "&from=" + stored(events.body()).at("/data/fromInclusive").asText()
+                + "&to=" + stored(events.body()).at("/data/toExclusive").asText();
+        var export = call("GET", history + range, gatewaySecret, BRANCH, null, owner);
+        assertThat(export.statusCode()).isEqualTo(200);
+        assertThat(stored(export.body()).at("/data/entries")).isEqualTo(items);
         assertThat(items.size()).isEqualTo(1);
         assertThat(items.get(0).path("actorId").asText()).isEqualTo(owner[3]);
         assertThat(items.get(0).path("resourceId").asText()).isEqualTo(product.toString());

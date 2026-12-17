@@ -47,9 +47,9 @@ public class PriceActivity {
         var branch = BranchSecurityResolver.resolveBranchId(null);
         var now = Instant.now();
         var earliest = now.atZone(ZoneOffset.UTC).minusMonths(12).toInstant();
-        var start = from == null ? earliest : from;
+        var start = from == null || from.isBefore(earliest) ? earliest : from;
         var end = to == null ? now : to;
-        if (page < 0 || page > 10000 || start.isBefore(earliest) || !start.isBefore(end)) {
+        if (page < 0 || page > 10000 || !start.isBefore(end)) {
             throw new BadRequestException("Invalid price activity filter");
         }
         prepare();
