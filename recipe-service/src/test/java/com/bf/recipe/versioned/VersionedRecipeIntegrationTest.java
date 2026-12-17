@@ -105,8 +105,9 @@ class VersionedRecipeIntegrationTest {
                             String token = call.getArgument(0),
                                     method = call.getArgument(1),
                                     path = call.getArgument(2);
-                            if (!admissions.remove(token + "\n" + method + "\n" + path))
+                            if (!admissions.remove(token + "\n" + method + "\n" + path)) {
                                 throw new AccessVerificationClient.Denied(401);
+                            }
                             return System.nanoTime() + 1_000_000_000L;
                         })
                 .when(accessAuthority)
@@ -225,8 +226,9 @@ class VersionedRecipeIntegrationTest {
         var all = new ArrayList<>(List.of(definitions));
         if (all.stream()
                 .flatMap(g -> g.options().stream())
-                .noneMatch(o -> o.optionItemId().equals(topping)))
+                .noneMatch(o -> o.optionItemId().equals(topping))) {
             all.add(group(toppingGroup, "MULTI", 0, 3, false, topping));
+        }
         when(catalog.get(PRODUCT_VARIANT, variant))
                 .thenReturn(
                         new RecipeOwnerClient.Owner(
@@ -438,9 +440,10 @@ class VersionedRecipeIntegrationTest {
 
     @Test
     void onlyOwnerAndManagerMayPublish() throws Exception {
-        for (String role : List.of("STOREKEEPER", "KITCHEN", "CASHIER"))
+        for (String role : List.of("STOREKEEPER", "KITCHEN", "CASHIER")) {
             publish(PRODUCT_VARIANT, variant, null, List.of(line("30", "0")), role)
                     .andExpect(status().isForbidden());
+        }
         mvc.perform(get(path(PRODUCT_VARIANT, variant))).andExpect(status().isUnauthorized());
     }
 
@@ -915,7 +918,9 @@ class VersionedRecipeIntegrationTest {
                 b = UUID.randomUUID(),
                 c = UUID.randomUUID(),
                 d = UUID.randomUUID();
-        for (UUID id : List.of(a, b, c, d)) semi(id);
+        for (UUID id : List.of(a, b, c, d)) {
+            semi(id);
+        }
         publishRequest(INGREDIENT, d, productionRequest(material, past), "OWNER")
                 .andExpect(status().isOk());
         publishRequest(INGREDIENT, c, productionRequest(d, past), "OWNER")

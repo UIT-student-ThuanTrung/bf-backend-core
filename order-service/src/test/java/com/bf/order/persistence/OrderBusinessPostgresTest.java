@@ -385,9 +385,9 @@ class OrderBusinessPostgresTest {
         var invite = orderHttp("guest-tables", 0, "invite", menu, scope, "POST");
         assertThat(invite.statusCode()).isEqualTo(200);
         var token = json.readTree(invite.body()).at("/data/invite").asText();
-        var visit = Map.of("invite", token, "device", UUID.randomUUID());
+        var visit = Map.of("invite", token, "device", UUID.randomUUID(), "requestQr", false);
         assertThat(orderHttp("guest-entry", 0, "visit", visit, scope, "POST").statusCode()).isEqualTo(200);
-        var another = Map.of("invite", token, "device", UUID.randomUUID());
+        var another = Map.of("invite", token, "device", UUID.randomUUID(), "requestQr", false);
         var refused = orderHttp("guest-entry", 0, "visit", another, scope, "POST");
         assertThat(refused.statusCode()).isEqualTo(403);
         assertThat(refused.body()).doesNotContain("Private dish");

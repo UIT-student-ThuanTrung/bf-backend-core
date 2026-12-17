@@ -430,15 +430,20 @@ class EvidencePostgresTest {
             assertThat(response.statusCode()).as(path).isEqualTo(200);
             assertThat(response.body()).doesNotContain(TENANT.toString(), product.toString(), category.toString());
         }
-        String create = "{\"categoryId\":\"" + category + "\",\"productName\":\"Other Tea\",\"unit\":\"cup\",\"price\":9}";
+        String create = "{\"categoryId\":\"" + category + "\",\"productCode\":\"US19-QA\",\"productName\":\"Other Tea\",\"unit\":\"cup\",\"price\":9}";
         assertThat(callAs(other, "POST", "/api/v1/products", gatewaySecret, BRANCH, create, owner).statusCode())
                 .isEqualTo(404);
         assertThat(ownerQueryDatabaseSnapshot()).isEqualTo(before);
         String label = "Other-" + other;
-        var added = callAs(other, "POST", "/api/v1/categories", gatewaySecret, BRANCH,
-                "{\"categoryName\":\"" + label + "\"}", owner);
-        assertThat(added.statusCode()).isEqualTo(201);
-        assertThat(added.body()).contains(label);
+        root.execute("grant insert on " + schema + ".categories to " + role);
+        try {
+            var added = callAs(other, "POST", "/api/v1/categories", gatewaySecret, BRANCH,
+                    "{\"categoryCode\":\"US19-QA\",\"categoryName\":\"" + label + "\"}", owner);
+            assertThat(added.statusCode()).isEqualTo(201);
+            assertThat(added.body()).contains(label);
+        } finally {
+            root.execute("revoke insert on " + schema + ".categories from " + role);
+        }
         var own = call("GET", "/api/v1/categories", gatewaySecret, BRANCH, null, owner);
         assertThat(own.statusCode()).isEqualTo(200);
         assertThat(own.body()).doesNotContain(label);
