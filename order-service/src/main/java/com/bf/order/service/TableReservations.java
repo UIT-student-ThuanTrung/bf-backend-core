@@ -160,6 +160,11 @@ public class TableReservations {
                         state,
                         id);
         if (changed != 1) {
+            if (!Boolean.TRUE.equals(sql.queryForObject(
+                    "SELECT EXISTS(SELECT 1 FROM table_reservations WHERE reservation_id=?)",
+                    Boolean.class, id))) {
+                throw new OrderFailure(404, "RESERVATION_NOT_FOUND");
+            }
             throw OrderFailure.conflict("RESERVATION_NOT_ACTIVE");
         }
     }
