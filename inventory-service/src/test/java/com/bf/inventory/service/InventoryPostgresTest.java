@@ -726,6 +726,17 @@ class InventoryPostgresTest {
         var repeated = tx.execute(s -> production().cancellationWaste(order, done));
         assertThat(repeated).isEqualTo(reference);
         assertThat(balance(raw)).isEqualByComparingTo("996.5");
+        var refund = new ProductionModels.RefundWaste(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID());
+        assertThatThrownBy(() -> tx.execute(s -> production().refundWaste(order, refund)))
+                .hasMessageContaining("Completed sale required");
+        var sold = new ProductionModels.Consumption(refund.sourcePartId(), request.variantId(), BigDecimal.ONE,
+                request.occurredAt(), List.of(), ProductionModels.Trigger.DONE);
+        tx.execute(s -> production().consume(order, sold, snapshot));
+        var loss = tx.execute(s -> production().refundWaste(order, refund));
+        var duplicate = tx.execute(s -> production().refundWaste(order, refund));
+        assertThat(duplicate).isEqualTo(loss);
+        assertThat(balance(raw)).isEqualByComparingTo("995.5");
     }
 
     @Test

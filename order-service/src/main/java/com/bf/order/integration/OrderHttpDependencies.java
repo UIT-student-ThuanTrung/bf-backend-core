@@ -483,11 +483,13 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                 payload = checked;
                 invAction = "CONSUME";
             }
-            if ("CANCELLATION_WASTE".equals(invAction)) {
+            if ("CANCELLATION_WASTE".equals(invAction) || "REFUND_WASTE".equals(invAction)) {
                 ObjectNode body = (ObjectNode) payload.deepCopy();
                 body.remove("action");
                 body.remove("eventId");
-                JsonNode doc = call("inventory", "waste", body, JsonNode.class);
+                body.remove("consumptionEventId");
+                String actionName = "REFUND_WASTE".equals(invAction) ? "refund-waste" : "waste";
+                JsonNode doc = call("inventory", actionName, body, JsonNode.class);
                 if (doc == null || doc.path("documentId").asText("").isBlank()) {
                     throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
                 }
