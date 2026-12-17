@@ -3,6 +3,8 @@ package com.bf.gateway.filter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
+import org.springframework.cloud.gateway.route.Route;
+import org.springframework.cloud.gateway.support.ServerWebExchangeUtils;
 import org.springframework.core.Ordered;
 import org.springframework.http.server.reactive.ServerHttpRequest;
 import org.springframework.http.server.reactive.ServerHttpResponse;
@@ -58,6 +60,14 @@ public class CorrelationIdGlobalFilter implements GlobalFilter, Ordered {
                     Long startTime = mutatedExchange.getAttribute(START_TIME_ATTR);
                     long duration = startTime != null ? System.currentTimeMillis() - startTime : 0;
                     Integer statusCode = response.getStatusCode() != null ? response.getStatusCode().value() : 500;
+                    if (statusCode == 403 || statusCode == 404) {
+                        // A missing resource and a hidden foreign ID must remain indistinguishable.
+                        Route route = exchange.getAttribute(ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR);
+                        log.warn("event=resource_access_denied_or_missing request={} route={} method={} status={}",
+                                request.getId(), route == null ? "unknown" : route.getId(),
+                                request.getMethod(), statusCode);
+                        return;
+                    }
                     String clientIp = resolveClientIp(mutatedRequest);
 
                     log.info("[ACCESS LOG] ID={} | Method={} | Path={} | Status={} | Latency={}ms | ClientIP={}",
