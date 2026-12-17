@@ -43,18 +43,25 @@ public class KitchenTicketUpdateServiceImpl implements KitchenTicketUpdateServic
     @Transactional(readOnly = true)
     public PreparationFacts preparation(UUID tenantId, UUID branchId, UUID line) {
         var rows = ticketRepository.preparationFacts(
-                tenantId, branchId, line, List.of(KitchenItemStatus.DONE, KitchenItemStatus.SERVED));
+                tenantId, branchId, line, List.of(KitchenItemStatus.DONE, KitchenItemStatus.SERVED), KitchenItemStatus.DONE);
+        var completions = new ArrayList<PreparationFacts.Completion>();
+        for (var row : rows) {
+            if (row[0] != null && row[6] != null) {
+                completions.add(new PreparationFacts.Completion((UUID) row[0], (UUID) row[3],
+                        (UUID) row[4], (Integer) row[5], (Instant) row[6]));
+            }
+        }
         var parts = new ArrayList<PreparationFacts.Part>();
         for (var row : rows) {
             var state = (KitchenItemStatus) row[1];
             if (row[0] == null || state == null
                     || ((Number) row[2]).longValue() > 0) {
                 // Never treat a previous DONE followed by undo as an untouched ingredient.
-                return new PreparationFacts(tenantId, branchId, line, List.of());
+                return new PreparationFacts(tenantId, branchId, line, List.of(), completions);
             }
             parts.add(new PreparationFacts.Part((UUID) row[0], state.name()));
         }
-        return new PreparationFacts(tenantId, branchId, line, List.copyOf(parts));
+        return new PreparationFacts(tenantId, branchId, line, List.copyOf(parts), completions);
     }
 
     @Override
