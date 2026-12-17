@@ -1,5 +1,6 @@
 package com.bf.auth.service.impl;
 
+import com.bf.auth.device.OwnerActivity;
 import com.bf.auth.dto.request.AssignStaffBranchRequest;
 import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.request.StaffLoginRequest;
@@ -52,6 +53,7 @@ public class StaffServiceImpl implements StaffService {
     private static final Set<String> STAFF_LOGIN_ROLES =
             Set.of("CASHIER", "WAITER", "KITCHEN", "STOREKEEPER", "MANAGER");
 
+    private final OwnerActivity activity;
     private final UserRepository userRepository;
     private final TenantRepository tenantRepository;
     private final RoleRepository roleRepository;
@@ -192,6 +194,8 @@ public class StaffServiceImpl implements StaffService {
                 effectiveBranchId);
 
         // 7. Map to StaffResponse DTO
+        activity.staff(tenantId, savedStaff.getId(),
+                OwnerActivity.Action.STAFF_CREATE, null, request.role().name());
         return staffMapper.toStaffResponse(savedStaff);
     }
 
@@ -243,6 +247,10 @@ public class StaffServiceImpl implements StaffService {
             }
         }
 
+        if (!targetBranchId.equals(staff.getBranchId())) {
+            activity.staff(tenantId, staffId, OwnerActivity.Action.STAFF_BRANCH,
+                    staff.getBranchId() == null ? null : staff.getBranchId().toString(), targetBranchId.toString());
+        }
         staff.setBranchId(targetBranchId);
         User updatedStaff = userRepository.save(staff);
         log.info(
@@ -356,6 +364,7 @@ public class StaffServiceImpl implements StaffService {
         String username = staff.getUsername().toLowerCase(Locale.ROOT).trim();
         loginAttempts.lockAndCheck(tenantId, username);
         loginAttempts.clear(tenantId, username);
+        activity.staff(tenantId, staffId, OwnerActivity.Action.STAFF_UNLOCK, null, "UNLOCKED");
     }
 
     private boolean hasStaffLoginRole(User staff, String pin) {
