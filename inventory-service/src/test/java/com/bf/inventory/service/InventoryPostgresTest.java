@@ -2210,6 +2210,21 @@ class InventoryPostgresTest {
     }
 
     @Test
+    void receiptAliasIsSuggestedOnlyAfterConfirmationInItsBranch() {
+        var item = create();
+        var p = purchases();
+        var lookup = new IngredientLookupService(new InventoryRepository(jdbc));
+        var line = new PurchaseModels.LineInput(item.ingredientId(), "Market alias 938", "g",
+                BigDecimal.TEN, BigDecimal.TEN, null);
+        var draft = tx.execute(s -> p.create(owner, UUID.randomUUID(),
+                new PurchaseModels.DraftInput(null, "PAID", "CASH", List.of(line))));
+        assertThat(tx.execute(s -> lookup.lookup(owner, "market alias 938")).size()).isZero();
+        confirm(p, draft, false);
+        assertThat(tx.execute(s -> lookup.lookup(owner, "market alias 938")).getFirst().ingredientId())
+                .isEqualTo(item.ingredientId());
+    }
+
+    @Test
     void manualReceiptDraftDoesNotMutateStockAndConfirmationIsIdempotent() {
         var i = create();
         var p = purchases();
