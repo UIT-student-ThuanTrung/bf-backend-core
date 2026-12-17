@@ -28,6 +28,7 @@ import com.bf.catalog.repository.ProductBranchSettingRepository;
 import com.bf.catalog.repository.ProductRepository;
 import com.bf.catalog.repository.ProductVariantRepository;
 import com.bf.catalog.service.ProductService;
+import com.bf.catalog.service.PriceActivity;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
@@ -59,6 +60,7 @@ import java.util.stream.Collectors;
 @Transactional(readOnly = true)
 public class ProductServiceImpl implements ProductService {
 
+    private final PriceActivity priceActivity;
     private final ProductRepository productRepository;
     private final CategoryRepository categoryRepository;
     private final ProductMapper productMapper;
@@ -217,6 +219,7 @@ public class ProductServiceImpl implements ProductService {
         }
 
         product.setProductName(request.productName().trim());
+        priceActivity.prepare();
         product.setPrice(request.price());
         product.setUnit(request.unit().trim());
         product.setImageUrl(request.imageUrl() != null ? request.imageUrl().trim() : null);
