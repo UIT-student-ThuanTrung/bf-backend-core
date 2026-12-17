@@ -18,7 +18,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
@@ -99,15 +98,16 @@ public class OwnerMfaService {
         return completed(result);
     }
 
-    @Transactional
     public Enrollment reenroll(String proof) {
-        Pending pending = load(proof);
-        User owner = lockOwner(pending.actor());
-        check(pending, REENROLL);
-        if (!needsReenrollment(pending.actor()) || identities.factor(pending.actor()) != null) {
-            throw rejected("OWNER_MFA_ENROLLMENT_DENIED", 403);
-        }
-        return issueEnrollment(owner, pending.tenantId(), RECOVERY_CONFIRM);
+        return writes.execute(status -> {
+            Pending pending = load(proof);
+            User owner = lockOwner(pending.actor());
+            check(pending, REENROLL);
+            if (!needsReenrollment(pending.actor()) || identities.factor(pending.actor()) != null) {
+                throw rejected("OWNER_MFA_ENROLLMENT_DENIED", 403);
+            }
+            return issueEnrollment(owner, pending.tenantId(), RECOVERY_CONFIRM);
+        });
     }
 
     public BackupCodes confirm(UUID sessionActor, String proof, String code, boolean recovery) {
