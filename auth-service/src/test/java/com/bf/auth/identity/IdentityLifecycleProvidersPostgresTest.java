@@ -1413,6 +1413,21 @@ class IdentityLifecycleProvidersPostgresTest {
         var key = JWKSet.parse(jwks.body()).getKeys().getFirst().toRSAKey();
         assertThat(signed.verify(new RSASSAVerifier(key))).isTrue();
         assertThat(signed.getJWTClaimsSet().getStringClaim("role")).isEqualTo("OWNER");
+        UUID foreign = staffTenant();
+        for (UUID outside : List.of(foreign, UUID.randomUUID())) {
+            var denied = HTTP.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + GATEWAY.getFirst()
+                                    + "/api/v1/auth/switch-tenant"))
+                            .timeout(Duration.ofSeconds(65))
+                            .header("Content-Type", "application/json")
+                            .header("Authorization", "Bearer " + jwt)
+                            .POST(HttpRequest.BodyPublishers.ofString(
+                                    JSON.writeValueAsString(Map.of("tenantId", outside))))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(denied.statusCode()).isEqualTo(403);
+            assertThat(denied.body()).doesNotContain("Owned staff verification", outside.toString(), "accessToken");
+        }
         var switched =
                 HTTP.send(
                         HttpRequest.newBuilder(

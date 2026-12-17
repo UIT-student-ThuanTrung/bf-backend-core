@@ -32,6 +32,7 @@ import com.bf.common.exception.UnauthorizedException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.security.access.AccessDeniedException;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -262,8 +263,8 @@ class OwnerAuthServiceTest {
         when(tenantRepository.findById(otherOwnerTenantId)).thenReturn(Optional.of(otherTenant));
 
         assertThatThrownBy(() -> ownerAuthService.switchTenant(ownerUser.getId(), request))
-                .isInstanceOf(BadRequestException.class)
-                .hasMessageContaining("You do not have permission to manage store");
+                .isInstanceOf(AccessDeniedException.class)
+                .hasMessage("Store access denied");
     }
 
     @Test
