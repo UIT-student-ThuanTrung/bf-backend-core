@@ -34,7 +34,11 @@ public interface KitchenTicketRepository extends JpaRepository<KitchenTicket, UU
             select i.partId, i.status,
                 (select count(h) from KitchenStatusHistory h
                  where h.tenantId=:tenant and h.branchId=:branch and h.ticketItem=i
-                 and h.toStatus in :finished and h.toStatus <> i.status)
+                 and h.toStatus in :finished and h.toStatus <> i.status),
+                i.ticket.id, i.ticket.prepArea.id, i.quantity,
+                (select min(d.createdAt) from KitchenStatusHistory d
+                 where d.tenantId=:tenant and d.branchId=:branch and d.ticketItem=i
+                 and d.toStatus=:done and d.isUndo=false)
             from KitchenTicketItem i
             where i.tenantId=:tenant and i.branchId=:branch and i.orderItemId=:line
             order by i.partId
@@ -43,7 +47,7 @@ public interface KitchenTicketRepository extends JpaRepository<KitchenTicket, UU
             @Param("tenant") UUID tenant,
             @Param("branch") UUID branch,
             @Param("line") UUID line,
-            @Param("finished") Collection<KitchenItemStatus> finished);
+            @Param("finished") Collection<KitchenItemStatus> finished, @Param("done") KitchenItemStatus done);
 
     Optional<KitchenTicket> findByIdAndTenantIdAndBranchId(UUID id, UUID tenantId, UUID branchId);
 

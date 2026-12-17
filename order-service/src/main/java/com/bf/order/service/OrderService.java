@@ -1,5 +1,7 @@
 package com.bf.order.service;
 
+import org.springframework.core.env.Profiles;
+import org.springframework.core.env.Environment;
 import com.bf.order.api.OrderApi.ApplyDiscountInput;
 import com.bf.order.api.OrderApi.ApplyServiceFeeInput;
 import com.bf.order.api.OrderApi.ApprovedDiscountInput;
@@ -144,6 +146,9 @@ public class OrderService {
         }
         return tickets;
     }
+
+    @Autowired
+    private Environment environment;
 
     @Value("${order.refund.window.minutes:1440}")
     private int refundWindowMinutes = 1440;
@@ -1082,6 +1087,14 @@ public class OrderService {
                 }
                 var reviewer = approvals.consume(sql, assessment, permit);
                 repository.requireNoPendingCancellation(sql, id);
+                if (Boolean.TRUE.equals(sql.queryForObject("""
+                        SELECT EXISTS(SELECT 1 FROM order_outbox
+                        WHERE tenant_id=? AND branch_id=? AND target='INVENTORY'
+                        AND payload->>'action'='CHECK_PART' AND payload->>'orderItemId'=?
+                        AND payload->>'trigger'='SENT_WITHOUT_KDS')
+                        """, Boolean.class, actor.tenantId(), actor.branchId(), line.toString()))) {
+                    throw OrderFailure.conflict("NO_KDS_CHANGE_LOCKED");
+                }
                 var states = assessment.facts().stream().collect(Collectors.toMap(
                         SentItemChange.Fact::partId, part -> part.state().name()));
                 var event = new CancelRequest("CANCEL_REQUESTED", operation, id, line, version, reason.name(),
@@ -1608,10 +1621,49 @@ public class OrderService {
                                             eventId,
                                             "KITCHEN",
                                             payload);
+                                    scheduleDemoParts(sql, legacy);
                                 });
                     }
                     return remember(sql, key, hash, new Result(View.of(saved), operationId));
                 });
+    }
+
+    private record PartCheck(String action, UUID eventId, UUID kitchenEventId, UUID sourcePartId,
+            UUID orderItemId, UUID prepAreaId, UUID variantId, int quantity,
+            List<UUID> optionItemIds, String trigger) {}
+
+    // The fixture owner explicitly provisions a single required stage. No inferred mode or cutover.
+    private void scheduleDemoParts(JdbcOperations sql, KitchenEvent ticket) {
+        if (environment == null || !environment.acceptsProfiles(
+                Profiles.of("demo", "test"))) {
+            return;
+        }
+        var scope = OrderScopeContext.require();
+        String mode = environment.getProperty("order.demo.consumption." + scope.tenantId() + "."
+                + scope.branchId() + "." + ticket.prepAreaId());
+        if (mode == null) {
+            return;
+        }
+        if (!List.of("KDS", "NO_KDS").contains(mode)) {
+            throw new OrderFailure(503, "INVALID_PREPARATION_MODE");
+        }
+        for (var part : ticket.parts()) {
+            var item = ticket.items().stream().filter(row -> row.orderItemId().equals(part.orderItemId()))
+                    .findFirst().orElseThrow();
+            var capture = part.references().capture();
+            if (capture == null || !"COMPLETE".equals(capture.status())
+                    || !ticket.prepAreaId().equals(part.prepAreaId()) || !ticket.ticketId().equals(part.ticketId())) {
+                throw new OrderFailure(409, "PART_CONSUMPTION_UNVERIFIED");
+            }
+            var options = item.quote().options().stream().map(Order.Option::optionItemId).toList();
+            part.references().requireV2(capture.requestId(), scope.tenantId(), scope.branchId(),
+                    item.quote().variantId(), options);
+            var event = UUID.randomUUID();
+            enqueue(sql, ticket.orderId(), null, event, "INVENTORY",
+                    new PartCheck("CHECK_PART", event, ticket.eventId(), part.partId(), item.orderItemId(),
+                            part.prepAreaId(), item.quote().variantId(), part.quantity(), options,
+                            "KDS".equals(mode) ? "DONE" : "SENT_WITHOUT_KDS"));
+        }
     }
 
     public record TableEvent(

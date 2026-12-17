@@ -118,11 +118,21 @@ public class OrderOutbox {
             var rows = sql.query("""
                 UPDATE order_outbox SET lease_until=CURRENT_TIMESTAMP+interval '60 seconds',lease_token=?,attempts=attempts+1
                 WHERE tenant_id=? AND branch_id=? AND event_id=(
-                    SELECT event_id FROM order_outbox WHERE tenant_id=? AND branch_id=?
+                    SELECT event_id FROM order_outbox pending WHERE tenant_id=? AND branch_id=?
+                    AND (payload->>'action' IS DISTINCT FROM 'CHECK_PART' OR EXISTS (
+                        SELECT 1 FROM order_outbox sent WHERE sent.tenant_id=pending.tenant_id
+                        AND sent.branch_id=pending.branch_id AND sent.order_id=pending.order_id
+                        AND sent.event_id=(pending.payload->>'kitchenEventId')::uuid
+                        AND sent.target='KITCHEN' AND sent.acknowledged_at IS NOT NULL))
                     AND acknowledged_at IS NULL AND NOT quarantined AND next_attempt_at<=CURRENT_TIMESTAMP
                     AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP)
                     ORDER BY created_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED)
-                RETURNING event_id,target,payload,attempts,actor_id,actor_role
+                RETURNING event_id,target,
+                    CASE WHEN payload->>'action'='CHECK_PART' THEN payload || jsonb_build_object(
+                        'receivedAt',(SELECT sent.acknowledged_at FROM order_outbox sent
+                        WHERE sent.event_id=(order_outbox.payload->>'kitchenEventId')::uuid
+                        AND sent.tenant_id=order_outbox.tenant_id AND sent.branch_id=order_outbox.branch_id))
+                    ELSE payload END,attempts,actor_id,actor_role
                     """, (rs, n) -> new Leased(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), token,
                     rs.getInt(4), rs.getObject(5, UUID.class), OrderScope.Role.valueOf(rs.getString(6))),
                     token, scope.tenantId(), scope.branchId(), scope.tenantId(), scope.branchId());
@@ -164,6 +174,14 @@ public class OrderOutbox {
                     }
                 }
             } else {
+                if ("PART_STILL_COOKING".equals(error) && "INVENTORY".equals(event.target())) {
+                    return sql.update("""
+                            UPDATE order_outbox SET lease_until=NULL,lease_token=NULL,attempts=attempts-1,
+                                next_attempt_at=CURRENT_TIMESTAMP+interval '3 seconds'
+                            WHERE tenant_id=? AND branch_id=? AND event_id=? AND lease_token=?
+                            AND acknowledged_at IS NULL AND payload->>'action'='CHECK_PART'
+                            """, scope.tenantId(), scope.branchId(), event.eventId(), event.token()) == 1;
+                }
                 String safeError = error.matches("[A-Z_]{1,64}") ? error : "DEPENDENCY_DELIVERY_FAILED";
                 long seconds = Math.min(300, 1L << Math.min(event.attempts(), 8));
                 changed = sql.update("""

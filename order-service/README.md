@@ -300,3 +300,19 @@ per started or completed part via `ORDER_DEP_INVENTORY_WASTE_URL`. The body cont
 `used` (ingredientId and quantity in stock units). Inventory binds retries to the part
 in the tenant and branch. A reference requires an existing SALE for that part and an
 empty usage list. A missing SALE keeps delivery pending. Refunds do not reverse stock.
+
+### QA single-stage inventory demonstration
+
+In an isolated demo or test profile set
+`order.demo.consumption.<tenant UUID>.<branch UUID>.<prep area UUID>` to
+`KDS` or `NO_KDS` for a fixture with one required stage per part. Only use
+a fixed recipe catalog in this fixture. No setting enables live cutover.
+The send transaction freezes the trigger and part identity. The worker only
+claims the check after the original ticket ACK. NO_KDS uses that receipt time
+and blocks post-send cancellations pending a stock policy. KDS uses the first
+committed non-undo DONE timestamp in the authenticated item-progress response
+(`completions` contains partId, ticketId, prepAreaId, quantity and doneAt).
+Waiting for preparation does not spend a failure retry. An unavailable Kitchen
+does not switch mode. Inventory resolves the recipe at the event time and
+deduplicates the sale by sourcePartId. The fixture does not certify a source
+epoch, stocktake cutover, routing with multiple required stages or production.
