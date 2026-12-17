@@ -8,9 +8,12 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.bf.common.exception.ResourceNotFoundException;
+import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.recipe.client.CatalogIntegrationClient;
 import com.bf.recipe.client.InventoryIntegrationClient;
 import com.bf.recipe.client.dto.ProductDto;
@@ -392,6 +395,11 @@ class RecipeEndToEndIntegrationTest {
                                 .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk());
 
+        String scopedPath = "/api/v1/recipes/products/" + productId;
+        mockMvc.perform(get(scopedPath + "/deductions").with(signed(tenantB, "OWNER"))
+                        .header("X-Tenant-Id", tenantB.toString()))
+                .andExpect(status().isNotFound());
+
         // Tenant B cố gắng đọc công thức của món đó -> Trả về 404 NOT_FOUND
         mockMvc.perform(
                         get("/api/v1/recipes/products/" + productId)
@@ -419,6 +427,22 @@ class RecipeEndToEndIntegrationTest {
                                 .header("X-Tenant-Id", tenantA.toString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.items.length()").value(1));
+        // Catalog only resolves this product under A. The scoped lookup has its own PostgreSQL test.
+        when(catalogClient.getProductByIdOrThrow(eq(productId))).thenAnswer(call -> {
+            assertThat(TenantContextHolder.getTenantId()).isEqualTo(tenantB);
+            throw new ResourceNotFoundException("Product not visible");
+        });
+        for (var action : List.of(post(scopedPath), put(scopedPath))) {
+            mockMvc.perform(action.with(signed(tenantB, "OWNER"))
+                            .header("X-Tenant-Id", tenantB.toString())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(request)))
+                    .andExpect(status().isNotFound());
+        }
+        mockMvc.perform(get(scopedPath + "/deductions").with(signed(tenantA, "OWNER"))
+                        .header("X-Tenant-Id", tenantA.toString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].totalStockDeduction").value(0.1));
     }
 
     @Test

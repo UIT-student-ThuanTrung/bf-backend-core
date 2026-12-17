@@ -608,6 +608,23 @@ class ReceiptApprovalPostgresTest {
 
             var managerPrincipal =
                     new UsernamePasswordAuthenticationToken(manager.toString(), "unused");
+            var other = UUID.randomUUID();
+            lookupTenant(other);
+            TenantContextHolder.setTenantId(other);
+            try {
+                mvc.perform(post("/api/v1/auth/receipt-approvals").principal(principal)
+                                .contentType(MediaType.APPLICATION_JSON).content(request))
+                        .andExpect(status().isForbidden());
+                mvc.perform(put("/api/v1/auth/receipt-approvals/pin").principal(managerPrincipal)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("{\"currentCredential\":\"1234\",\"newPin\":\"9876\"}"))
+                        .andExpect(status().isForbidden());
+                mvc.perform(get("/api/v1/auth/receipt-approvals/approvers").principal(principal))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.data.content.length()").value(0));
+            } finally {
+                setScope();
+            }
             mvc.perform(
                             put("/api/v1/auth/receipt-approvals/pin")
                                     .principal(managerPrincipal)

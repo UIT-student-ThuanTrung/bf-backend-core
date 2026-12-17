@@ -191,6 +191,29 @@ class PlatformTenantProvidersPostgresTest {
                                         lock("SUSPENDED", "Denied"))
                                 .status())
                 .isEqualTo(403);
+        String tenants = "/api/v1/platform/tenants";
+        String root = resource(tenant);
+        String audit = "/api/v1/platform/audit-logs";
+        UUID session = UUID.randomUUID();
+        for (String path : List.of(tenants, tenants + "/metrics", root, root + "/audit-logs",
+                root + "/support-sessions", audit, audit + "/" + UUID.randomUUID())) {
+            assertThat(call(AUTH.getLast(), "GET", path, staffToken, null).status()).as(path).isEqualTo(403);
+        }
+        for (String path : List.of(root + "/status", root + "/subscription", root + "/support-access")) {
+            String method = path.endsWith("support-access") ? "POST" : "PUT";
+            var input = switch (path.substring(path.lastIndexOf('/') + 1)) {
+                case "status" -> lock("SUSPENDED", "Denied status update");
+                case "subscription" -> Map.of("plan", "GROWTH", "reason", "Denied plan update");
+                case "support-access" -> Map.of("ticketNumber", "QA-19", "reason", "Denied support",
+                        "durationMinutes", 15, "consentBasis", "TOS-8.2", "consentVerified", true);
+                default -> throw new AssertionError(path);
+            };
+            assertThat(call(AUTH.getLast(), method, path, staffToken, input).status()).as(path).isEqualTo(403);
+        }
+        for (String prefix : List.of(tenants, root)) {
+            String path = prefix + "/support-sessions/" + session;
+            assertThat(call(AUTH.getLast(), "DELETE", path, staffToken, null).status()).as(path).isEqualTo(403);
+        }
         assertThat(audits(tenant, "TENANT_LOCK_PREPARED")).isZero();
     }
 

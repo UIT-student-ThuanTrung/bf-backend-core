@@ -21,10 +21,12 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import lombok.extern.slf4j.Slf4j;
 import java.time.Instant;
 import java.util.Set;
 import java.util.UUID;
 
+@Slf4j
 @Service
 @Transactional
 public class ReceiptApprovalService {
@@ -145,6 +147,7 @@ public class ReceiptApprovalService {
                         && encoder.matches(request.pin(), pinHash);
         if (!valid) {
             recordFailure(tenant, request.approverId());
+            log.warn("Receipt approval credential rejected in current scope");
             return new Result(403, "Invalid approval credentials or permissions", null);
         }
 
@@ -188,6 +191,7 @@ public class ReceiptApprovalService {
                         && encoder.matches(input.currentCredential(), user.get().getPasswordHash());
         if (!valid) {
             recordFailure(tenant, userId);
+            log.warn("Receipt approval credential rejected in current scope");
             return new Result(403, "Invalid current credential or permissions", null);
         }
 
@@ -237,7 +241,8 @@ public class ReceiptApprovalService {
                         TenantContextHolder.requireBranchId(),
                         requester);
         if (rows.isEmpty()) {
-            throw new BadRequestException("Approval missing, expired or outside scope");
+            log.warn("Receipt approval unavailable in current scope");
+            throw new AccessDeniedException("Approval missing, expired or outside scope");
         }
         var approval = rows.getFirst();
         var approver = users.findById(approval.approvedBy());

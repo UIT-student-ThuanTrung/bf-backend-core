@@ -138,6 +138,11 @@ public class ReceiptOutbox {
                                 who.branchId(),
                                 event);
         if (count != 1) {
+            if (!Boolean.TRUE.equals(repository.jdbc().queryForObject(
+                    "select exists(select 1 from inventory_receipt_outbox where tenant_id=? and branch_id=? and event_id=?)",
+                    Boolean.class, who.tenantId(), who.branchId(), event))) {
+                throw new InventoryException(403, "Receipt event inaccessible");
+            }
             throw new InventoryException(409, "Only quarantined events can be replayed");
         }
         audit(who, event, "REPLAY");

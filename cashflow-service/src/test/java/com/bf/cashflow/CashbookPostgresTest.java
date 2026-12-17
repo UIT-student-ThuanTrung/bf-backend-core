@@ -194,7 +194,9 @@ class CashbookPostgresTest {
                                             "success",
                                             true,
                                             "data",
-                                            List.of(
+                                            !tenant.toString().equals(exchange.getRequestHeaders().getFirst("X-Tenant-Id"))
+                                                    ? List.of()
+                                                    : List.of(
                                                     Map.of(
                                                             "tenantId",
                                                             tenant,
@@ -229,7 +231,11 @@ class CashbookPostgresTest {
                 });
         providers.start();
         OrderPaymentPostgresTest.startWithCounterProviders(
-                "http://127.0.0.1:" + providers.getAddress().getPort());
+                "http://127.0.0.1:" + providers.getAddress().getPort(),
+                "spring.profiles.active=test",
+                "cashflow.demo-digest.smtp-port=2525",
+                "cashflow.demo-digest.scope=" + OrderPaymentPostgresTest.tenant + ":"
+                        + OrderPaymentPostgresTest.branch + ":" + ACTOR);
         OrderPaymentPostgresTest.root.execute(
                 "GRANT SELECT,INSERT ON "
                         + OrderPaymentPostgresTest.schema
@@ -403,6 +409,11 @@ class CashbookPostgresTest {
 
     private static HttpResponse<byte[]> counter(String token, Object input, String suffix)
             throws Exception {
+        return counter(token, input, suffix, OrderPaymentPostgresTest.tenant);
+    }
+
+    private static HttpResponse<byte[]> counter(String token, Object input, String suffix, UUID tenant)
+            throws Exception {
         var builder =
                 HttpRequest.newBuilder(
                                 URI.create(
@@ -412,7 +423,7 @@ class CashbookPostgresTest {
                         .timeout(Duration.ofSeconds(10))
                         .header("Authorization", "Bearer " + token)
                         .header("X-Internal-Secret", OrderPaymentPostgresTest.secret)
-                        .header("X-Tenant-Id", OrderPaymentPostgresTest.tenant.toString())
+                        .header("X-Tenant-Id", tenant.toString())
                         .header("X-Branch-Id", OrderPaymentPostgresTest.branch.toString())
                         .header("X-User-Id", ACTOR.toString())
                         .header("X-User-Role", "CASHIER");
@@ -548,6 +559,11 @@ class CashbookPostgresTest {
 
     private static HttpResponse<byte[]> intervene(UUID actor, String path, Object body)
             throws Exception {
+        return intervene(actor, path, body, OrderPaymentPostgresTest.tenant);
+    }
+
+    private static HttpResponse<byte[]> intervene(UUID actor, String path, Object body, UUID tenant)
+            throws Exception {
         var request =
                 HttpRequest.newBuilder(
                                 URI.create(
@@ -557,7 +573,7 @@ class CashbookPostgresTest {
                         .timeout(Duration.ofSeconds(10))
                         .header("Authorization", "Bearer " + actor)
                         .header("X-Internal-Secret", OrderPaymentPostgresTest.secret)
-                        .header("X-Tenant-Id", OrderPaymentPostgresTest.tenant.toString())
+                        .header("X-Tenant-Id", tenant.toString())
                         .header("X-Branch-Id", OrderPaymentPostgresTest.branch.toString())
                         .header("X-User-Id", actor.toString())
                         .header("X-User-Role", "MANAGER")
@@ -577,6 +593,19 @@ class CashbookPostgresTest {
         data(counter("first", Map.of("operationId", id, "amount", "100")));
         var closer = UUID.randomUUID();
         var reviewer = UUID.randomUUID();
+        var foreign = UUID.randomUUID();
+        var branch = OrderPaymentPostgresTest.branch;
+        assertThat(data(request("/branch-shifts", "GET", null, "OWNER", foreign, branch)).size()).isZero();
+        assertThat(data(request("/order-counters", "GET", null, "WAITER", foreign, branch)).size()).isZero();
+        for (String suffix : List.of("", "/reports", "/closing")) {
+            assertThat(counter("first", null, suffix, foreign).statusCode()).as(suffix).isEqualTo(403);
+        }
+        assertThat(counter("first", Map.of("operationId", id, "amount", "100"), "", foreign).statusCode())
+                .isEqualTo(403);
+        assertThat(counter("first", Map.of("shiftId", id, "counted", "100"), "/close", foreign).statusCode())
+                .isEqualTo(403);
+        var force = Map.of("shiftId", id, "counted", "90", "reason", "Absent", "pin", "1234");
+        assertThat(intervene(closer, "force-close", force, foreign).statusCode()).isEqualTo(403);
         assertThat(
                         intervene(
                                         closer,
@@ -599,6 +628,7 @@ class CashbookPostgresTest {
         assertThat(pending.path("statement").path("closedBy").asText())
                 .isEqualTo(closer.toString());
         var decision = Map.of("shiftId", id, "pin", "1234", "reason", "Verified");
+        assertThat(intervene(reviewer, "approve", decision, foreign).statusCode()).isEqualTo(403);
         assertThat(intervene(closer, "approve", decision).statusCode()).isEqualTo(409);
         var approved = data(intervene(reviewer, "approve", decision));
         assertThat(approved.path("status").asText()).isEqualTo("LOCKED");
@@ -784,6 +814,13 @@ class CashbookPostgresTest {
         data(request(POLICY, "POST", policy(id, "10")));
         var tenant = OrderPaymentPostgresTest.tenant;
         var branch = OrderPaymentPostgresTest.branch;
+        var foreign = UUID.randomUUID();
+        String digest = "/owner-digest";
+        var setting = Map.of("daily", false, "alerts", false, "time", "23:45");
+        assertThat(data(request(digest, "POST", setting)).path("time").asText()).isEqualTo("23:45");
+        assertThat(request(digest, "GET", null, "OWNER", foreign, branch).statusCode()).isEqualTo(403);
+        assertThat(request(digest, "POST", setting, "OWNER", foreign, branch).statusCode()).isEqualTo(403);
+        assertThat(data(request(digest, "GET", null)).path("time").asText()).isEqualTo("23:45");
         assertThat(data(request(POLICY, "GET", null, "OWNER", tenant, UUID.randomUUID())).size())
                 .isZero();
         assertThat(data(request(POLICY, "GET", null, "OWNER", UUID.randomUUID(), branch)).size())
@@ -1013,6 +1050,11 @@ class CashbookPostgresTest {
                                 .asLong())
                 .isZero();
         assertThat(OrderPaymentPostgresTest.count("cashbook_entries")).isEqualTo(1);
+        var foreign = UUID.randomUUID();
+        var other = data(request("/manual", "POST", m, "OWNER", foreign, OrderPaymentPostgresTest.branch));
+        assertThat(other.path("entryId").asLong()).isPositive().isNotEqualTo(id);
+        assertThat(request("/entries/" + id, "GET", null, "OWNER", foreign, OrderPaymentPostgresTest.branch)
+                .statusCode()).isEqualTo(404);
     }
 
     @Test
