@@ -1,0 +1,227 @@
+name: CD Pipeline
+
+on:
+  workflow_run:
+    workflows: ["CI Pipeline"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      services:
+        description: "Services to deploy ('all' or comma-separated, e.g. api-gateway,auth-service)"
+        required: true
+        default: "all"
+        type: string
+      image_tag:
+        description: "Optional existing GHCR tag for rollback (leave empty to build from HEAD)"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: cd-production
+  cancel-in-progress: false
+
+jobs:
+  plan-deploy:
+    name: Plan deployment targets
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    outputs:
+      services: ${{ steps.plan.outputs.services }}
+      services_csv: ${{ steps.plan.outputs.services_csv }}
+      image_tag: ${{ steps.plan.outputs.image_tag }}
+      image_namespace: ${{ steps.plan.outputs.image_namespace }}
+      skip_build: ${{ steps.plan.outputs.skip_build }}
+      target_sha: ${{ steps.plan.outputs.target_sha }}
+    steps:
+      - name: Resolve target commit
+        id: ref
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            echo "sha=${{ github.event.workflow_run.head_sha }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "sha=${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.sha }}
+          fetch-depth: 2
+
+      - name: Compute affected deployable services
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_SERVICES: ${{ inputs.services || '' }}
+          INPUT_IMAGE_TAG: ${{ inputs.image_tag || '' }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          TARGET_SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          ALL_SERVICES = [
+              "ai-service",
+              "api-gateway",
+              "auth-service",
+              "cashflow-service",
+              "catalog-service",
+              "inventory-service",
+              "kitchen-service",
+              "order-service",
+              "recipe-service",
+              "table-service",
+          ]
+          ALL_TRIGGERS = (
+              "Dockerfile",
+              "build.gradle",
+              "settings.gradle",
+              "gradle.properties",
+              "gradle/",
+              "common-library/",
+          )
+
+          event_name = os.environ["EVENT_NAME"]
+          input_services = os.environ["INPUT_SERVICES"].strip()
+          input_tag = os.environ["INPUT_IMAGE_TAG"].strip()
+          repo_owner = os.environ["REPO_OWNER"].lower()
+          target_sha = os.environ["TARGET_SHA"]
+
+          if event_name == "workflow_dispatch":
+              if input_services.lower() == "all":
+                  selected = list(ALL_SERVICES)
+              else:
+                  requested = [s.strip() for s in input_services.split(",") if s.strip()]
+                  invalid = [s for s in requested if s not in ALL_SERVICES]
+                  if invalid:
+                      print(f"Unknown service(s): {', '.join(invalid)}", file=sys.stderr)
+                      sys.exit(1)
+                  selected = [s for s in ALL_SERVICES if s in requested]
+              skip_build = "true" if input_tag else "false"
+              image_tag = input_tag if input_tag else f"sha-{target_sha[:7]}"
+          else:
+              diff = subprocess.run(
+                  ["git", "diff", "--name-only", "HEAD~1", "HEAD"],
+                  capture_output=True,
+                  text=True,
+              )
+              if diff.returncode != 0:
+                  selected = list(ALL_SERVICES)
+              else:
+                  changed_files = [line.strip() for line in diff.stdout.splitlines() if line.strip()]
+                  if any(
+                      f == t or (t.endswith("/") and f.startswith(t))
+                      for f in changed_files
+                      for t in ALL_TRIGGERS
+                  ):
+                      selected = list(ALL_SERVICES)
+                  else:
+                      touched = {
+                          s for s in ALL_SERVICES
+                          if any(f.startswith(f"{s}/") for f in changed_files)
+                      }
+                      selected = [s for s in ALL_SERVICES if s in touched]
+              skip_build = "false"
+              image_tag = f"sha-{target_sha[:7]}"
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"services={json.dumps(selected, separators=(',', ':'))}\n")
+              out.write(f"services_csv={','.join(selected)}\n")
+              out.write(f"image_tag={image_tag}\n")
+              out.write(f"image_namespace={repo_owner}\n")
+              out.write(f"skip_build={skip_build}\n")
+              out.write(f"target_sha={target_sha}\n")
+          PY
+
+  build-and-push:
+    name: Build & Push (${{ matrix.service }})
+    needs: plan-deploy
+    if: >-
+      needs.plan-deploy.outputs.services != '[]' &&
+      needs.plan-deploy.outputs.skip_build != 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service: ${{ fromJSON(needs.plan-deploy.outputs.services) }}
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan-deploy.outputs.target_sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          push: true
+          build-args: |
+            SERVICE_NAME=${{ matrix.service }}
+          tags: |
+            ghcr.io/${{ needs.plan-deploy.outputs.image_namespace }}/bf-${{ matrix.service }}:${{ needs.plan-deploy.outputs.image_tag }}
+            ghcr.io/${{ needs.plan-deploy.outputs.image_namespace }}/bf-${{ matrix.service }}:latest
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  deploy-local-runner:
+    name: Deploy to Self-Hosted Runner
+    needs: [plan-deploy, build-and-push]
+    if: >-
+      always() &&
+      needs.plan-deploy.result == 'success' &&
+      needs.plan-deploy.outputs.services != '[]' &&
+      (needs.build-and-push.result == 'success' || needs.build-and-push.result == 'skipped')
+    runs-on: [self-hosted, Windows, X64, bf-deploy]
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan-deploy.outputs.target_sha }}
+
+      - name: Log in to GitHub Container Registry
+        shell: powershell
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_ACTOR: ${{ github.actor }}
+        run: |
+          $env:GHCR_TOKEN | docker login ghcr.io -u $env:GHCR_ACTOR --password-stdin
+
+      - name: Pull images and roll out updated services
+        shell: powershell
+        env:
+          DEPLOY_DIR: ${{ vars.BF_DEPLOY_DIR || 'D:\bf-backend-core' }}
+          SERVICES_CSV: ${{ needs.plan-deploy.outputs.services_csv }}
+          IMAGE_TAG: ${{ needs.plan-deploy.outputs.image_tag }}
+        run: |
+          ./infra/deploy-prod.ps1 `
+            -DeployDir $env:DEPLOY_DIR `
+            -ServicesCsv $env:SERVICES_CSV `
+            -ImageTag $env:IMAGE_TAG `
+            -SyncFromCheckout $env:GITHUB_WORKSPACE
+
+      - name: Log out of GHCR
+        if: always()
+        shell: powershell
+        run: docker logout ghcr.io
