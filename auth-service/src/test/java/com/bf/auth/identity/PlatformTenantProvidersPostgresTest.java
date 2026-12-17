@@ -201,7 +201,14 @@ class PlatformTenantProvidersPostgresTest {
         }
         for (String path : List.of(root + "/status", root + "/subscription", root + "/support-access")) {
             String method = path.endsWith("support-access") ? "POST" : "PUT";
-            assertThat(call(AUTH.getLast(), method, path, staffToken, Map.of()).status()).as(path).isEqualTo(403);
+            var input = switch (path.substring(path.lastIndexOf('/') + 1)) {
+                case "status" -> lock("SUSPENDED", "Denied status update");
+                case "subscription" -> Map.of("plan", "GROWTH", "reason", "Denied plan update");
+                case "support-access" -> Map.of("ticketNumber", "QA-19", "reason", "Denied support",
+                        "durationMinutes", 15, "consentBasis", "TOS-8.2", "consentVerified", true);
+                default -> throw new AssertionError(path);
+            };
+            assertThat(call(AUTH.getLast(), method, path, staffToken, input).status()).as(path).isEqualTo(403);
         }
         for (String prefix : List.of(tenants, root)) {
             String path = prefix + "/support-sessions/" + session;
