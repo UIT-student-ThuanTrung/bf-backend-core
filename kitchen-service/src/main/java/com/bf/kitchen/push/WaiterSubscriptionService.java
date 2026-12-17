@@ -1,6 +1,6 @@
 package com.bf.kitchen.push;
 
-import com.bf.common.exception.BadRequestException;
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.kitchen.entity.enums.KitchenItemStatus;
 import com.bf.kitchen.entity.enums.KitchenOrderType;
@@ -12,6 +12,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -20,6 +21,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.UUID;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class WaiterSubscriptionService {
@@ -49,7 +51,11 @@ public class WaiterSubscriptionService {
         var pending = new HashMap<UUID, UUID>();
         for (Watch watch : request.watches()) {
             var item = items.findByIdAndTenantIdAndBranchId(watch.itemId(), tenant, branch)
-                    .orElseThrow(() -> new BadRequestException("Invalid kitchen item"));
+                    .orElseThrow(() -> {
+                        log.warn("Waiter subscription item unavailable for tenant={} branch={} actor={}",
+                                tenant, branch, actor);
+                        return new ResourceNotFoundException("Kitchen item not found");
+                    });
             guard.item(branch, item);
             var ticket = item.getTicket();
             UUID table = item.getServingTableId() == null ? ticket.getTableId() : item.getServingTableId();
