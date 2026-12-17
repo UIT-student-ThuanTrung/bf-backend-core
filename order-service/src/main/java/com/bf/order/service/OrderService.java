@@ -861,12 +861,35 @@ public class OrderService {
                                         refundEvent);
                             }
 
-                            // QD-02: A refund alone does not authorize an inventory reversal.
+                            // Keep refund settlement independent of KDS. No reversal and no new sale.
+                            linkRefundWaste(sql, saved.order(), refundOpId, lines);
                             var view = View.of(saved, needsOwner(saved.order()));
                             return remember(sql, key, hash, new Result(view, refundOpId));
                         });
         triggerFastDispatch();
         return result;
+    }
+
+    private record RefundWaste(String action, UUID eventId, UUID sourcePartId, UUID orderId,
+            UUID orderItemId, UUID refundOperationId, UUID consumptionEventId) {}
+
+    private void linkRefundWaste(JdbcOperations sql, Order order, UUID refund, List<UUID> lines) {
+        var scope = OrderScopeContext.require();
+        var selected = order.items().stream().filter(i -> i.status() != Order.Progress.CANCELLED)
+                .map(Order.Item::orderItemId).filter(id -> lines == null || lines.contains(id))
+                .collect(Collectors.toSet());
+        var events = sql.query("""
+                SELECT event_id,payload->>'sourcePartId',payload->>'orderItemId' FROM order_outbox
+                WHERE tenant_id=? AND branch_id=? AND order_id=? AND target='INVENTORY'
+                  AND payload->>'action'='CHECK_PART' AND payload->>'trigger'='DONE'
+                """, (r, n) -> new RefundWaste("REFUND_WASTE", UUID.randomUUID(),
+                        UUID.fromString(r.getString(2)), order.orderId(), UUID.fromString(r.getString(3)),
+                        refund, r.getObject(1, UUID.class)), scope.tenantId(), scope.branchId(), order.orderId());
+        for (var event : events) {
+            if (selected.contains(event.orderItemId())) {
+                enqueue(sql, order.orderId(), null, event.eventId(), "INVENTORY", event);
+            }
+        }
     }
 
     private ItemPinClient.RefundApproval approveRefund(UUID id, int version, String key, String hash, String pin) {

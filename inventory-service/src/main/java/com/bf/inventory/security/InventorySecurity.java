@@ -166,6 +166,7 @@ public class InventorySecurity {
                 boolean internal =
                         q.getRequestURI().equals("/internal/inventory/consumptions")
                                 || q.getRequestURI().equals("/internal/inventory/consumptions/waste")
+                                || q.getRequestURI().equals("/internal/inventory/consumptions/refund-waste")
                                 || q.getRequestURI().equals("/internal/inventory/consumptions/sequenced")
                                 || q.getRequestURI()
                                         .equals("/internal/inventory/consumptions/reverse");

@@ -119,6 +119,13 @@ public class OrderOutbox {
                 UPDATE order_outbox SET lease_until=CURRENT_TIMESTAMP+interval '60 seconds',lease_token=?,attempts=attempts+1
                 WHERE tenant_id=? AND branch_id=? AND event_id=(
                     SELECT event_id FROM order_outbox pending WHERE tenant_id=? AND branch_id=?
+                    AND (payload->>'action' IS DISTINCT FROM 'REFUND_WASTE' OR EXISTS (
+                        SELECT 1 FROM order_outbox sale WHERE sale.tenant_id=pending.tenant_id
+                        AND sale.branch_id=pending.branch_id AND sale.order_id=pending.order_id
+                        AND sale.event_id=(pending.payload->>'consumptionEventId')::uuid
+                        AND sale.target='INVENTORY' AND sale.payload->>'action'='CHECK_PART'
+                        AND sale.payload->>'sourcePartId'=pending.payload->>'sourcePartId'
+                        AND sale.acknowledged_at IS NOT NULL))
                     AND (payload->>'action' IS DISTINCT FROM 'CHECK_PART' OR EXISTS (
                         SELECT 1 FROM order_outbox sent WHERE sent.tenant_id=pending.tenant_id
                         AND sent.branch_id=pending.branch_id AND sent.order_id=pending.order_id

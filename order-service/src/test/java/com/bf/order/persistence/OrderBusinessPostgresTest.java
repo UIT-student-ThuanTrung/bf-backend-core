@@ -806,6 +806,30 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void onlyRefundedKdsLineGetsASeparateWasteReferenceAfterSaleReceipt() throws Exception {
+        var draft = add(add(create(UUID.randomUUID()))).order();
+        UUID id = draft.orderId();
+        var paid = lifecycleResult(lifecycleHttp(id, "pay", draft.version(), "paid",
+                new PaymentInput("CASH", draft.finalPayable(), null), scope)).order();
+        var manager = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var line = paid.totals().groups().getFirst().lines().getFirst().orderItemId();
+        for (var item : paid.items()) {
+            root.update("INSERT INTO " + schema + ".order_outbox(event_id,tenant_id,branch_id,order_id,"
+                    + "target,payload,actor_id,actor_role,created_at,acknowledged_at) VALUES(?,?,?,?,'INVENTORY',"
+                    + "jsonb_build_object('action','CHECK_PART','trigger','DONE','sourcePartId',?::uuid,"
+                    + "'orderItemId',?::uuid),?,'CASHIER',now(),now())",
+                    UUID.randomUUID(), tenant, branch, id, UUID.randomUUID(), item.orderItemId(), actor);
+        }
+        var request = Map.of("reason", "Wrong item", "orderItemIds", List.of(line));
+        var refund = lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "line-ref", request, manager));
+        assertThat(lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "line-ref", request, manager)))
+                .isEqualTo(refund);
+        assertThat(root.queryForList("SELECT payload->>'orderItemId' FROM " + schema
+                + ".order_outbox WHERE order_id=? AND payload->>'action'='REFUND_WASTE'"
+                + " AND operation_id IS NULL", String.class, id)).containsExactly(line.toString());
+    }
+
+    @Test
     void cashRefundByItemPreservesSnapshotAndRefundsOnlyRemainingCash() throws Exception {
         var draft = add(add(create(UUID.randomUUID()))).order();
         UUID id = draft.orderId();

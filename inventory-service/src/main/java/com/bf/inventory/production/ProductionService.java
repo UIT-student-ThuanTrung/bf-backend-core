@@ -423,6 +423,32 @@ public class ProductionService {
         return documentRow(w, id);
     }
 
+    public Document refundWaste(InventoryIdentity w, ProductionModels.RefundWaste request) {
+        if (w == null || !"ORDER".equals(w.role()) || w.branchId() == null || w.userId() == null) {
+            throw error(403, "Order identity required");
+        }
+        repo.scope(w);
+        repo.lockBranch(w);
+        var part = request.sourcePartId();
+        key(w, "WASTE", part);
+        String fingerprint = hash(List.of("REFUND", w.userId(), request));
+        var prior = existing(w, "WASTE", part, fingerprint);
+        if (prior != null) {
+            return prior;
+        }
+        var sales = repo.jdbc().query(
+                "select document_id from inventory_processing_documents where tenant_id=? and branch_id=? "
+                        + "and operation='SALE' and operation_key=? and reason='DONE'",
+                (r, n) -> r.getObject(1, UUID.class), w.tenantId(), w.branchId(), part);
+        if (sales.size() != 1) {
+            throw error(409, "Completed sale required for refund waste");
+        }
+        UUID doc = UUID.randomUUID();
+        insertDocument(w, doc, "WASTE", part, fingerprint,
+                encode(Map.of("refund", request, "saleDocuments", sales)), Instant.now(), BigDecimal.ZERO, "REFUND");
+        return documentRow(w, doc);
+    }
+
     public Document cancellationWaste(InventoryIdentity w, ProductionModels.CancellationWaste request) {
         if (w == null || !"ORDER".equals(w.role()) || w.branchId() == null || w.userId() == null
                 || w.userId().equals(request.reviewer())) {

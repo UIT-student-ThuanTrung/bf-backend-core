@@ -316,3 +316,10 @@ Waiting for preparation does not spend a failure retry. An unavailable Kitchen
 does not switch mode. Inventory resolves the recipe at the event time and
 deduplicates the sale by sourcePartId. The fixture does not certify a source
 epoch, stocktake cutover, routing with multiple required stages or production.
+
+The QA refund worker links selected KDS lines to the original part check.
+After its receipt, `POST /internal/inventory/consumptions/refund-waste`
+accepts sourcePartId, orderId, orderItemId and refundOperationId from Order
+only. It requires a DONE sale in the same branch. It writes a reference
+without stock lines or costs. Payment settlement does not wait for it.
+NO_KDS is excluded pending an explicit stock rule.
