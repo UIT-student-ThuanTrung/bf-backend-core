@@ -46,7 +46,8 @@ class OwnerPasswordRecoveryLoggingTest {
     private final UserRepository users = mock(UserRepository.class);
     private final PasswordResetTokenService tokens = mock(PasswordResetTokenService.class);
     private final TokenRevocationService revocation = mock(TokenRevocationService.class);
-    private final OwnerAuthServiceImpl service = new OwnerAuthServiceImpl(users, mock(TenantRepository.class),
+    private final OwnerAuthServiceImpl service = new OwnerAuthServiceImpl(
+            org.mockito.Mockito.mock(AuthSqlScope.class), users, mock(TenantRepository.class),
             mock(PasswordEncoder.class), mock(JwtTokenService.class), mock(LoginAttemptService.class),
             tokens, new LogEmailServiceImpl(), revocation, mock(OwnerMfaService.class));
     private final OwnerAuthController controller = new OwnerAuthController(service);

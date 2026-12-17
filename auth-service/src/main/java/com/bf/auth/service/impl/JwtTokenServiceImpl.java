@@ -80,6 +80,7 @@ public class JwtTokenServiceImpl implements JwtTokenService {
     private String generateTenantToken(
             User staff, UUID tenantId, Long customExpirationSeconds, UUID selectedBranch) {
         try {
+            accessStore.tenantScope(tenantId);
             var snapshot = accessStore.issuance(staff.getId(), tenantId);
             enforceOwnerAdmission(staff, snapshot.userRevision());
             Instant now = snapshot.now();

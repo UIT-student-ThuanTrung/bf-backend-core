@@ -158,6 +158,8 @@ public class StaffSessionService {
             TenantContextHolder.setTenantId(session.tenantId());
             TenantContextHolder.setBranchId(session.branchId());
             bindSession(session.tenantId(), session.branchId());
+            accessStore.tenantScope(session.tenantId());
+            accessStore.subject(session.userId());
             User staff = users.lockById(session.userId()).orElseThrow(this::invalidRefresh);
             var authority = accessStore.issuance(session.userId(), session.tenantId());
             if (session.revoked()

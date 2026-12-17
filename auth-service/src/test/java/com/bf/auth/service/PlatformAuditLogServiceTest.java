@@ -49,6 +49,7 @@ class PlatformAuditLogServiceTest {
     @Mock
     private TenantRepository tenantRepository;
 
+    @org.mockito.Mock private AuthSqlScope sqlScope;
     @InjectMocks
     private PlatformAuditLogServiceImpl platformAuditLogService;
 

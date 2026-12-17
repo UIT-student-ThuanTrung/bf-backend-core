@@ -65,6 +65,7 @@ class OwnerAuthServiceTest {
     @Mock private TokenRevocationService tokenRevocationService;
     @Mock private OwnerMfaService ownerMfaService;
 
+    @org.mockito.Mock private AuthSqlScope sqlScope;
     @InjectMocks private OwnerAuthServiceImpl ownerAuthService;
 
     private User ownerUser;
