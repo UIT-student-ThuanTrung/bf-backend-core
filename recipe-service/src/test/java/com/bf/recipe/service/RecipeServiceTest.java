@@ -27,7 +27,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 
 import java.math.BigDecimal;
@@ -40,7 +39,6 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -98,8 +96,10 @@ class RecipeServiceTest {
         ProductDto mockProduct = new ProductDto(productId, "TS-OLONG", "Trà Sữa Ô Long", new BigDecimal("35000"), "Ly", "AVAILABLE");
         when(catalogClient.getProductByIdOrThrow(productId)).thenReturn(mockProduct);
 
-        RawMaterialDto mockTea = new RawMaterialDto(matTeaId, "MAT-TEA", "Cốt Trà Ô Long", "kg", new BigDecimal("25.0"), new BigDecimal("5.0"));
-        RawMaterialDto mockMilk = new RawMaterialDto(matMilkId, "MAT-MILK", "Sữa Tươi", "lít", new BigDecimal("50.0"), new BigDecimal("10.0"));
+        RawMaterialDto mockTea = new RawMaterialDto(
+                matTeaId, "MAT-TEA", "Cốt Trà Ô Long", "kg", new BigDecimal("25.0"), new BigDecimal("5.0"));
+        RawMaterialDto mockMilk = new RawMaterialDto(
+                matMilkId, "MAT-MILK", "Sữa Tươi", "lít", new BigDecimal("50.0"), new BigDecimal("10.0"));
         when(inventoryClient.getRawMaterialByIdOrThrow(matTeaId)).thenReturn(mockTea);
         when(inventoryClient.getRawMaterialByIdOrThrow(matMilkId)).thenReturn(mockMilk);
 
@@ -286,6 +286,7 @@ class RecipeServiceTest {
     @DisplayName("RECIPE-08: Xóa toàn bộ công thức theo sellingProductId thành công")
     void deleteRecipeBySellingProductId_Success() {
         UUID productId = UUID.randomUUID();
+        when(recipeRepository.deleteBySellingProductId(productId)).thenReturn(1L);
         recipeService.deleteRecipeBySellingProductId(productId);
         verify(recipeRepository).deleteBySellingProductId(productId);
     }
