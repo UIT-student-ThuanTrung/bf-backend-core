@@ -81,7 +81,7 @@ class EvidencePostgresTest {
     static final EvidenceSettings.Scope SCOPE = new EvidenceSettings.Scope(TENANT, BRANCH);
     static HttpClient http;
     EvidenceService service;
-    UUID variant, product, group, option;
+    UUID variant, product, group, option, category;
 
     @BeforeAll
     static void start() {
@@ -277,7 +277,7 @@ class EvidencePostgresTest {
         variant = UUID.randomUUID();
         group = UUID.randomUUID();
         option = UUID.randomUUID();
-        UUID category = UUID.randomUUID();
+        category = UUID.randomUUID();
         root.update(
                 "insert into "
                         + schema
@@ -374,9 +374,15 @@ class EvidencePostgresTest {
     HttpResponse<String> call(
             String method, String path, String token, UUID branch, String body, String... headers)
             throws Exception {
+        return callAs(TENANT, method, path, token, branch, body, headers);
+    }
+
+    private HttpResponse<String> callAs(
+            UUID tenant, String method, String path, String token, UUID branch, String body, String... headers)
+            throws Exception {
         var b =
                 HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
-                        .header("X-Tenant-Id", TENANT.toString())
+                        .header("X-Tenant-Id", tenant.toString())
                         .header("X-Branch-Id", branch.toString());
         if (token != null) {
             b.header("X-Internal-Secret", token);
@@ -390,6 +396,41 @@ class EvidencePostgresTest {
                         ? HttpRequest.BodyPublishers.noBody()
                         : HttpRequest.BodyPublishers.ofString(body));
         return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void foreignCatalogIdsAreInvisibleAndCannotBeMutated() throws Exception {
+        UUID other = UUID.randomUUID();
+        var owner = new String[] {"X-User-Role", "OWNER", "X-User-Id", UUID.randomUUID().toString(),
+                "Content-Type", "application/json"};
+        String item = "/api/v1/products/" + product;
+        String groupPath = "/api/v1/categories/" + category;
+        var before = ownerQueryDatabaseSnapshot();
+        for (String path : List.of(item, groupPath)) {
+            assertThat(call("GET", path, gatewaySecret, BRANCH, null, owner).statusCode()).as(path).isEqualTo(200);
+            var payload = path.equals(item)
+                    ? "{\"productName\":\"Changed\",\"unit\":\"cup\",\"price\":9}"
+                    : "{\"categoryName\":\"Changed\"}";
+            for (String method : List.of("GET", "PUT", "DELETE")) {
+                var response = callAs(other, method, path, gatewaySecret, BRANCH, method.equals("PUT") ? payload : null, owner);
+                assertThat(response.statusCode()).as("%s %s", method, path).isIn(403, 404);
+                assertThat(response.body()).doesNotContain(TENANT.toString(), product.toString(), category.toString());
+            }
+        }
+        for (var attempt : List.of(
+                new String[] {"PATCH", "/status", "{\"status\":\"OUT_OF_STOCK\"}"},
+                new String[] {"GET", "/pos-options", null},
+                new String[] {"PUT", "/branch-menu", "{\"priceOverride\":55000}"},
+                new String[] {"DELETE", "/branch-menu", null})) {
+            var response = callAs(other, attempt[0], item + attempt[1], gatewaySecret, BRANCH, attempt[2], owner);
+            assertThat(response.statusCode()).as("%s %s", attempt[0], attempt[1]).isIn(403, 404);
+        }
+        for (String path : List.of("/api/v1/products", "/api/v1/categories", "/api/v1/products/branch-menu")) {
+            var response = callAs(other, "GET", path, gatewaySecret, BRANCH, null, owner);
+            assertThat(response.statusCode()).as(path).isEqualTo(200);
+            assertThat(response.body()).doesNotContain(TENANT.toString(), product.toString(), category.toString());
+        }
+        assertThat(ownerQueryDatabaseSnapshot()).isEqualTo(before);
     }
 
     @Test
