@@ -1,0 +1,30 @@
+# Git & IDE metadata
+.git
+.github
+.gitignore
+.gitattributes
+.idea
+.antigravity
+.postman
+.run
+*.iml
+
+# Build outputs & Gradle cache
+.gradle
+build
+**/build
+
+# Docs, infra & local-only configs
+docs
+infra
+team-local-config
+tools
+README.md
+AGENTS.md
+
+# Crash dumps & logs
+hs_err_pid*.log
+replay_pid*.log
+*.log
+.env
+.env.*

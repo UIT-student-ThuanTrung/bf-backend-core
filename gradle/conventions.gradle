@@ -17,16 +17,24 @@ def checkAll = project.findProperty('checkAll')?.toString()?.toBoolean() ?: fals
 def baseRef = project.findProperty('baseRef')?.toString()?.trim()
 
 def runGit = { List<String> args ->
-    def process = new ProcessBuilder(['git'] + args)
-            .directory(rootProject.projectDir)
-            .redirectErrorStream(true)
-            .start()
-    def output = process.inputStream.getText('UTF-8')
-    def exitCode = process.waitFor()
-    if (exitCode != 0) {
-        logger.warn("[checkConventions] git ${args.join(' ')} exited with ${exitCode}: ${output.trim()}")
+    if (!rootProject.file('.git').exists()) {
+        return [exitCode: -1, output: '']
     }
-    return [exitCode: exitCode, output: output]
+    try {
+        def process = new ProcessBuilder(['git'] + args)
+                .directory(rootProject.projectDir)
+                .redirectErrorStream(true)
+                .start()
+        def output = process.inputStream.getText('UTF-8')
+        def exitCode = process.waitFor()
+        if (exitCode != 0) {
+            logger.warn("[checkConventions] git ${args.join(' ')} exited with ${exitCode}: ${output.trim()}")
+        }
+        return [exitCode: exitCode, output: output]
+    } catch (IOException e) {
+        logger.warn("[checkConventions] git unavailable: ${e.message}")
+        return [exitCode: -1, output: '']
+    }
 }
 
 def resolveChangedJavaFiles = { ->

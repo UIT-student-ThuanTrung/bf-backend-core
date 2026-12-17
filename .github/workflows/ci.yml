@@ -136,7 +136,9 @@ jobs:
           fetch-depth: 0
 
       - name: Validate Docker Compose Configuration
-        run: docker compose -f infra/docker-compose.yml config
+        run: |
+          docker compose -f infra/docker-compose.yml config -q
+          docker compose --env-file infra/.env.prod.example -f infra/docker-compose.prod.yml config -q
 
   build-and-test:
     needs: detect-changes

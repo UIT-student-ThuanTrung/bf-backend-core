@@ -200,3 +200,12 @@ access:
   verify:
     uri: ${ACCESS_VERIFY_URI:}
     credential: ${ACCESS_VERIFY_CREDENTIAL:}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never

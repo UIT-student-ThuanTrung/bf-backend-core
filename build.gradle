@@ -43,6 +43,9 @@ subprojects {
         onlyIf {
             !project.sourceSets.main.allSource.empty
         }
+        if (project.findProperty('excludeLocalConfig') == 'true') {
+            exclude('application-local.yml')
+        }
     }
 
     tasks.named('test') {
