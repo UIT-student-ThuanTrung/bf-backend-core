@@ -22,6 +22,7 @@ public class PosDeviceStore {
 
     public void prepare(PosDeviceApi.Scope scope) {
         prepareBranch(scope.tenant(), scope.branch());
+        jdbc.queryForObject("SELECT set_config('bf.pos_key',?,true)", String.class, scope.key());
         validateActor(scope);
     }
 
