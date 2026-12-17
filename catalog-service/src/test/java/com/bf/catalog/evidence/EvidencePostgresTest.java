@@ -83,38 +83,6 @@ class EvidencePostgresTest {
     EvidenceService service;
     UUID variant, product, group, option;
 
-    private static void installQaGraphIsolation() {
-        String reader = role + "_graph";
-        String check = schema + ".catalog_owner_graph_valid(uuid)";
-        root.execute("create role " + reader + " nologin nosuperuser nobypassrls noinherit");
-        root.execute("grant usage, create on schema " + schema + " to " + reader);
-        root.execute("alter function " + check + " owner to " + reader);
-        root.execute("revoke create on schema " + schema + " from " + reader);
-        root.execute("revoke all on function " + check + " from public");
-        root.execute("alter function " + check + " set search_path = pg_catalog, pg_temp");
-        root.execute("alter function " + check + " security definer");
-        root.execute("grant execute on function " + check + " to " + role);
-        for (String name : List.of("products", "categories", "product_variants", "option_groups",
-                "option_items", "product_option_groups")) {
-            String table = schema + "." + name;
-            root.execute("alter table " + table + " enable row level security");
-            root.execute("alter table " + table + " force row level security");
-            root.execute("create policy qa_scope on " + table + " to " + role
-                    + " using (tenant_id=coalesce(nullif(current_setting('bf.evidence_tenant',true),''),"
-                    + "nullif(current_setting('app.tenant_id',true),''))::uuid)");
-            if (!name.equals("categories")) {
-                root.execute("create policy qa_integrity on " + table + " for select to " + reader + " using (true)");
-                String cols = switch (name) {
-                    case "product_variants" -> "id,tenant_id,product_id";
-                    case "product_option_groups" -> "tenant_id,product_id,option_group_id";
-                    case "option_items" -> "tenant_id,option_group_id";
-                    default -> "id,tenant_id";
-                };
-                root.execute("grant select (" + cols + ") on " + table + " to " + reader);
-            }
-        }
-    }
-
     @BeforeAll
     static void start() {
         var c = new HikariConfig();
@@ -164,7 +132,8 @@ class EvidencePostgresTest {
                         + password
                         + "'");
         root.execute("grant usage on schema " + schema + " to " + role);
-        installQaGraphIsolation();
+        root.execute("grant execute on function " + schema + ".catalog_owner_graph_valid(uuid), "
+                + schema + ".catalog_due_tenants(), " + schema + ".catalog_quote_setting(uuid,uuid,uuid) to " + role);
         root.execute("grant select on all tables in schema " + schema + " to " + role);
         root.execute(
                 "grant insert on "
@@ -267,7 +236,6 @@ class EvidencePostgresTest {
                 root.execute("drop schema if exists " + schema + " cascade");
             }
             if (role != null) {
-                root.execute("drop role if exists " + role + "_graph");
                 root.execute("drop role if exists " + role);
             }
         }
@@ -690,8 +658,12 @@ class EvidencePostgresTest {
                         + " values(?,?,?,false,now()-interval '1 hour'),(?,?,?,false,now()+interval '1 day')",
                 TENANT, BRANCH, product, TENANT, later, product);
         var scheduler = app.getBean(BranchProductAvailabilityScheduler.class);
+        assertThat(db.queryForList("select * from catalog_due_tenants()", UUID.class)).contains(TENANT);
+        assertThat(db.queryForObject("select count(*) from product_branch_settings", Integer.class)).isZero();
         scheduler.scanAndAutoResumeExpiredDishes();
+        assertThat(TenantContextHolder.getTenantId()).isNull();
         scheduler.scanAndAutoResumeExpiredDishes();
+        assertThat(db.queryForList("select * from catalog_due_tenants()", UUID.class)).doesNotContain(TENANT);
         assertThat(root.queryForObject("select is_available from " + settings
                 + " where tenant_id=? and branch_id=? and product_id=?", Boolean.class, TENANT, BRANCH, product)).isTrue();
         assertThat(root.queryForObject("select is_available from " + settings

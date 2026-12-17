@@ -165,6 +165,10 @@ class RoutingProvidersPostgresTest {
                     .load()
                     .migrate();
             root.execute("grant usage on schema " + schema + " to " + role);
+            if (module.equals("catalog-service")) {
+                root.execute("grant execute on function " + schema + ".catalog_owner_graph_valid(uuid), "
+                        + schema + ".catalog_due_tenants(), " + schema + ".catalog_quote_setting(uuid,uuid,uuid) to " + role);
+            }
             root.execute("grant select on all tables in schema " + schema + " to " + role);
             if (module.equals("kitchen-service")) {
                 root.execute("grant insert on " + schema + ".kitchen_status_history to " + role);

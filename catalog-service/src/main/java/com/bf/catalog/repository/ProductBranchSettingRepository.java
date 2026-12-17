@@ -3,6 +3,8 @@ package com.bf.catalog.repository;
 import com.bf.catalog.entity.ProductBranchSetting;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import java.math.BigDecimal;
@@ -14,8 +16,14 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
+@Transactional
 public interface ProductBranchSettingRepository extends JpaRepository<ProductBranchSetting, UUID> {
 
+    @Transactional(propagation = Propagation.SUPPORTS)
+    @Query(value = "select * from catalog_quote_setting(:tenant,:branch,:product)", nativeQuery = true)
+    Optional<ProductBranchSetting> quoteSetting(UUID tenant, UUID branch, UUID product);
+
+    @Transactional(propagation = Propagation.SUPPORTS)
     Optional<ProductBranchSetting> findByTenantIdAndBranchIdAndProductId(UUID tenantId, UUID branchId, UUID productId);
 
     List<ProductBranchSetting> findByTenantIdAndBranchId(UUID tenantId, UUID branchId);
