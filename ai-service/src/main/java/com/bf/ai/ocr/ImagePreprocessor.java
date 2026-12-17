@@ -46,7 +46,7 @@ public class ImagePreprocessor {
         BufferedImage decoded = decode(rawBytes);
 
         if (BillSkew.needsRetake(decoded)) {
-            throw new OcrException(422, "Tilted bill image. Please retake the photo.");
+            throw new OcrException(400, "Tilted bill image. Please retake the photo.");
         }
         int origW = decoded.getWidth();
         int origH = decoded.getHeight();
