@@ -191,6 +191,22 @@ class PlatformTenantProvidersPostgresTest {
                                         lock("SUSPENDED", "Denied"))
                                 .status())
                 .isEqualTo(403);
+        String tenants = "/api/v1/platform/tenants";
+        String root = resource(tenant);
+        String audit = "/api/v1/platform/audit-logs";
+        UUID session = UUID.randomUUID();
+        for (String path : List.of(tenants, tenants + "/metrics", root, root + "/audit-logs",
+                root + "/support-sessions", audit, audit + "/" + UUID.randomUUID())) {
+            assertThat(call(AUTH.getLast(), "GET", path, staffToken, null).status()).as(path).isEqualTo(403);
+        }
+        for (String path : List.of(root + "/status", root + "/subscription", root + "/support-access")) {
+            String method = path.endsWith("support-access") ? "POST" : "PUT";
+            assertThat(call(AUTH.getLast(), method, path, staffToken, Map.of()).status()).as(path).isEqualTo(403);
+        }
+        for (String prefix : List.of(tenants, root)) {
+            String path = prefix + "/support-sessions/" + session;
+            assertThat(call(AUTH.getLast(), "DELETE", path, staffToken, null).status()).as(path).isEqualTo(403);
+        }
         assertThat(audits(tenant, "TENANT_LOCK_PREPARED")).isZero();
     }
 

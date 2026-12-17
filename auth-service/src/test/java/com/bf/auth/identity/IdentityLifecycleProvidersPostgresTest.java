@@ -996,7 +996,7 @@ class IdentityLifecycleProvidersPostgresTest {
         assertThat(ownRead.body().path("data").path("branchId").asText())
                 .isEqualTo(first.branch().toString());
         var denied = staffApprovalRead(firstToken, foreign, forged);
-        assertThat(denied.status()).isBetween(400, 499).isNotEqualTo(429);
+        assertThat(denied.status()).isEqualTo(403);
         assertThat(
                         denied.body().path("data").isNull()
                                 || denied.body().path("data").isMissingNode())

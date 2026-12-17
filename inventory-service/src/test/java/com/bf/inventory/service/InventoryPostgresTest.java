@@ -1,6 +1,7 @@
 package com.bf.inventory.service;
 
 import java.util.Map;
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -43,6 +44,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.util.zip.ZipInputStream;
+import java.io.ByteArrayInputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -3512,9 +3515,18 @@ class InventoryPostgresTest {
     }
 
     @Test
-    void quantityPolicyHttpEndpointsPersistRealApprovalWithoutActivatingStock() throws Exception {
+    void quantityPolicyHttpEndpointsPersistRealApprovalWithoutActivatingStock(
+            @org.junit.jupiter.api.io.TempDir Path directory) throws Exception {
         var i = create();
         UUID foreign = UUID.randomUUID();
+        var recipes = com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        var recipeId = UUID.randomUUID();
+        recipes.createContext("/internal/recipes/production/" + recipeId, exchange -> {
+            boolean scoped = foreign.toString().equals(exchange.getRequestHeaders().getFirst("X-Tenant-Id"));
+            exchange.sendResponseHeaders(scoped ? 404 : 500, -1);
+            exchange.close();
+        });
+        recipes.start();
         try (var app =
                         new SpringApplicationBuilder(InventoryServiceApplication.class)
                                 .run(
@@ -3525,6 +3537,11 @@ class InventoryPostgresTest {
                                         "--spring.datasource.username=" + role,
                                         "--spring.datasource.password=" + runtime.getPassword(),
                                         "--spring.datasource.hikari.schema=" + schema,
+                                        "--inventory.cashflow-secret=qa-transport",
+                                        "--services.cashflow.url=http://127.0.0.1:1",
+                                        "--services.recipe.url=http://127.0.0.1:" + recipes.getAddress().getPort(),
+                                        "--INVENTORY_RECIPE_SECRET=qa-quantity-read",
+                                        "--inventory.attachments.directory=" + directory,
                                         "--inventory.internal-secret=qa-quantity-http",
                                         "--inventory.recipe-secret=qa-quantity-read",
                                         "--security.internal.secret-key=qa-quantity-http",
@@ -3605,70 +3622,37 @@ class InventoryPostgresTest {
             var batch = draft(i, semi());
             String base = "http://127.0.0.1:" + port + "/api/v1/";
             String policy = "inventory/consumption-policies/" + id;
-            var stock = stocktake();
-            for (String path : List.of(
-                    "ingredients/" + i.ingredientId(),
-                    "stock-balances/" + i.ingredientId(),
-                    "stock-receipts/" + receipt.receiptId(),
-                    "stock-receipts/" + receipt.receiptId() + "/quote",
-                    "inventory/production-batches/" + batch.batchId(),
-                    "inventory/stocktakes/" + stock.stocktakeId(),
-                    policy)) {
-                var allowed = client.send(request.apply(base + path).GET().build(), HttpResponse.BodyHandlers.ofString());
-                assertThat(allowed.statusCode()).as("owner %s", path).isEqualTo(200);
-                var denied = client.send(request.apply(base + path)
-                        .setHeader("X-Tenant-Id", foreign.toString()).GET().build(), HttpResponse.BodyHandlers.ofString());
-                assertThat(denied.statusCode()).as("foreign %s", path).isIn(403, 404);
-                assertThat(denied.body()).doesNotContain(owner.tenantId().toString(), owner.userId().toString());
-            }
-            String stockPath = "inventory/stocktakes/" + stock.stocktakeId();
-            String receiptPath = "stock-receipts/" + receipt.receiptId();
-            String ingredientPath = "ingredients/" + i.ingredientId();
-            var review = StocktakeModels.ReviewInput.defaults();
-            record Attempt(String method, String path, Object input) {}
-
-            var attempts = new ArrayList<Attempt>();
-            for (String command : List.of("cancel", "reject", "recount", "submit")) {
-                attempts.add(new Attempt("POST", stockPath + "/" + command, new StocktakeModels.Action("QA")));
-            }
-            attempts.add(new Attempt("GET", stockPath + "/review", null));
-            attempts.add(new Attempt("POST", stockPath + "/review", review));
-            attempts.add(new Attempt("POST", stockPath + "/approve", new StocktakeModels.Approve("QA", "QA", review)));
-            attempts.add(new Attempt("PUT", stockPath + "/details/" + stock.details().getFirst().detailId(),
-                    new StocktakeModels.Count(List.of(), StocktakeModels.Reason.COUNT_ERROR)));
-            attempts.add(new Attempt("PUT", receiptPath, input(i.ingredientId(), "1", "10", "PAID", null)));
-            attempts.add(new Attempt("POST", receiptPath + "/copy", null));
-            attempts.add(new Attempt("POST", receiptPath + "/confirm", new PurchaseModels.Confirm(UUID.randomUUID(), true, null)));
-            attempts.add(new Attempt("PATCH", ingredientPath, Map.of("isActive", false)));
-            attempts.add(new Attempt("PUT", ingredientPath + "/barcode", Map.of("barcode", "1234567890128")));
-            attempts.add(new Attempt("DELETE", "inventory/production-batches/" + batch.batchId(), null));
-            for (String path : List.of("stock-movements", "stock-movements/export")) {
-                attempts.add(new Attempt("GET", path + "?ingredientId=" + i.ingredientId(), null));
-            }
-            for (var attempt : attempts) {
-                var payload = attempt.input() == null ? HttpRequest.BodyPublishers.noBody()
-                        : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(attempt.input()));
-                var denied = client.send(request.apply(base + attempt.path())
-                        .setHeader("X-Tenant-Id", foreign.toString())
-                        .header("If-Match", "\"0\"")
-                        .header("Idempotency-Key", UUID.randomUUID().toString())
-                        .method(attempt.method(), payload).build(), HttpResponse.BodyHandlers.ofString());
-                assertThat(denied.statusCode()).as("%s %s", attempt.method(), attempt.path()).isIn(403, 404);
-            }
-            for (String path : List.of("ingredients", "stock-balances", "stock-receipts", "inventory/stocktakes")) {
-                var visible = client.send(request.apply(base + path).GET().build(), HttpResponse.BodyHandlers.ofString());
-                var hidden = client.send(request.apply(base + path).setHeader("X-Tenant-Id", foreign.toString())
-                        .GET().build(), HttpResponse.BodyHandlers.ofString());
-                var key = switch (path) {
-                    case "stock-receipts" -> receipt.receiptId();
-                    case "inventory/stocktakes" -> stock.stocktakeId();
-                    default -> i.ingredientId();
-                };
-                assertThat(visible.statusCode()).as(path).isEqualTo(200);
-                assertThat(visible.body()).as(path).contains(key.toString());
-                assertThat(hidden.statusCode()).as(path).isEqualTo(200);
-                assertThat(hidden.body()).as(path).doesNotContain(key.toString(), owner.tenantId().toString());
-            }
+            var foreignSettings = request.apply(base + "inventory/receipt-settings")
+                    .setHeader("X-Tenant-Id", foreign.toString()).GET().build();
+            var before = client.send(foreignSettings, HttpResponse.BodyHandlers.ofString());
+            assertThat(before.statusCode()).isEqualTo(200);
+            var update = client.send(request.apply(base + "inventory/receipt-settings")
+                    .PUT(HttpRequest.BodyPublishers.ofString("{\"warningPercent\":12,\"approvalPercent\":45}"))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(update.statusCode()).as("settings change").isEqualTo(200);
+            var after = client.send(foreignSettings, HttpResponse.BodyHandlers.ofString());
+            assertThat(json.readTree(after.body()).path("data")).isEqualTo(json.readTree(before.body()).path("data"));
+            assertThat(json.readTree(update.body()).path("data")).isNotEqualTo(json.readTree(after.body()).path("data"));
+            var supplier = client.send(request.apply(base + "suppliers")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"QA Supplier\"}")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(supplier.statusCode()).as("supplier create").isIn(200, 201);
+            var supplierId = UUID.fromString(json.readTree(supplier.body()).at("/data/supplierId").asText());
+            byte[] image = Base64.getDecoder().decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1sAAAAASUVORK5CYII=");
+            var uploaded = client.send(request.apply(base + "inventory/attachments")
+                    .setHeader("Content-Type", "multipart/form-data; boundary=us19")
+                    .POST(HttpRequest.BodyPublishers.ofByteArrays(List.of(
+                            ("--us19\r\nContent-Disposition: form-data; name=\"file\"; filename=\"qa.png\"\r\n"
+                                    + "Content-Type: image/png\r\n\r\n").getBytes(UTF_8),
+                            image, "\r\n--us19--\r\n".getBytes(UTF_8)))).build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(uploaded.statusCode()).as("file upload").isEqualTo(200);
+            var file = UUID.fromString(json.readTree(uploaded.body()).at("/data/attachmentId").asText());
+            assertThat(directory.resolve(owner.tenantId().toString()).resolve(file + ".bin")).hasBinaryContent(image);
+            String fileUrl = base + "inventory/attachments/" + file;
+            var download = client.send(request.apply(fileUrl).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(download.statusCode()).isEqualTo(200);
+            assertThat(download.body()).isEqualTo(image);
             var opening = client.send(request.apply(base + "ingredients/" + i.ingredientId() + "/opening-stock")
                     .setHeader("X-Tenant-Id", foreign.toString())
                     .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of(
@@ -3715,18 +3699,167 @@ class InventoryPostgresTest {
                     .isEqualTo("APPROVED");
             assertThat(json.readTree(approved.body()).at("/data/approvedBy").asText())
                     .isEqualTo(owner.userId().toString());
+            tx.execute(
+                    s -> {
+                        new InventoryRepository(jdbc).scope(owner);
+                        assertThat(
+                                        jdbc.queryForObject(
+                                                "select count(*) from stock_movements where tenant_id=?",
+                                                Long.class,
+                                                owner.tenantId()))
+                                .isZero();
+                        return null;
+                    });
+            var raw = create();
+            var output = semi();
+            opening(raw);
+            var document = post(draft(raw, output), productionInput(raw, "1000", Instant.now().minusSeconds(7200), 60, "0"));
+            var lot = tx.execute(s -> production().lots(owner, output.ingredientId())).getFirst();
+            var purchase = confirm(purchases(), tx.execute(s -> purchases().create(owner, UUID.randomUUID(),
+                    input(raw.ingredientId(), "1", "10", "PAID", null))), false);
+            var outbox = new ReceiptOutbox(new InventoryRepository(jdbc));
+            var event = tx.execute(s -> outbox.events(owner, "PENDING")).stream()
+                    .filter(e -> e.receiptId().equals(purchase.receiptId())).findFirst().orElseThrow().eventId();
+            for (String route : List.of("stock-receipts/outbox/dispatch", "inventory/production-costs/reconcile")) {
+                var result = client.send(request.apply(base + route).setHeader("X-Tenant-Id", foreign.toString())
+                        .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+                assertThat(result.statusCode()).as(route).isEqualTo(200);
+                assertThat(json.readTree(result.body()).path("data").asInt(-1)).as(route).isZero();
+            }
+            for (String route : List.of("inventory/production-deficits", "stock-receipts/drawers", "inventory/owner-activity")) {
+                var result = client.send(request.apply(base + route).setHeader("X-Tenant-Id", foreign.toString())
+                        .GET().build(), HttpResponse.BodyHandlers.ofString());
+                assertThat(result.statusCode()).as(route).isEqualTo(200);
+                var rows = json.readTree(result.body()).path("data");
+                if (rows.isObject()) {
+                    rows = rows.path("entries");
+                }
+                assertThat(rows.isArray() && rows.isEmpty()).as(route).isTrue();
+            }
+            for (var tenant : List.of(owner.tenantId(), foreign)) {
+                var export = client.send(request.apply(base + "stock-balances/export")
+                        .setHeader("X-Tenant-Id", tenant.toString()).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+                assertThat(export.statusCode()).isEqualTo(200);
+                boolean found = false;
+                try (var zip = new ZipInputStream(new ByteArrayInputStream(export.body()))) {
+                    while (zip.getNextEntry() != null) {
+                        found |= new String(zip.readAllBytes(), UTF_8).contains(i.ingredientCode());
+                    }
+                }
+                assertThat(found).isEqualTo(tenant.equals(owner.tenantId()));
+            }
+            var stock = stocktake();
+            for (String path : List.of(
+                    "ingredients/" + i.ingredientId(),
+                    "stock-balances/" + i.ingredientId(),
+                    "stock-receipts/" + receipt.receiptId(),
+                    "stock-receipts/" + receipt.receiptId() + "/quote",
+                    "inventory/processing-documents/" + document.documentId(),
+                    "inventory/production-lots?ingredientId=" + output.ingredientId(),
+                    "inventory/production-batches/" + batch.batchId(),
+                    "inventory/stocktakes/" + stock.stocktakeId(),
+                    policy)) {
+                var allowed = client.send(request.apply(base + path).GET().build(), HttpResponse.BodyHandlers.ofString());
+                assertThat(allowed.statusCode()).as("owner %s", path).isEqualTo(200);
+                var denied = client.send(request.apply(base + path)
+                        .setHeader("X-Tenant-Id", foreign.toString()).GET().build(), HttpResponse.BodyHandlers.ofString());
+                assertThat(denied.statusCode()).as("foreign %s", path).isIn(403, 404);
+                assertThat(denied.body()).doesNotContain(owner.tenantId().toString(), owner.userId().toString());
+            }
+            String stockPath = "inventory/stocktakes/" + stock.stocktakeId();
+            String receiptPath = "stock-receipts/" + receipt.receiptId();
+            String ingredientPath = "ingredients/" + i.ingredientId();
+            var review = StocktakeModels.ReviewInput.defaults();
+            record Attempt(String method, String path, Object input) {}
+
+            var attempts = new ArrayList<Attempt>();
+            attempts.add(new Attempt("POST", "inventory/production-batches",
+                    new ProductionModels.DraftInput(UUID.randomUUID(), recipeId, BigDecimal.ONE)));
+            attempts.add(new Attempt("POST", "stock-receipts/outbox/" + event + "/replay", null));
+            attempts.add(new Attempt("POST", "inventory/production-deficits/reconcile?ingredientId=" + output.ingredientId(), null));
+            attempts.add(new Attempt("POST", "inventory/production-lots/" + lot.lotId() + "/waste",
+                    new ProductionModels.Waste(UUID.randomUUID(), new BigDecimal("1000"), "EXPIRED")));
+            for (String command : List.of("cancel", "reject", "recount", "submit")) {
+                attempts.add(new Attempt("POST", stockPath + "/" + command, new StocktakeModels.Action("QA")));
+            }
+            attempts.add(new Attempt("GET", stockPath + "/review", null));
+            attempts.add(new Attempt("POST", stockPath + "/review", review));
+            attempts.add(new Attempt("POST", stockPath + "/approve", new StocktakeModels.Approve("QA", "QA", review)));
+            attempts.add(new Attempt("PUT", stockPath + "/details/" + stock.details().getFirst().detailId(),
+                    new StocktakeModels.Count(List.of(), StocktakeModels.Reason.COUNT_ERROR)));
+            attempts.add(new Attempt("PUT", receiptPath, input(i.ingredientId(), "1", "10", "PAID", null)));
+            attempts.add(new Attempt("POST", receiptPath + "/copy", null));
+            attempts.add(new Attempt("POST", receiptPath + "/confirm", new PurchaseModels.Confirm(UUID.randomUUID(), true, null)));
+            attempts.add(new Attempt("PATCH", ingredientPath, Map.of("isActive", false)));
+            attempts.add(new Attempt("PUT", ingredientPath + "/barcode", Map.of("barcode", "1234567890128")));
+            attempts.add(new Attempt("DELETE", "inventory/production-batches/" + batch.batchId(), null));
+            for (String path : List.of("stock-movements", "stock-movements/export")) {
+                attempts.add(new Attempt("GET", path + "?ingredientId=" + i.ingredientId(), null));
+            }
+            attempts.add(new Attempt("GET", "inventory/attachments/" + file, null));
+            attempts.add(new Attempt("GET", "suppliers/" + supplierId + "/debt", null));
+            var adjustment = Map.of("replacementReceiptId", UUID.randomUUID(), "reason", "QA");
+            attempts.add(new Attempt("POST", receiptPath + "/adjustment-quote", adjustment));
+            attempts.add(new Attempt("POST", receiptPath + "/adjust", Map.of("replacementReceiptId",
+                    adjustment.get("replacementReceiptId"), "reason", "QA", "confirmKey", UUID.randomUUID(),
+                    "approvalId", UUID.randomUUID(), "acknowledgeWarnings", true)));
+            attempts.add(new Attempt("POST", "stock-receipts", input(i.ingredientId(), "1", "10", "PAID", null)));
+            String production = "inventory/production-batches/" + batch.batchId();
+            attempts.add(new Attempt("POST", production + "/confirm", productionInput(i, "1000", Instant.now(), 60, "0")));
+            attempts.add(new Attempt("POST", production + "/reverse", new ProductionModels.Reversal(UUID.randomUUID(), "QA")));
+            attempts.add(new Attempt("POST", "inventory/consumption-policies",
+                    policyInput(i.ingredientId(), "1", "1000", QuantityPolicyModels.UsageRule.DIVISIBLE)));
+            var errors = new ArrayList<String>();
+            for (var attempt : attempts) {
+                var payload = attempt.input() == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(attempt.input()));
+                var denied = client.send(request.apply(base + attempt.path())
+                        .setHeader("X-Tenant-Id", foreign.toString())
+                        .header("If-Match", "\"0\"")
+                        .header("Idempotency-Key", UUID.randomUUID().toString())
+                        .method(attempt.method(), payload).build(), HttpResponse.BodyHandlers.ofString());
+                if (denied.statusCode() != 403 && denied.statusCode() != 404) {
+                    errors.add(attempt.method() + " " + attempt.path() + " " + denied.statusCode());
+                }
+            }
+            for (String path : List.of("ingredients", "stock-balances", "stock-receipts", "inventory/stocktakes",
+                    "stock-receipts/outbox?status=PENDING", "suppliers", "ingredients/lookup?q=" + i.ingredientCode())) {
+                var visible = client.send(request.apply(base + path).GET().build(), HttpResponse.BodyHandlers.ofString());
+                var hidden = client.send(request.apply(base + path).setHeader("X-Tenant-Id", foreign.toString())
+                        .GET().build(), HttpResponse.BodyHandlers.ofString());
+                var key = switch (path) {
+                    case "stock-receipts/outbox?status=PENDING" -> event;
+                    case "suppliers" -> supplierId;
+                    case "stock-receipts" -> receipt.receiptId();
+                    case "inventory/stocktakes" -> stock.stocktakeId();
+                    default -> i.ingredientId();
+                };
+                assertThat(visible.statusCode()).as(path).isEqualTo(200);
+                assertThat(visible.body()).as(path).contains(key.toString());
+                assertThat(hidden.statusCode()).as(path).isEqualTo(200);
+                assertThat(hidden.body()).as(path).doesNotContain(key.toString(), owner.tenantId().toString());
+            }
+            var sameCode = new CreateIngredient(i.ingredientCode(), "Foreign tea", "g", null, null,
+                    BigDecimal.ZERO, List.of(new Unit("kg", new BigDecimal("1000"))), false);
+            var otherIngredient = client.send(request.apply(base + "ingredients")
+                    .setHeader("X-Tenant-Id", foreign.toString())
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(sameCode))).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(otherIngredient.statusCode()).as("foreign create").isEqualTo(201);
+            var foreignId = json.readTree(otherIngredient.body()).at("/data/ingredientId").asText();
+            assertThat(foreignId).isNotBlank().isNotEqualTo(i.ingredientId().toString());
+            var snapshot = client.send(request.apply(base + "inventory/stocktakes")
+                    .setHeader("X-Tenant-Id", foreign.toString()).header("Idempotency-Key", UUID.randomUUID().toString())
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(
+                            new StocktakeModels.Create(StocktakeModels.Scope.ALL, null)))).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(snapshot.statusCode()).as("foreign count").isEqualTo(201);
+            assertThat(snapshot.body()).contains(foreignId).doesNotContain(i.ingredientId().toString(), stock.stocktakeId().toString());
+            assertThat(errors).isEmpty();
+        } finally {
+            recipes.stop(0);
         }
-        tx.execute(
-                s -> {
-                    new InventoryRepository(jdbc).scope(owner);
-                    assertThat(
-                                    jdbc.queryForObject(
-                                            "select count(*) from stock_movements where tenant_id=?",
-                                            Long.class,
-                                            owner.tenantId()))
-                            .isZero();
-                    return null;
-                });
+
     }
 
     @Test

@@ -96,13 +96,15 @@ class PlatformSecurityIntegrationTest {
     @MockitoBean
     private PlatformAuthService platformAuthService;
 
+    private final String auditDetail = "/api/v1/platform/audit-logs/" + UUID.randomUUID();
+
     @BeforeEach
     void setUp() {
         // Real filters, RSA and RBAC remain active. PostgreSQL authority has its own
         // actual-provider suite; this double binds each decision to the exact request.
         when(authority.verify(anyString(),anyString(),anyString(),anyString())).thenAnswer(call -> {
             String token=call.getArgument(0),method=call.getArgument(1),path=call.getArgument(2),profile=call.getArgument(3);
-            if(!issued.contains(token) || !"GET".equals(method) || !Set.of("/api/v1/platform/tenants","/api/v1/platform/audit-logs").contains(path) || !"AUTH".equals(profile)) throw new RevocationOperationException(401);
+            if(!issued.contains(token) || !"GET".equals(method) || !Set.of("/api/v1/platform/tenants","/api/v1/platform/audit-logs",auditDetail).contains(path) || !"AUTH".equals(profile)) throw new RevocationOperationException(401);
             return new AccessVerificationService.Decision(AccessVerificationService.digest(token),
                     AccessVerificationService.digest(method+"\n"+path+"\n"+profile),1000);
         });
@@ -200,6 +202,15 @@ class PlatformSecurityIntegrationTest {
     @DisplayName("Security 6: Chặn role OWNER gọi /api/v1/platform/audit-logs -> HTTP 403 Forbidden")
     void getAuditLogs_OwnerRole_Returns403() throws Exception {
         mockMvc.perform(get("/api/v1/platform/audit-logs")
+                        .header(InternalAuthFilter.USER_ID_HEADER, actor.toString())
+                        .header(InternalAuthFilter.USER_ROLE_HEADER, "OWNER")
+                        .header("Authorization", bearer("OWNER"))
+                        .header(InternalAuthFilter.INTERNAL_SECRET_HEADER, INTERNAL_SECRET)
+                        .contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.code").value(403));
+        mockMvc.perform(get(auditDetail)
                         .header(InternalAuthFilter.USER_ID_HEADER, actor.toString())
                         .header(InternalAuthFilter.USER_ROLE_HEADER, "OWNER")
                         .header("Authorization", bearer("OWNER"))

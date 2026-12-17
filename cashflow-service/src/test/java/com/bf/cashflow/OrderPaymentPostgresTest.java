@@ -123,7 +123,7 @@ class OrderPaymentPostgresTest {
         startWithCounterProviders("");
     }
 
-    static void startWithCounterProviders(String urlBase) {
+    static void startWithCounterProviders(String urlBase, String... options) {
         String url = System.getenv("CASHFLOW_TEST_JDBC_URL"),
                 user = System.getenv("CASHFLOW_TEST_DB_USER"),
                 password = System.getenv("CASHFLOW_TEST_DB_PASSWORD");
@@ -178,6 +178,7 @@ class OrderPaymentPostgresTest {
         app =
                 new SpringApplicationBuilder(
                                 CashflowServiceApplication.class, EvidenceConfiguration.class)
+                        .properties(options)
                         .run(
                                 "--server.port=0",
                                 "--spring.datasource.url=" + url + "?currentSchema=" + schema,
