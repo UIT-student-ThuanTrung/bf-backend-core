@@ -364,8 +364,21 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
-    void tableReservationsProtectArrivalsAndPurgeContactsInBranchScope() {
+    void tableReservationsProtectArrivalsAndPurgeContactsInBranchScope() throws Exception {
         var bookings = app.getBean(TableReservations.class);
+        owners.currentCounter = owners.activeCounter = UUID.randomUUID();
+        var guestTable = UUID.randomUUID();
+        var dish = Map.of("variant", UUID.randomUUID(), "name", "Private dish", "price", 100, "groups", List.of());
+        var menu = Map.of("tableId", guestTable, "shiftId", shift, "dishes", List.of(dish));
+        var invite = orderHttp("guest-tables", 0, "invite", menu, scope, "POST");
+        assertThat(invite.statusCode()).isEqualTo(200);
+        String accept = "guest-tables/" + json.readTree(invite.body()).at("/data/orderId").asText() + "/accept";
+        var cashier = new OrderScope(UUID.randomUUID(), branch, UUID.randomUUID(), OrderScope.Role.CASHIER);
+        var rejected = orderHttp(accept, 0, "foreign-accept", null, cashier, "POST");
+        assertThat(rejected.statusCode()).isEqualTo(404);
+        assertThat(rejected.body()).doesNotContain("Private dish");
+        assertThat(orderHttp(accept, 0, "accept", null, scope, "POST").statusCode()).isEqualTo(200);
+        owners.currentCounter = owners.activeCounter = null;
         var table = UUID.randomUUID();
         var now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         var manager = role(OrderScope.Role.MANAGER);
@@ -378,6 +391,26 @@ class OrderBusinessPostgresTest {
         var held = as(waiter, () -> bookings.reserve(request));
         assertThat(held.holding()).isTrue();
         assertThat(as(waiter, () -> bookings.reserve(request))).isEqualTo(held);
+        var foreign = new OrderScope(UUID.randomUUID(), branch, UUID.randomUUID(), OrderScope.Role.WAITER);
+        String path = "reservations/" + held.reservationId();
+        for (String method : List.of("GET", "DELETE")) {
+            var denied = orderHttp(path, 0, UUID.randomUUID().toString(), null, foreign, method);
+            assertThat(denied.statusCode()).as(method).isIn(403, 404);
+            assertThat(denied.body()).doesNotContain("QA guest", "0900000000");
+        }
+        var visible = orderHttp(path, 0, "get-owned", null, waiter, "GET");
+        assertThat(visible.statusCode()).isEqualTo(200);
+        assertThat(visible.body()).contains("QA guest");
+        var list = orderHttp("reservations", 0, "list-foreign", null, foreign, "GET");
+        assertThat(list.statusCode()).isEqualTo(200);
+        assertThat(list.body()).doesNotContain(held.reservationId().toString(), "QA guest");
+        var second = new OrderScope(foreign.tenantId(), branch, foreign.userId(), OrderScope.Role.MANAGER);
+        var settings = orderHttp("reservations/window", 0, "other-window",
+                new TableReservations.ReservationWindow(5, 10), second, "PUT");
+        assertThat(settings.statusCode()).isEqualTo(200);
+        var original = orderHttp("reservations/window", 0, "window", null, manager, "GET");
+        assertThat(original.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(original.body()).path("data")).isEqualTo(json.valueToTree(config));
         var other = new OrderScope(tenant, UUID.randomUUID(), actor, OrderScope.Role.WAITER);
         assertThat(as(other, bookings::list)).isEmpty();
         assertThatThrownBy(() -> as(other, () -> bookings.detail(held.reservationId())))
@@ -759,6 +792,16 @@ class OrderBusinessPostgresTest {
         var order = sent.order();
         var line = order.items().getFirst().orderItemId();
         var paid = settledQrOrder("isolated-credit").order();
+        var date = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
+        String report = "sales-report?from=" + date + "&to=" + date;
+        var sales = orderHttp(report, 0, "sales", null, role(OrderScope.Role.OWNER), "GET");
+        assertThat(sales.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(sales.body()).at("/data/rows").size()).isPositive();
+        var outsiderOwner = new OrderScope(UUID.randomUUID(), branch, actor, OrderScope.Role.OWNER);
+        var hidden = orderHttp(report, 0, "sales", null, outsiderOwner, "GET");
+        assertThat(hidden.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(hidden.body()).at("/data/rows").size()).isZero();
+        assertThat(hidden.body()).doesNotContain(tenant.toString(), "isolated-credit");
         var operations = count("order_operations");
         var events = count("order_outbox");
         for (var outsider : List.of(
@@ -776,6 +819,9 @@ class OrderBusinessPostgresTest {
                     new Attempt("GET", "contact", null),
                     new Attempt("GET", "contact/window", null),
                     new Attempt("GET", "demo-discounts", null),
+                    new Attempt("POST", "demo-discounts", Map.of("lineDiscounts", List.of())),
+                    new Attempt("POST", "discount-approval", Map.of("discount", Map.of("lineDiscounts", List.of()),
+                            "approverId", UUID.randomUUID(), "pin", "1234")),
                     new Attempt("GET", "discount-approvers", null),
                     new Attempt("GET", "print/receipt", null),
                     new Attempt("GET", "print/pre-bill", null),
@@ -1287,9 +1333,13 @@ class OrderBusinessPostgresTest {
 
     static HttpResponse<String> lifecycleHttp(UUID id, String action, int version, String key,
                                                Object body, OrderScope identity, String method) throws Exception {
+        return orderHttp(id + (action.isEmpty() ? "" : "/" + action), version, key, body, identity, method);
+    }
+
+    static HttpResponse<String> orderHttp(String path, int version, String key, Object body,
+                                          OrderScope identity, String method) throws Exception {
         int port = app.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
-        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
-                        + "/api/v1/orders/" + id + (action.isEmpty() ? "" : "/" + action)))
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/orders/" + path))
                 .timeout(Duration.ofSeconds(10))
                 .header("X-Internal-Secret", "qa-business-gateway")
                 .header("X-Tenant-Id", identity.tenantId().toString())
@@ -2192,7 +2242,7 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
-    void takeawayNumbersContinueAcrossShiftsAndNeverTouchTable() {
+    void takeawayNumbersContinueAcrossShiftsAndNeverTouchTable() throws Exception {
         var first = takeaway(shift);
         var second = takeaway(UUID.randomUUID());
         assertThat(first.order().queueNo()).isEqualTo("001");
@@ -2200,6 +2250,13 @@ class OrderBusinessPostgresTest {
         owners.currentCounter = owners.activeCounter = UUID.randomUUID();
         var queue = as(scope, service::takeawayQueue);
         assertThat(queue).extracting(row -> row.queueNo()).containsExactly("001", "002");
+        var outsider = new OrderScope(UUID.randomUUID(), branch, actor, scope.role());
+        var hidden = orderHttp("takeaway-queue", 0, "queue", null, outsider, "GET");
+        assertThat(hidden.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(hidden.body()).path("data").size()).isZero();
+        var visible = orderHttp("takeaway-queue", 0, "queue", null, scope, "GET");
+        assertThat(visible.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(visible.body()).path("data").size()).isEqualTo(2);
         assertThat(as(role(OrderScope.Role.OWNER), service::takeawayQueue)).isEmpty();
         assertThatThrownBy(() -> as(role(OrderScope.Role.WAITER), service::takeawayQueue))
                 .hasMessage("FORBIDDEN");

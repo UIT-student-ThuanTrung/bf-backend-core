@@ -2,52 +2,98 @@ package com.bf.order.api;
 
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.BaseGlobalExceptionHandler;
-import java.util.Map;
+import com.bf.order.domain.OrderFailure;
+
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+
+import java.util.Map;
 
 @RestControllerAdvice
 public class OrderExceptionHandler extends BaseGlobalExceptionHandler {
-    @ExceptionHandler(com.bf.order.domain.OrderFailure.class)
-    ResponseEntity<ApiResponse<Void>> business(com.bf.order.domain.OrderFailure ex) {
-        return ResponseEntity.status(ex.status()).body(ApiResponse.error(ex.status(), "Order request rejected", Map.of("errorCode", ex.code())));
+    @ExceptionHandler(OrderFailure.class)
+    ResponseEntity<ApiResponse<Void>> business(OrderFailure ex) {
+        if (ex.status() == 403 || ex.status() == 404) {
+            LoggerFactory.getLogger(OrderExceptionHandler.class)
+                    .warn("Order resource not visible in current scope, status={}", ex.status());
+        }
+        return ResponseEntity.status(ex.status())
+                .body(
+                        ApiResponse.error(
+                                ex.status(),
+                                "Order request rejected",
+                                Map.of("errorCode", ex.code())));
     }
+
     @Override
-    @ExceptionHandler(org.springframework.web.bind.MethodArgumentNotValidException.class)
-    public ResponseEntity<ApiResponse<Void>> handleValidationExceptions(org.springframework.web.bind.MethodArgumentNotValidException ex) {
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ResponseEntity<ApiResponse<Void>> handleValidationExceptions(
+            MethodArgumentNotValidException ex) {
         return invalid();
     }
+
     @Override
-    @ExceptionHandler(org.springframework.web.bind.MissingRequestHeaderException.class)
-    public ResponseEntity<ApiResponse<Void>> handleMissingRequestHeader(org.springframework.web.bind.MissingRequestHeaderException ex) {
+    @ExceptionHandler(MissingRequestHeaderException.class)
+    public ResponseEntity<ApiResponse<Void>> handleMissingRequestHeader(
+            MissingRequestHeaderException ex) {
         return invalid();
     }
+
     @Override
-    @ExceptionHandler(org.springframework.http.converter.HttpMessageNotReadableException.class)
-    public ResponseEntity<ApiResponse<Void>> handleHttpMessageNotReadable(org.springframework.http.converter.HttpMessageNotReadableException ex) {
+    @ExceptionHandler(HttpMessageNotReadableException.class)
+    public ResponseEntity<ApiResponse<Void>> handleHttpMessageNotReadable(
+            HttpMessageNotReadableException ex) {
         return invalid();
     }
+
     @Override
-    @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
-    public ResponseEntity<ApiResponse<Void>> handleTypeMismatch(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException ex) {
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ApiResponse<Void>> handleTypeMismatch(
+            MethodArgumentTypeMismatchException ex) {
         return invalid();
     }
+
     private ResponseEntity<ApiResponse<Void>> invalid() {
-        return ResponseEntity.badRequest().body(ApiResponse.error(400, "Invalid request", Map.of("errorCode", "INVALID_REQUEST")));
+        return ResponseEntity.badRequest()
+                .body(
+                        ApiResponse.error(
+                                400, "Invalid request", Map.of("errorCode", "INVALID_REQUEST")));
     }
-    @ExceptionHandler(org.springframework.dao.DataAccessException.class)
-    ResponseEntity<ApiResponse<Void>> persistence(org.springframework.dao.DataAccessException ex) {
-        org.slf4j.LoggerFactory.getLogger(OrderExceptionHandler.class).error("Persistence error: {}", ex.getMessage(), ex);
-        return ResponseEntity.status(503).body(ApiResponse.error(503, "Order persistence unavailable", Map.of("errorCode", "PERSISTENCE_UNAVAILABLE")));
+
+    @ExceptionHandler(DataAccessException.class)
+    ResponseEntity<ApiResponse<Void>> persistence(DataAccessException ex) {
+        LoggerFactory.getLogger(OrderExceptionHandler.class)
+                .error("Persistence error: {}", ex.getMessage(), ex);
+        return ResponseEntity.status(503)
+                .body(
+                        ApiResponse.error(
+                                503,
+                                "Order persistence unavailable",
+                                Map.of("errorCode", "PERSISTENCE_UNAVAILABLE")));
     }
+
     @Override
-    @ExceptionHandler(org.springframework.dao.DataIntegrityViolationException.class)
-    public ResponseEntity<ApiResponse<Void>> handleDataIntegrityViolation(org.springframework.dao.DataIntegrityViolationException ex) {
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiResponse<Void>> handleDataIntegrityViolation(
+            DataIntegrityViolationException ex) {
         return persistence(ex);
     }
+
     @ExceptionHandler(OrderResourceAccess.OrderResourceMissing.class)
     ResponseEntity<ApiResponse<Void>> missing() {
-        return ResponseEntity.status(404).body(ApiResponse.error(404, "Resource not found", Map.of("errorCode", "RESOURCE_NOT_FOUND")));
+        return ResponseEntity.status(404)
+                .body(
+                        ApiResponse.error(
+                                404,
+                                "Resource not found",
+                                Map.of("errorCode", "RESOURCE_NOT_FOUND")));
     }
 }
