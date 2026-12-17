@@ -233,6 +233,22 @@ class BranchContextProvidersPostgresTest {
         assertThat(claims.getStringClaim("tenant_id")).isEqualTo(owner.actor().tenant().toString());
         assertThat(claims.getSubject()).isEqualTo(owner.actor().user().toString());
         verifyTakeawayPolicy(owner, target, token);
+        String path = "/api/v1/auth/branches/current/takeaway-policy";
+        var invisible = call(AUTH.getFirst(), "GET", path, foreignOwner.token(), null, Map.of());
+        assertThat(invisible.status()).isEqualTo(404);
+        assertThat(invisible.body().toString()).doesNotContain(target.toString());
+        var permissions = "/api/v1/auth/role-permissions";
+        var baseline = call(AUTH.getFirst(), "GET", permissions, foreignOwner.token(), null, Map.of());
+        assertThat(baseline.status()).isEqualTo(200);
+        assertThat(baseline.data().path("tenantId").asText()).isEqualTo(foreignOwner.actor().tenant().toString());
+        var change = Map.of("role", "CASHIER", "permission", "CANCEL_ITEM", "allowed", false);
+        var updated = call(AUTH.getLast(), "PUT", permissions, token, change, Map.of());
+        assertThat(updated.status()).isEqualTo(200);
+        assertThat(updated.data().path("tenantId").asText()).isEqualTo(owner.actor().tenant().toString());
+        assertThat(updated.data().path("settings")).isNotEqualTo(baseline.data().path("settings"));
+        var unaffected = call(AUTH.getLast(), "GET", permissions, foreignOwner.token(), null, Map.of());
+        assertThat(unaffected.status()).isEqualTo(200);
+        assertThat(unaffected.data()).isEqualTo(baseline.data());
         assertThat(list(AUTH.getLast(), token).data().path("currentBranchId").asText())
                 .isEqualTo(target.toString());
         assertThat(
