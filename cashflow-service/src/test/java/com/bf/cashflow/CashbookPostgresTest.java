@@ -659,6 +659,17 @@ class CashbookPostgresTest {
         data(counter("first", Map.of("operationId", next, "amount", "9750")));
         var op = UUID.randomUUID();
         var body = Map.of("operationId", op, "reason", "Duplicate rent", "shiftId", next);
+        var foreign = UUID.randomUUID();
+        var branch = OrderPaymentPostgresTest.branch;
+        String original = "/entries/" + expense.path("entryId").asText();
+        for (String target : List.of(original, path)) {
+            assertThat(request(target, "GET", null, "OWNER", foreign, branch).statusCode()).isEqualTo(404);
+        }
+        assertThat(request(path, "POST", body, "OWNER", foreign, branch).statusCode()).isEqualTo(404);
+        assertThat(data(request("/entries", "GET", null, "OWNER", foreign, branch)).path("items").size()).isZero();
+        assertThat(data(request("/categories", "GET", null, "OWNER", foreign, branch)).toString())
+                .doesNotContain("Rent");
+        assertThat(data(request(path, "GET", null)).path("eligible").asBoolean()).isTrue();
         assertThat(
                         request(
                                         path,
