@@ -56,3 +56,22 @@ CREATE POLICY platform_directory ON users FOR SELECT USING (
     current_setting('bf.owner_directory',true) = 'summary'
     AND role_code = 'OWNER' AND EXISTS (SELECT 1 FROM tenants t WHERE t.owner_id = users.id)
 );
+
+-- MFA and membership changes must still invalidate prior credentials.
+CREATE OR REPLACE FUNCTION auth_touch_membership_state() RETURNS trigger LANGUAGE plpgsql SET search_path FROM CURRENT SET bf.auth_subject = '' AS $$
+DECLARE actor UUID;
+BEGIN
+    -- Parent lock order is shared by all identity operations, including direct role writes.
+    FOR actor IN SELECT DISTINCT x FROM unnest(ARRAY[
+        CASE WHEN TG_OP <> 'INSERT' THEN OLD.user_id END,
+        CASE WHEN TG_OP <> 'DELETE' THEN NEW.user_id END]) AS x WHERE x IS NOT NULL ORDER BY x
+    LOOP
+        PERFORM set_config('bf.auth_subject', actor::text, true);
+        PERFORM id FROM users WHERE id = actor FOR UPDATE;
+        IF FOUND THEN
+            INSERT INTO auth_identity_state(user_id, revision) VALUES (actor, 1)
+            ON CONFLICT (user_id) DO UPDATE SET revision = auth_identity_state.revision + 1;
+        END IF;
+    END LOOP;
+    RETURN NULL;
+END $$;

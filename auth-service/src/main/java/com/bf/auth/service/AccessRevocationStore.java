@@ -132,9 +132,13 @@ public class AccessRevocationStore {
 
     public State state(
             UUID user, UUID tenant, UUID session, String key, String role, boolean platform) {
-        revisionScope(tenant);
-        subject(user);
-        supportScope(tenant, session);
+        String target = tenant == null ? "" : tenant.toString();
+        jdbc.queryForMap("""
+                SELECT set_config('bf.revision_tenant',?,true) AS revision,
+                       set_config('bf.auth_subject',?,true) AS subject,
+                       set_config('bf.support_tenant',?,true) AS tenant,
+                       set_config('bf.support_session',?,true) AS session_id
+                """, target, user.toString(), target, session == null ? "" : session.toString());
         var rows =
                 jdbc.query(
                         """
