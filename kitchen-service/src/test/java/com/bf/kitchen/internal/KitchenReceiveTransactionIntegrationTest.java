@@ -552,6 +552,61 @@ class KitchenReceiveTransactionIntegrationTest {
     }
 
     @Test
+    void cancellationRejectsStalePreparationAndBindsTheDurableReceipt() throws Exception {
+        var batch = body(false);
+        var part = batch.path("parts").get(0);
+        var partId = part.path("partId").asText();
+        UUID event = UUID.randomUUID();
+        var cancel = JSON.createObjectNode()
+                .put("eventId", event.toString())
+                .put("orderId", batch.path("orderId").asText())
+                .put("orderItemId", part.path("orderItemId").asText())
+                .put("reason", "INPUT_ERROR");
+        cancel.putArray("expectedPartIds").add(partId);
+        var states = cancel.putObject("expectedPartStates").put(partId, "QUEUED");
+        assertAck(mvc.perform(request(batch, TOKEN)).andReturn(), UUID.fromString(batch.path("eventId").asText()));
+        events.clear();
+        var endpoint = post("/internal/kitchen/cancel-item")
+                .header("X-Tenant-Id", TENANT).header("X-Branch-Id", BRANCH)
+                .header("X-Internal-Secret", LEGACY).contentType("application/json");
+        var started = new CountDownLatch(1);
+        doAnswer(call -> {
+            started.countDown();
+            return 1;
+        }).when(inboxRepository).acquireReceiptLock(anyLong());
+        try (var worker = Executors.newSingleThreadExecutor();
+                var connection = dataSource.getConnection();
+                var done = connection.prepareStatement("update kitchen_ticket_items set status='DONE' where part_id=?")) {
+            connection.setAutoCommit(false);
+            done.setObject(1, UUID.fromString(partId));
+            assertThat(done.executeUpdate()).isOne();
+            var cancelResult = worker.submit(() -> mvc.perform(endpoint.content(cancel.toString())).andReturn());
+            assertThat(started.await(5, TimeUnit.SECONDS)).isTrue();
+            assertThat(cancelResult.isDone()).isFalse();
+            connection.commit();
+            assertThat(cancelResult.get(5, TimeUnit.SECONDS).getResponse().getStatus()).isEqualTo(400);
+        }
+        assertThat(freshCount("kitchen_inbox", event)).isZero();
+        assertThat(events).isEmpty();
+        states.put(partId, "DONE");
+        doAnswer(call -> {
+            KitchenRealtimeEvent notification = call.getArgument(0);
+            assertThat(freshCount("kitchen_inbox", event)).isOne();
+            events.add(notification);
+            return null;
+        }).when(publisher).publishEvent(any());
+        var applied = mvc.perform(endpoint.content(cancel.toString())).andReturn();
+        assertThat(applied.getResolvedException()).isNull();
+        assertAck(applied, event);
+        assertAck(mvc.perform(endpoint.content(cancel.toString())).andReturn(), event);
+        states.put(partId, "QUEUED");
+        assertThat(mvc.perform(endpoint.content(cancel.toString())).andReturn().getResponse().getStatus())
+                .isEqualTo(400);
+        assertThat(freshCount("kitchen_inbox", event)).isOne();
+        assertThat(events).hasSize(1);
+    }
+
+    @Test
     void cancellationWaitsForAllExpectedPartsAndAcknowledgesTheReplayOnce() throws Exception {
         var first = body(false);
         var second = body(false);

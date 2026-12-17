@@ -684,6 +684,33 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void foreignManagerCannotCancelReleaseOrRefundAnotherStoresOrder() throws Exception {
+        var sent = send(add(create(UUID.randomUUID())));
+        var order = sent.order();
+        var line = order.items().getFirst().orderItemId();
+        var paid = settledQrOrder("isolated-credit").order();
+        var operations = count("order_operations");
+        var events = count("order_outbox");
+        for (var outsider : List.of(
+                new OrderScope(UUID.randomUUID(), branch, UUID.randomUUID(), OrderScope.Role.MANAGER),
+                new OrderScope(tenant, UUID.randomUUID(), UUID.randomUUID(), OrderScope.Role.MANAGER))) {
+            var cancel = lifecycleHttp(order.orderId(), "items/" + line + "/cancel", order.version(),
+                    "foreign-cancel", Map.of("reason", "INPUT_ERROR"), outsider);
+            var release = lifecycleHttp(order.orderId(), "release-table", order.version(),
+                    "foreign-release", Map.of(), outsider);
+            var refund = lifecycleHttp(paid.orderId(), "refund", paid.version(), "foreign-refund",
+                    Map.of("reason", "Refund", "manualQrRefundReference", "foreign-reference"), outsider);
+            for (var result : List.of(cancel, release, refund)) {
+                assertThat(result.statusCode()).as(result.body()).isEqualTo(404);
+                assertThat(result.body()).contains("RESOURCE_NOT_FOUND").doesNotContain("isolated-credit");
+            }
+        }
+        assertThat(count("order_operations")).isEqualTo(operations);
+        assertThat(count("order_outbox")).isEqualTo(events);
+        assertThat(count("order_refunds")).isZero();
+    }
+
+    @Test
     void mixedItemRefundUsesRemainingCashBeforeQrAndDoesNotDuplicateLines() throws Exception {
         var draft = add(add(create(UUID.randomUUID()))).order();
         UUID id = draft.orderId();
