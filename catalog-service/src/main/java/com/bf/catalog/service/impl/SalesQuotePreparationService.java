@@ -18,6 +18,10 @@ import com.bf.catalog.repository.ProductBranchSettingRepository;
 import com.bf.common.exception.BadRequestException;
 import org.springframework.stereotype.Service;
 
+import jakarta.persistence.EntityManagerFactory;
+import org.hibernate.engine.spi.SessionFactoryImplementor;
+import org.hibernate.dialect.PostgreSQLDialect;
+import org.springframework.beans.factory.annotation.Autowired;
 import java.util.List;
 import java.util.UUID;
 
@@ -28,6 +32,13 @@ public class SalesQuotePreparationService implements SalesQuoteService {
     private final SalesQuoteSelectionService selections;
 
     private final ProductBranchSettingRepository branchSettings;
+
+    private boolean postgres;
+
+    @Autowired
+    void configureDialect(EntityManagerFactory factory) {
+        postgres = factory.unwrap(SessionFactoryImplementor.class).getJdbcServices().getDialect() instanceof PostgreSQLDialect;
+    }
 
     public SalesQuotePreparationService(
             SalesQuoteSelectionService selections, ProductBranchSettingRepository branchSettings
@@ -79,8 +90,9 @@ public class SalesQuotePreparationService implements SalesQuoteService {
             return null;
         }
 
-        ProductBranchSetting branchSetting = branchSettings
-                .findByTenantIdAndBranchIdAndProductId(tenantId, branchId, productId)
+        ProductBranchSetting branchSetting = (postgres
+                ? branchSettings.quoteSetting(tenantId, branchId, productId)
+                : branchSettings.findByTenantIdAndBranchIdAndProductId(tenantId, branchId, productId))
                 .orElse(null);
         if (branchSetting != null && !branchSetting.allowsSale()) {
             throw new BadRequestException("Product is temporarily out of stock at this branch");
