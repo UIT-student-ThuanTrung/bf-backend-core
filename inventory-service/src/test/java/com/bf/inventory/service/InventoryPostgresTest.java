@@ -1,5 +1,6 @@
 package com.bf.inventory.service;
 
+import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -55,7 +56,6 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -3596,6 +3596,40 @@ class InventoryPostgresTest {
                                             HttpResponse.BodyHandlers.ofString())
                                     .statusCode())
                     .isEqualTo(200);
+            UUID foreign = UUID.randomUUID();
+            var receipt = tx.execute(s -> purchases().create(owner, UUID.randomUUID(),
+                    input(i.ingredientId(), "1", "10", "PAID", null)));
+            var batch = draft(i, semi());
+            String base = "http://127.0.0.1:" + port + "/api/v1/";
+            String policy = "inventory/consumption-policies/" + id;
+            var stock = stocktake();
+            for (String path : List.of(
+                    "ingredients/" + i.ingredientId(),
+                    "stock-balances/" + i.ingredientId(),
+                    "stock-receipts/" + receipt.receiptId(),
+                    "stock-receipts/" + receipt.receiptId() + "/quote",
+                    "inventory/production-batches/" + batch.batchId(),
+                    "inventory/stocktakes/" + stock.stocktakeId(),
+                    policy)) {
+                var allowed = client.send(request.apply(base + path).GET().build(), HttpResponse.BodyHandlers.ofString());
+                assertThat(allowed.statusCode()).as("owner %s", path).isEqualTo(200);
+                var denied = client.send(request.apply(base + path)
+                        .setHeader("X-Tenant-Id", foreign.toString()).GET().build(), HttpResponse.BodyHandlers.ofString());
+                assertThat(denied.statusCode()).as("foreign %s", path).isIn(403, 404);
+                assertThat(denied.body()).doesNotContain(owner.tenantId().toString(), owner.userId().toString());
+            }
+            var opening = client.send(request.apply(base + "ingredients/" + i.ingredientId() + "/opening-stock")
+                    .setHeader("X-Tenant-Id", foreign.toString())
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of(
+                            "confirmKey", UUID.randomUUID(), "quantity", 1, "unitCost", 10)))).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(opening.statusCode()).isIn(403, 404);
+            var blockedSubmit = client.send(request.apply(root + "/" + id + "/submissions")
+                    .setHeader("X-Tenant-Id", foreign.toString())
+                    .header("If-Match", "\"0\"")
+                    .header("Idempotency-Key", "http-submit")
+                    .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+            assertThat(blockedSubmit.statusCode()).isIn(403, 404);
             var submitted =
                     client.send(
                             request.apply(root + "/" + id + "/submissions")
@@ -3608,6 +3642,13 @@ class InventoryPostgresTest {
             var approval =
                     new QuantityPolicyModels.Approval(
                             view.path("contentHash").asText(), "Real persisted QA approval");
+            var blockedApproval = client.send(request.apply(root + "/" + id + "/approvals")
+                    .setHeader("X-Tenant-Id", foreign.toString())
+                    .header("If-Match", "\"1\"")
+                    .header("Idempotency-Key", "http-approve")
+                    .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(approval))).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(blockedApproval.statusCode()).isIn(403, 404);
             var approved =
                     client.send(
                             request.apply(root + "/" + id + "/approvals")
