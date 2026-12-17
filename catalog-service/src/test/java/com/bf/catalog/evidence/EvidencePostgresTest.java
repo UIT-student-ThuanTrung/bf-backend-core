@@ -430,7 +430,8 @@ class EvidencePostgresTest {
             assertThat(response.statusCode()).as(path).isEqualTo(200);
             assertThat(response.body()).doesNotContain(TENANT.toString(), product.toString(), category.toString());
         }
-        String create = "{\"categoryId\":\"" + category + "\",\"productCode\":\"US19-QA\",\"productName\":\"Other Tea\",\"unit\":\"cup\",\"price\":9}";
+        String create = "{\"categoryId\":\"" + category + "\",\"productCode\":\"US19-QA\","
+                + "\"productName\":\"Other Tea\",\"unit\":\"cup\",\"price\":9}";
         assertThat(callAs(other, "POST", "/api/v1/products", gatewaySecret, BRANCH, create, owner).statusCode())
                 .isEqualTo(404);
         assertThat(ownerQueryDatabaseSnapshot()).isEqualTo(before);
