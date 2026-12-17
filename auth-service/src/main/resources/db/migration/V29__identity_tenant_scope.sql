@@ -54,7 +54,9 @@ CREATE POLICY pending_signup ON users FOR INSERT WITH CHECK (
 );
 CREATE POLICY platform_directory ON users FOR SELECT USING (
     current_setting('bf.owner_directory',true) = 'summary'
-    AND role_code = 'OWNER' AND EXISTS (SELECT 1 FROM tenants t WHERE t.owner_id = users.id)
+    AND EXISTS (
+        SELECT 1 FROM tenants t WHERE t.owner_id = users.id
+        AND (users.tenant_id = t.id OR users.role_code = 'OWNER'))
 );
 
 -- MFA and membership changes must still invalidate prior credentials.
