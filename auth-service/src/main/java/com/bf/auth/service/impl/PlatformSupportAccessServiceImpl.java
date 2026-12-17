@@ -72,6 +72,7 @@ public class PlatformSupportAccessServiceImpl implements PlatformSupportAccessSe
                                         new ResourceNotFoundException(
                                                 "Tenant not found with id: " + tenantId));
 
+        accessStore.subject(adminId);
         User admin =
                 TenantContextHolder.executeAsSystem(
                         () ->
@@ -183,6 +184,7 @@ public class PlatformSupportAccessServiceImpl implements PlatformSupportAccessSe
         accessLog.setRevokedAt(accessStore.now());
         tenantSupportAccessLogRepository.save(accessLog);
 
+        accessStore.subject(adminId);
         User admin =
                 TenantContextHolder.executeAsSystem(
                         () ->
@@ -235,6 +237,7 @@ public class PlatformSupportAccessServiceImpl implements PlatformSupportAccessSe
         Page<TenantSupportAccessLogResponse> responsePage =
                 page.map(
                         logEntry -> {
+                            accessStore.subject(logEntry.getAdminId());
                             User admin =
                                     TenantContextHolder.executeAsSystem(
                                             () ->

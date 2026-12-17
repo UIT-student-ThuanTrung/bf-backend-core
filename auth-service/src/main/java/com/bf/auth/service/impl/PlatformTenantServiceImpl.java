@@ -70,6 +70,7 @@ public class PlatformTenantServiceImpl implements PlatformTenantService {
             throw new IdentityOperationException(409, "TENANT_NOT_ACTIVE");
         }
         var prepared = lockConfirmations.prepare(tenantId, adminId, request);
+        accessStore.subject(adminId);
         User admin =
                 TenantContextHolder.executeAsSystem(
                         () ->
@@ -112,6 +113,7 @@ public class PlatformTenantServiceImpl implements PlatformTenantService {
     @Transactional(readOnly = true)
     public Page<TenantPlatformSummaryResponse> getTenants(
             String search, TenantStatus status, SubscriptionPlan plan, Pageable pageable) {
+        accessStore.ownerDirectory();
         String keyword = (search != null && !search.isBlank()) ? search.trim() : null;
         return TenantContextHolder.executeAsSystem(
                 () -> tenantRepository.searchTenants(keyword, status, plan, pageable));
@@ -128,6 +130,7 @@ public class PlatformTenantServiceImpl implements PlatformTenantService {
                                         new ResourceNotFoundException(
                                                 "Tenant not found with id: " + tenantId));
 
+        accessStore.subject(tenant.getOwnerId());
         User owner =
                 (tenant.getOwnerId() != null)
                         ? TenantContextHolder.executeAsSystem(
@@ -177,6 +180,7 @@ public class PlatformTenantServiceImpl implements PlatformTenantService {
                                         new ResourceNotFoundException(
                                                 "Tenant not found with id: " + tenantId));
 
+        accessStore.subject(adminId);
         User admin =
                 TenantContextHolder.executeAsSystem(
                         () ->
@@ -193,6 +197,7 @@ public class PlatformTenantServiceImpl implements PlatformTenantService {
 
         if (previousStatus == newStatus
                 && Objects.equals(tenant.getSuspensionReason(), request.reason())) {
+            accessStore.subject(tenant.getOwnerId());
             User currentOwner =
                     tenant.getOwnerId() == null
                             ? null
@@ -251,6 +256,7 @@ public class PlatformTenantServiceImpl implements PlatformTenantService {
                 newStatus,
                 admin.getUsername());
 
+        accessStore.subject(tenant.getOwnerId());
         User owner =
                 (tenant.getOwnerId() != null)
                         ? TenantContextHolder.executeAsSystem(
@@ -276,6 +282,7 @@ public class PlatformTenantServiceImpl implements PlatformTenantService {
                                         new ResourceNotFoundException(
                                                 "Tenant not found with id: " + tenantId));
 
+        accessStore.subject(adminId);
         User admin =
                 TenantContextHolder.executeAsSystem(
                         () ->
@@ -328,6 +335,7 @@ public class PlatformTenantServiceImpl implements PlatformTenantService {
                 request.plan(),
                 admin.getUsername());
 
+        accessStore.subject(tenant.getOwnerId());
         User owner =
                 (tenant.getOwnerId() != null)
                         ? TenantContextHolder.executeAsSystem(

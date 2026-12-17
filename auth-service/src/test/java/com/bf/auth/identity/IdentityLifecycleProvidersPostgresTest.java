@@ -2372,6 +2372,10 @@ class IdentityLifecycleProvidersPostgresTest {
         try (var lock = fixture.runtime.getDataSource().getConnection();
                 var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             lock.setAutoCommit(false);
+            try (var scope = lock.prepareStatement("select set_config('bf.auth_subject',?,true)")) {
+                scope.setString(1, admin.id().toString());
+                scope.execute();
+            }
             try (var statement =
                     lock.prepareStatement("select id from users where id=? for update")) {
                 statement.setObject(1, admin.id());

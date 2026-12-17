@@ -1,5 +1,7 @@
 package com.bf.auth.service.impl;
 
+import com.bf.auth.service.AuthSqlScope;
+
 import com.bf.auth.dto.response.PageResponse;
 import com.bf.auth.dto.response.PlatformAuditLogResponse;
 import com.bf.auth.entity.PlatformAuditLog;
@@ -41,12 +43,14 @@ public class PlatformAuditLogServiceImpl implements PlatformAuditLogService {
 
     private final PlatformAuditLogRepository platformAuditLogRepository;
     private final TenantRepository tenantRepository;
+    private final AuthSqlScope sqlScope;
     private final UserRepository userRepository;
 
     @Override
     @Transactional
     public void logTenantRead(
             UUID adminId, UUID tenantId, String operation, String ipAddress, String userAgent) {
+        sqlScope.subject(adminId);
         User admin =
                 TenantContextHolder.executeAsSystem(
                         () ->

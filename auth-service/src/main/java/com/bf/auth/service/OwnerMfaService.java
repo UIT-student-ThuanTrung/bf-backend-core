@@ -238,6 +238,7 @@ public class OwnerMfaService {
     }
 
     private User lockOwner(UUID actor) {
+        AuthSqlScope.bind(jdbc, "bf.auth_subject", actor);
         User user = TenantContextHolder.executeAsSystem(() -> users.lockById(actor))
                 .orElseThrow(() -> rejected("INVALID_OWNER_MFA_CHALLENGE", 401));
         if (!"OWNER".equals(user.getRoleCode()) || user.getStatus() != UserStatus.ACTIVE) {

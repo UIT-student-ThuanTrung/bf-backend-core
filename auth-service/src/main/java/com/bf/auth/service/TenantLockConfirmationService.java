@@ -106,6 +106,7 @@ public class TenantLockConfirmationService {
     }
 
     private void lockAdmin(UUID adminId) {
+        AuthSqlScope.bind(jdbc, "bf.auth_subject", adminId);
         var eligible =
                 jdbc.queryForList(
                         """

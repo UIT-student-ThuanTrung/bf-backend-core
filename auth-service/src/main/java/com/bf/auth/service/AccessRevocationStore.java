@@ -60,6 +60,18 @@ public class AccessRevocationStore {
         }
     }
 
+    public void subject(UUID actor) {
+        AuthSqlScope.bind(jdbc, "bf.auth_subject", actor);
+    }
+
+    public void ownerDirectory() {
+        AuthSqlScope.bind(jdbc, "bf.owner_directory", "summary");
+    }
+
+    public void tenantScope(UUID tenant) {
+        AuthSqlScope.bind(jdbc, "app.tenant_id", tenant);
+    }
+
     private void revisionScope(UUID tenant) {
         jdbc.queryForObject("SELECT set_config('bf.revision_tenant',?,true)",
                 String.class, tenant == null ? "" : tenant.toString());
@@ -83,6 +95,7 @@ public class AccessRevocationStore {
 
     private Snapshot issuanceInTransaction(UUID user, UUID tenant) {
         try {
+            subject(user);
             revisionScope(tenant);
             var rows =
                     jdbc.query(
@@ -120,6 +133,7 @@ public class AccessRevocationStore {
     public State state(
             UUID user, UUID tenant, UUID session, String key, String role, boolean platform) {
         revisionScope(tenant);
+        subject(user);
         supportScope(tenant, session);
         var rows =
                 jdbc.query(
@@ -277,6 +291,7 @@ public class AccessRevocationStore {
 
     public void revokeUser(UUID user) {
         jdbc.queryForObject("SELECT set_config('bf.revoke_user',?,true)", String.class, user.toString());
+        subject(user);
         if (jdbc.queryForList("select id from users where id=? for update", UUID.class, user)
                 .isEmpty()) {
             throw new RevocationOperationException(401);

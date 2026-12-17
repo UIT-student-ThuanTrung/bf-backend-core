@@ -1,5 +1,7 @@
 package com.bf.auth.service.impl;
 
+import com.bf.auth.service.AuthSqlScope;
+
 import com.bf.auth.dto.request.ForgotPasswordRequest;
 import com.bf.auth.dto.request.OwnerLoginRequest;
 import com.bf.auth.dto.request.ResetPasswordRequest;
@@ -50,6 +52,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class OwnerAuthServiceImpl implements OwnerAuthService {
 
+    private final AuthSqlScope sqlScope;
     private final UserRepository userRepository;
     private final TenantRepository tenantRepository;
     private final PasswordEncoder passwordEncoder;
@@ -107,6 +110,7 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         }
 
         // 2. Tìm kiếm User theo email trong System Scope (Bypass tenant filter)
+        sqlScope.ownerLogin(normalizedEmail);
         User user =
                 TenantContextHolder.executeAsSystem(
                                 () -> userRepository.lockOwnerByEmail(normalizedEmail))
@@ -256,6 +260,7 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
                 userId,
                 request.tenantId());
 
+        sqlScope.subject(userId);
         User user =
                 TenantContextHolder.executeAsSystem(() -> userRepository.findById(userId))
                         .orElseThrow(
@@ -308,6 +313,7 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         String normalizedEmail = request.email().toLowerCase(Locale.ROOT).trim();
         log.info("Forgot password requested for email: '{}'", normalizedEmail);
 
+        sqlScope.ownerLogin(normalizedEmail);
         User user =
                 TenantContextHolder.executeAsSystem(
                                 () -> userRepository.findByEmail(normalizedEmail))
@@ -343,6 +349,7 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         // Consume before any password mutation, in this same physical transaction.
         UUID userId = passwordResetTokenService.consumeToken(request.token());
 
+        sqlScope.subject(userId);
         // 2. Lấy thông tin User sở hữu token
         User user =
                 userRepository
