@@ -81,7 +81,7 @@ class ReferenceVerificationTest(RoutingVerificationTest):
 
     def test_complete_manifest_admitted(self):
         self.write()
-        self.assertEqual(self.check()["tests"], 36)
+        self.assertEqual(self.check()["tests"], 37)
 
     def test_each_new_effectivity_scenario_is_required(self):
         for method in ("newerEffectiveFromPrecedesLargerOlderVersion", "sameEffectiveFromSelectsHighestVersion"):
