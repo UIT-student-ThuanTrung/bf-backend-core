@@ -9,6 +9,7 @@ METHODS = {'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace'}
 ROUTES = {
     'inventory': ('/api/v1/ingredients', '/api/v1/stock-balances', '/api/v1/stock-movements',
                   '/api/v1/stock-receipts', '/api/v1/suppliers', '/api/v1/inventory'),
+    'ai': ('/api/v1/ai/bill-ocr',),
     'auth': ('/api/v1/auth', '/api/v1/platform'),
     'catalog': ('/api/v1/products', '/api/v1/categories'),
     'recipe': ('/api/v1/recipes',),
@@ -121,7 +122,7 @@ def main():
                         default=Path(__file__).resolve().parents[2] / 'bf-product-docs/contracts/openapi')
     args = parser.parse_args()
     documents = {name: json.loads((args.contracts / f'{name}.json').read_text(encoding='utf-8')) for name in ROUTES
-                 if name != 'kitchen' or (args.contracts / 'kitchen.json').exists()}
+                 if name not in ('kitchen', 'ai') or (args.contracts / 'kitchen.json').exists()}
     result, excluded = merge(documents)
     output = args.contracts / 'gateway.json'
     output.write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')

@@ -14,17 +14,46 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional
 public class IngredientLookupService {
     private final InventoryRepository repository;
-    public IngredientLookupService(InventoryRepository repository){this.repository=repository;}
-    public void barcode(InventoryIdentity who,UUID id,String value){
-        if(who==null||!Set.of("OWNER","MANAGER").contains(who.role()))throw new InventoryException(403,"Manager permission required");
-        repository.scope(who);repository.get(who.tenantId(),id,true);
-        repository.jdbc().update("update ingredients set barcode=?,version=version+1 where tenant_id=? and ingredient_id=?",value.trim(),who.tenantId(),id);
+
+    public IngredientLookupService(InventoryRepository repository) {
+        this.repository = repository;
     }
-    @Transactional(readOnly=true)
-    public List<Ingredient> lookup(InventoryIdentity who,String q){
-        if(who==null||!Set.of("OWNER","MANAGER","STOREKEEPER").contains(who.role()))throw new InventoryException(403,"Ingredient lookup permission required");
-        if(q==null||q.isBlank()||q.length()>120)throw new InventoryException(400,"Search between 1 and 120 characters required");repository.scope(who);
-        var ids=repository.jdbc().query("select ingredient_id from ingredients where tenant_id=? and is_active and (barcode=? or ingredient_code=upper(?) or position(lower(?) in lower(name))>0) order by name,ingredient_id limit 20",(r,n)->r.getObject(1,UUID.class),who.tenantId(),q,q,q);
-        return ids.stream().map(id->repository.get(who.tenantId(),id,false)).toList();
+
+    public void barcode(InventoryIdentity who, UUID id, String value) {
+        if (who == null || !Set.of("OWNER", "MANAGER").contains(who.role())) {
+            throw new InventoryException(403, "Manager permission required");
+        }
+        repository.scope(who);
+        repository.get(who.tenantId(), id, true);
+        repository.jdbc().update(
+                "update ingredients set barcode=?,version=version+1 where tenant_id=? and ingredient_id=?",
+                value.trim(), who.tenantId(), id);
+    }
+
+    @Transactional(readOnly = true)
+    public List<Ingredient> lookup(InventoryIdentity who, String q) {
+        if (who == null || !Set.of("OWNER", "MANAGER", "STOREKEEPER").contains(who.role())) {
+            throw new InventoryException(403, "Ingredient lookup permission required");
+        }
+        if (q == null || q.isBlank() || q.length() > 120) {
+            throw new InventoryException(400, "Search between 1 and 120 characters required");
+        }
+        repository.scope(who);
+        var ids = repository.jdbc().query("""
+                WITH recent AS (
+                  SELECT l.ingredient_id FROM purchase_receipt_lines l
+                  JOIN purchase_receipts r USING(tenant_id,branch_id,receipt_id)
+                  WHERE l.tenant_id=? AND l.branch_id=? AND r.status='CONFIRMED'
+                    AND lower(trim(l.raw_name))=lower(trim(?))
+                  ORDER BY r.confirmed_at DESC, r.receipt_id, l.position LIMIT 1
+                )
+                SELECT i.ingredient_id FROM ingredients i LEFT JOIN recent USING(ingredient_id)
+                WHERE i.tenant_id=? AND i.is_active AND (recent.ingredient_id IS NOT NULL
+                    OR i.barcode=? OR i.ingredient_code=upper(?) OR position(lower(?) in lower(i.name))>0)
+                ORDER BY (coalesce(i.barcode=?,false) OR i.ingredient_code=upper(?)) DESC,
+                    (recent.ingredient_id IS NOT NULL) DESC, i.name, i.ingredient_id LIMIT 20
+                """, (r, n) -> r.getObject(1, UUID.class), who.tenantId(), who.branchId(),
+                q, who.tenantId(), q, q, q, q, q);
+        return ids.stream().map(id -> repository.get(who.tenantId(), id, false)).toList();
     }
 }
