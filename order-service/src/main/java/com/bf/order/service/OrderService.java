@@ -769,7 +769,8 @@ public class OrderService {
                 .filter(payment -> "COMPLETED".equals(payment.status()))
                 .toList();
         String reference = input.manualQrRefundReference();
-        requireManualQrRefundReference(payments, reference);
+        var allocations = refundAllocations(payments, amount, stored.order().paidTotal().subtract(remainingBalance(stored)));
+        requireManualQrRefundReference(allocations.stream().map(RefundAllocation::payment).toList(), reference);
 
         var scope = OrderScopeContext.require();
         var approval = overdue ? approveRefund(id, version, key, hash, input.ownerPin()) : null;
@@ -796,7 +797,9 @@ public class OrderService {
                                 refunded.addAll(lines);
                             }
                             saved = new Stored(saved.order(), saved.version(), saved.claimEpoch(), List.copyOf(refunded));
-                            for (var payment : byItem ? List.of(payments.getFirst()) : payments) {
+                            boolean includeLines = lines != null;
+                            for (var allocation : allocations) {
+                                var payment = allocation.payment();
                                 UUID refundId = UUID.randomUUID();
                                 String refundReference = "VIETQR".equals(payment.paymentMethod()) ? reference : null;
                                 int inserted = sql.update(
@@ -815,13 +818,14 @@ public class OrderService {
                                         saved.order().orderId(),
                                         saved.order().shiftId(),
                                         payment.paymentMethod(),
-                                        byItem ? amount : payment.amount(),
+                                        allocation.amount(),
                                         input.reason(),
                                         scope.userId(),
                                         Timestamp.from(refundedAt),
                                         refundReference,
-                                        lines == null ? null : lines.stream().map(UUID::toString)
+                                        !includeLines ? null : lines.stream().map(UUID::toString)
                                                 .collect(Collectors.joining(",", "{", "}")));
+                                includeLines = false;
                                 if (inserted == 0) {
                                     throw new OrderFailure(409, "MANUAL_QR_REFUND_REFERENCE_ALREADY_USED");
                                 }
@@ -836,7 +840,7 @@ public class OrderService {
                                                 saved.order().orderId(),
                                                 refundId,
                                                 payment.paymentMethod(),
-                                                byItem ? amount : payment.amount(),
+                                                allocation.amount(),
                                                 input.reason(),
                                                 refundedAt,
                                                 refundReference);
@@ -894,13 +898,40 @@ public class OrderService {
         return stored.order().paidTotal().subtract(refunded);
     }
 
+    private record RefundAllocation(Order.Payment payment, BigDecimal amount) {}
+
+    // Paid lines are not tied to tenders. Consume cash first across successive item refunds.
+    private List<RefundAllocation> refundAllocations(
+            List<Order.Payment> payments, BigDecimal amount, BigDecimal alreadyRefunded) {
+        if (amount == null) {
+            return payments.stream().map(p -> new RefundAllocation(p, p.amount())).toList();
+        }
+        var result = new ArrayList<RefundAllocation>();
+        for (String method : List.of("CASH", "VIETQR")) {
+            var matching = payments.stream().filter(p -> method.equals(p.paymentMethod())).toList();
+            var total = matching.stream().map(Order.Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+            var used = total.min(alreadyRefunded);
+            alreadyRefunded = alreadyRefunded.subtract(used);
+            var portion = amount.min(total.subtract(used));
+            if (portion.signum() > 0) {
+                result.add(new RefundAllocation(matching.getFirst(), portion));
+                amount = amount.subtract(portion);
+            }
+        }
+        if (amount.signum() != 0 || alreadyRefunded.signum() != 0) {
+            throw OrderFailure.conflict("INVALID_REFUND_ITEMS");
+        }
+        return result;
+    }
+
     private BigDecimal itemRefundAmount(Stored stored, List<UUID> lines) {
         var order = stored.order();
         var payments = order.payments().stream().filter(payment -> "COMPLETED".equals(payment.status())).toList();
-        boolean singleQr = payments.size() == 1 && "VIETQR".equals(payments.getFirst().paymentMethod());
+        long qrCount = payments.stream().filter(payment -> "VIETQR".equals(payment.paymentMethod())).count();
         if (order.paidSnapshot() == null || order.paidTotal().compareTo(order.finalPayable()) != 0
                 || payments.isEmpty()
-                || (!singleQr && payments.stream().anyMatch(payment -> !"CASH".equals(payment.paymentMethod())))) {
+                || qrCount > 1 || payments.stream().anyMatch(payment ->
+                        !"CASH".equals(payment.paymentMethod()) && !"VIETQR".equals(payment.paymentMethod()))) {
             throw OrderFailure.conflict("ITEM_REFUND_UNSUPPORTED");
         }
         var remaining = remainingBalance(stored);
