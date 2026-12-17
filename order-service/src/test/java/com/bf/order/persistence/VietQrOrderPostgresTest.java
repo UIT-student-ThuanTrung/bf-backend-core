@@ -171,6 +171,18 @@ class VietQrOrderPostgresTest {
     void wrongBranchWrongAmountAndCanceledSessionCannotPayOrder() {
         var order = order(false);
         var session = as(() -> payments.create(order.order().orderId(), "request-3"));
+        var foreign = new OrderScope(UUID.randomUUID(), SCOPE.branchId(), UUID.randomUUID(), OrderScope.Role.MANAGER);
+        assertThatThrownBy(() -> receive(foreign.tenantBranch(), transfer(session, 500, "foreign-tenant")))
+                .isInstanceOf(OrderFailure.class).hasMessage("VIETQR_SESSION_NOT_FOUND");
+        for (Supplier<?> query : List.<Supplier<?>>of(
+                () -> payments.get(session.orderId(), session.reference()),
+                () -> payments.cancel(session.orderId(), session.reference()),
+                () -> payments.receipts(session.orderId(), session.reference()),
+                () -> payments.reconcile(session.orderId(), session.reference(), "Checked"))) {
+            assertThatThrownBy(() -> OrderScopeContext.call(foreign, query))
+                    .isInstanceOfSatisfying(OrderFailure.class, failure -> assertThat(failure.status()).isEqualTo(404));
+        }
+        assertThat(as(() -> payments.receipts(session.orderId(), session.reference()))).isEmpty();
         var wrongBranch = new TenantBranchScope(SCOPE.tenantId(), UUID.randomUUID());
         assertThatThrownBy(() -> receive(wrongBranch, transfer(session, 500, "wrong-branch")))
                 .isInstanceOf(OrderFailure.class).hasMessage("VIETQR_SESSION_NOT_FOUND");

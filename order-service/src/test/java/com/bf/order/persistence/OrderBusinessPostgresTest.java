@@ -764,6 +764,42 @@ class OrderBusinessPostgresTest {
         for (var outsider : List.of(
                 new OrderScope(UUID.randomUUID(), branch, UUID.randomUUID(), OrderScope.Role.MANAGER),
                 new OrderScope(tenant, UUID.randomUUID(), UUID.randomUUID(), OrderScope.Role.MANAGER))) {
+            String itemPath = "items/" + line;
+            var split = new SplitOrderInput(UUID.randomUUID(), List.of(line), UUID.randomUUID());
+            record Attempt(String method, String path, Object input) {}
+
+            for (var attempt : List.of(
+                    new Attempt("GET", "", null),
+                    new Attempt("GET", "operations/" + sent.operationId(), null),
+                    new Attempt("GET", itemPath + "/preparation", null),
+                    new Attempt("GET", "equal-bills", null),
+                    new Attempt("GET", "contact", null),
+                    new Attempt("GET", "contact/window", null),
+                    new Attempt("GET", "demo-discounts", null),
+                    new Attempt("GET", "discount-approvers", null),
+                    new Attempt("GET", "print/receipt", null),
+                    new Attempt("GET", "print/pre-bill", null),
+                    new Attempt("POST", "print/receipt", null),
+                    new Attempt("POST", "print/pre-bill", null),
+                    new Attempt("POST", "vietqr", null),
+                    new Attempt("PUT", "contact", Map.of("name", "QA")),
+                    new Attempt("PUT", itemPath, item()),
+                    new Attempt("DELETE", itemPath, null),
+                    new Attempt("DELETE", "contact", null),
+                    new Attempt("POST", "discard", null),
+                    new Attempt("POST", "items", item()),
+                    new Attempt("POST", "send-to-kitchen", new Send(List.of(line))),
+                    new Attempt("POST", "move-table", Map.of("targetTableId", UUID.randomUUID())),
+                    new Attempt("POST", "split", split),
+                    new Attempt("POST", "move-items", split),
+                    new Attempt("POST", "merge", new MergeOrderInput(paid.orderId())),
+                    new Attempt("POST", "pay", new PaymentInput("CASH", order.finalPayable(), null)),
+                    new Attempt("POST", "equal-bills", Map.of("people", 2, "total", order.finalPayable())))) {
+                var response = lifecycleHttp(order.orderId(), attempt.path(), order.version(),
+                        UUID.randomUUID().toString(), attempt.input(), outsider, attempt.method());
+                assertThat(response.statusCode()).as("%s %s", attempt.method(), attempt.path()).isIn(403, 404);
+                assertThat(response.body()).doesNotContain("isolated-credit", "ít đá", order.orderId().toString());
+            }
             var cancel = lifecycleHttp(order.orderId(), "items/" + line + "/cancel", order.version(),
                     "foreign-cancel", Map.of("reason", "INPUT_ERROR"), outsider);
             var release = lifecycleHttp(order.orderId(), "release-table", order.version(),
@@ -777,6 +813,8 @@ class OrderBusinessPostgresTest {
         }
         assertThat(count("order_operations")).isEqualTo(operations);
         assertThat(count("order_outbox")).isEqualTo(events);
+        assertThat(as(scope, () -> service.get(order.orderId()).version())).isEqualTo(order.version());
+        assertThat(as(scope, () -> service.get(paid.orderId()).version())).isEqualTo(paid.version());
         assertThat(count("order_refunds")).isZero();
     }
 
@@ -1244,9 +1282,14 @@ class OrderBusinessPostgresTest {
 
     static HttpResponse<String> lifecycleHttp(UUID id, String action, int version, String key,
                                                Object body, OrderScope identity) throws Exception {
+        return lifecycleHttp(id, action, version, key, body, identity, "POST");
+    }
+
+    static HttpResponse<String> lifecycleHttp(UUID id, String action, int version, String key,
+                                               Object body, OrderScope identity, String method) throws Exception {
         int port = app.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
-                        + "/api/v1/orders/" + id + "/" + action))
+                        + "/api/v1/orders/" + id + (action.isEmpty() ? "" : "/" + action)))
                 .timeout(Duration.ofSeconds(10))
                 .header("X-Internal-Secret", "qa-business-gateway")
                 .header("X-Tenant-Id", identity.tenantId().toString())
@@ -1256,7 +1299,8 @@ class OrderBusinessPostgresTest {
                 .header("If-Match", "\"" + version + "\"")
                 .header("Idempotency-Key", key)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body == null ? "" : json.writeValueAsString(body)))
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
                 .build();
         try (var client = HttpClient.newHttpClient()) {
             return client.send(request, HttpResponse.BodyHandlers.ofString());
