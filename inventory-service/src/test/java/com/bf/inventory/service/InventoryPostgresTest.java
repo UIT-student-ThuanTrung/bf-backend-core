@@ -684,6 +684,51 @@ class InventoryPostgresTest {
     }
 
     @Test
+    void cancellationWasteChargesOnlyActualsAndReferencesConsumedPartsOnce() {
+        var raw = create();
+        opening(raw);
+        var order =
+                new InventoryIdentity(owner.tenantId(), owner.branchId(), owner.userId(), "ORDER");
+        var request =
+                new ProductionModels.Consumption(
+                        UUID.randomUUID(),
+                        UUID.randomUUID(),
+                        BigDecimal.ONE,
+                        Instant.now(),
+                        List.of(),
+                        ProductionModels.Trigger.DONE);
+        var snapshot =
+                new ProductionModels.ConsumptionSnapshot(
+                        "{\"recipeSnapshot\":true}",
+                        List.of(
+                                new ProductionModels.Component(
+                                        raw.ingredientId(), BigDecimal.ONE, raw.baseUnit())));
+        var reviewer = UUID.randomUUID();
+        var actual = new ProductionModels.CancellationWaste(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), reviewer, "INPUT_ERROR", false,
+                List.of(new ProductionModels.UsedIngredient(raw.ingredientId(), new BigDecimal("2.500"))));
+        var done = new ProductionModels.CancellationWaste(request.sourcePartId(), actual.orderId(),
+                actual.orderItemId(), reviewer, "INPUT_ERROR", true, List.of());
+        assertThatThrownBy(() -> tx.execute(s -> production().cancellationWaste(owner, actual)))
+                .hasMessageContaining("Approved Order");
+        assertThatThrownBy(() -> tx.execute(s -> production().cancellationWaste(order, done)))
+                .hasMessageContaining("reference mismatch");
+        var doc = tx.execute(s -> production().cancellationWaste(order, actual));
+        var replay = tx.execute(s -> production().cancellationWaste(order, actual));
+        assertThat(replay).isEqualTo(doc);
+        assertThat(balance(raw)).isEqualByComparingTo("997.5");
+        var late = new ProductionModels.Consumption(actual.sourcePartId(), request.variantId(), BigDecimal.ONE,
+                request.occurredAt(), List.of(), ProductionModels.Trigger.DONE);
+        assertThatThrownBy(() -> tx.execute(s -> production().consume(order, late, snapshot)))
+                .hasMessageContaining("already recorded as waste");
+        tx.execute(s -> production().consume(order, request, snapshot));
+        var reference = tx.execute(s -> production().cancellationWaste(order, done));
+        var repeated = tx.execute(s -> production().cancellationWaste(order, done));
+        assertThat(repeated).isEqualTo(reference);
+        assertThat(balance(raw)).isEqualByComparingTo("996.5");
+    }
+
+    @Test
     void certificationBlocksLegacyConsumptionButNotCommittedRetries() {
         var raw = create();
         opening(raw);

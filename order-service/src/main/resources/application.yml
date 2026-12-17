@@ -39,6 +39,7 @@ order:
       refund-url: ${ORDER_DEP_CASHFLOW_REFUND_URL:http://localhost:8087/internal/cashflow/refund}
       secret: ${ORDER_DEP_CASHFLOW_SECRET:cashflow-internal-secret}
     inventory:
+      waste-url: ${ORDER_DEP_INVENTORY_WASTE_URL:http://localhost:8089/internal/inventory/consumptions/waste}
       consume-url: ${ORDER_DEP_INVENTORY_CONSUME_URL:http://localhost:8089/internal/inventory/consumptions}
       consume-sequenced-url: ${ORDER_DEP_INVENTORY_CONSUME_SEQUENCED_URL:http://localhost:8089/internal/inventory/consumptions/sequenced}
       reverse-url: ${ORDER_DEP_INVENTORY_REVERSE_URL:http://localhost:8089/internal/inventory/consumptions/reverse}

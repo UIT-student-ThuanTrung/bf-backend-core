@@ -103,6 +103,22 @@ class ProductionSecurityTest {
     }
 
     @Test
+    void onlyOrderCanPostCancellationWaste() throws Exception {
+        String path = "/internal/inventory/consumptions/waste";
+        var input = new ProductionModels.CancellationWaste(UUID.randomUUID(), UUID.randomUUID(),
+                UUID.randomUUID(), UUID.randomUUID(), "INPUT_ERROR", true, List.of());
+        var body = json.writeValueAsString(input);
+        mvc.perform(consumptionRequest(path, "test-production-gateway", body)).andExpect(status().isUnauthorized());
+        mvc.perform(consumptionRequest(path, "test-production-read", body)).andExpect(status().isUnauthorized());
+        verifyNoInteractions(service, recipes);
+        when(service.cancellationWaste(any(), any())).thenReturn(new ProductionModels.Document(
+                UUID.randomUUID(), tenant, branch, "WASTE", Instant.now(), "{}", BigDecimal.ZERO, List.of()));
+        mvc.perform(consumptionRequest(path, "test-order-writer", body)).andExpect(status().isOk());
+        verify(service).cancellationWaste(argThat(w -> w.role().equals("ORDER") && w.tenantId().equals(tenant)
+                && w.branchId().equals(branch)), eq(input));
+    }
+
+    @Test
     void sequencedEndpointRequiresOrderAndNeverFallsBackToLegacy() throws Exception {
         String legacy = "/internal/inventory/consumptions";
         String sequenced = legacy + "/sequenced";

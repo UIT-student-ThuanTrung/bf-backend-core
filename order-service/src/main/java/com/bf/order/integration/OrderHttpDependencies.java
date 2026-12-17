@@ -470,6 +470,16 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         }
         if ("INVENTORY".equals(target)) {
             String invAction = payload.path("action").asText();
+            if ("CANCELLATION_WASTE".equals(invAction)) {
+                ObjectNode body = (ObjectNode) payload.deepCopy();
+                body.remove("action");
+                body.remove("eventId");
+                JsonNode doc = call("inventory", "waste", body, JsonNode.class);
+                if (doc == null || doc.path("documentId").asText("").isBlank()) {
+                    throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
+                }
+                return;
+            }
             if ("REVERSE_SALE".equals(invAction)) {
                 ObjectNode body = json.createObjectNode();
                 body.put("operationKey", payload.path("operationKey").asText());
@@ -503,6 +513,15 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         String action;
         if ("KITCHEN".equals(target)) {
             String kitchenAction = payload.path("action").asText();
+            if ("CANCEL_REQUESTED".equals(kitchenAction)) {
+                var guarded = ((ObjectNode) payload).deepCopy();
+                guarded.retain("eventId", "orderId", "orderItemId", "reason", "expectedPartIds", "expectedPartStates");
+                var receipt = call("kitchen", "cancel-item", guarded, DurableAck.class);
+                if (!receipt.durable() || !eventId.equals(receipt.eventId())) {
+                    throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
+                }
+                return;
+            }
             if ("ITEM_CANCELLED".equals(kitchenAction)) {
                 action = "cancel-item";
             } else if ("ITEM_MODIFIED".equals(kitchenAction)) {
@@ -632,6 +651,10 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                                     .build(),
                             HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                if ("kitchen".equals(owner) && "cancel-item".equals(action) && response.statusCode() == 400
+                        && response.headers().firstValue("X-Kitchen-Rejection").orElse("").equals("PREPARATION_CHANGED")) {
+                    throw OrderFailure.conflict("PREPARATION_CHANGED");
+                }
                 if (service) {
                     if (response.statusCode() == 401 || response.statusCode() == 403) {
                         throw new OrderFailure(
