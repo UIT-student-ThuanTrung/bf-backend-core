@@ -55,6 +55,30 @@ class ImagePreprocessorTest {
                 .hasMessageContaining("Only PNG and JPEG");
     }
 
+    @Test
+    void rejectsTiltedRowsInEitherDirectionButAllowsSlightSkew() throws IOException {
+        for (int degrees : new int[]{-15, 2, 9}) {
+            var image = new BufferedImage(640, 480, BufferedImage.TYPE_INT_RGB);
+            var graphics = image.createGraphics();
+            graphics.setColor(Color.WHITE);
+            graphics.fillRect(0, 0, 640, 480);
+            graphics.rotate(Math.toRadians(degrees), 320, 240);
+            graphics.setColor(Color.BLACK);
+            graphics.fillRect(60, 150, 520, 3);
+            graphics.fillRect(60, 300, 520, 3);
+            graphics.dispose();
+            var out = new ByteArrayOutputStream();
+            ImageIO.write(image, "png", out);
+            if (degrees == 2) {
+                assertThat(preprocessor.preprocess(out.toByteArray()).resized()).isFalse();
+            } else {
+                assertThatThrownBy(() -> preprocessor.preprocess(out.toByteArray()))
+                        .isInstanceOf(OcrException.class)
+                        .hasMessageContaining("retake");
+            }
+        }
+    }
+
     private static byte[] createTestImage(int width, int height, String format) throws IOException {
         var img = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
         var g = img.createGraphics();

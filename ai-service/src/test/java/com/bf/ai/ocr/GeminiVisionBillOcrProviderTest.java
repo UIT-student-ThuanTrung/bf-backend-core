@@ -116,6 +116,8 @@ class GeminiVisionBillOcrProviderTest {
         assertThat(capturedApiKey.get()).isEqualTo("test-gemini-key");
 
         JsonNode sent = jsonMapper.readTree(capturedBody.get());
+        assertThat(sent.path("systemInstruction").path("parts").get(0).path("text").asString())
+                .contains("visibly tilted", "request a retake", "empty \"lines\" array");
         assertThat(sent.path("generationConfig").path("responseMimeType").asString()).isEqualTo("application/json");
         assertThat(sent.path("generationConfig").path("temperature").asDouble()).isEqualTo(0.0);
         assertThat(sent.path("generationConfig").path("thinkingConfig").path("thinkingBudget").asInt()).isEqualTo(0);
