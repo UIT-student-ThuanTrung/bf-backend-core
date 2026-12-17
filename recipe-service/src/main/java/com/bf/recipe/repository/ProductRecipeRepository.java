@@ -25,7 +25,7 @@ public interface ProductRecipeRepository extends JpaRepository<ProductRecipe, UU
 
     boolean existsByTenantIdAndSellingProductIdAndRawMaterialId(UUID tenantId, UUID sellingProductId, UUID rawMaterialId);
 
-    void deleteBySellingProductId(UUID sellingProductId);
+    long deleteBySellingProductId(UUID sellingProductId);
 
     void deleteByTenantIdAndSellingProductId(UUID tenantId, UUID sellingProductId);
 
