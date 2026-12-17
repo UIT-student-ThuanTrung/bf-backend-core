@@ -480,6 +480,48 @@ class InventoryPostgresTest {
     }
 
     @Test
+    void stocktakePreservesReceiptAndRejectsUncertifiedLateSaleBeforeAndAfterApproval() {
+        var raw = create();
+        opening(raw);
+        var order = new InventoryIdentity(owner.tenantId(), owner.branchId(), owner.userId(), "ORDER");
+        var snapshot = new ProductionModels.ConsumptionSnapshot(
+                "{\"recipeSnapshot\":true}",
+                List.of(new ProductionModels.Component(raw.ingredientId(), BigDecimal.ONE, raw.baseUnit())));
+        var late = new ProductionModels.Consumption(UUID.randomUUID(), UUID.randomUUID(), BigDecimal.ONE,
+                Instant.now(), List.of(), ProductionModels.Trigger.DONE);
+        var submitted = submit(count(stocktake(), raw.ingredientId(), "995"));
+        var first = review(submitted);
+        var purchase = purchases();
+        var receipt = tx.execute(s -> purchase.create(owner, UUID.randomUUID(),
+                input(raw.ingredientId(), "10", "2", "PAID", null)));
+        confirm(purchase, receipt, false);
+        assertCutoverConflict("LEGACY_SOURCE_UNCERTIFIED", order, late, snapshot);
+        assertThat(balance(raw)).isEqualByComparingTo("1010");
+
+        var manager = new InventoryIdentity(owner.tenantId(), owner.branchId(), UUID.randomUUID(), "MANAGER");
+        var id = submitted.stocktakeId();
+        var etag = StocktakeService.etag(submitted);
+        var valuation = StocktakeModels.ReviewInput.defaults();
+        var stale = new StocktakeModels.Approve(first.fingerprint(), "QA physical review", valuation);
+        assertThatThrownBy(() -> tx.execute(s -> stocktakes().approve(manager, id, etag, UUID.randomUUID(), stale)))
+                .isInstanceOfSatisfying(InventoryException.class,
+                        error -> assertThat(error.errorCode()).isEqualTo("CHECKPOINT_INVALIDATED"));
+        var updated = tx.execute(s -> stocktakes().review(manager, id, valuation));
+        var line = updated.lines().getFirst();
+        assertThat(line.systemQty()).isEqualByComparingTo("1000");
+        assertThat(line.changesSinceSnapshot()).isEqualByComparingTo("10");
+        assertThat(line.projectedQty()).isEqualByComparingTo("1005");
+        var approval = new StocktakeModels.Approve(updated.fingerprint(), "QA receipt reconciled", valuation);
+        var key = UUID.randomUUID();
+        var posted = tx.execute(s -> stocktakes().approve(manager, id, etag, key, approval));
+        assertThat(posted.approvedBy()).isEqualTo(manager.userId());
+        assertCutoverConflict("LEGACY_SOURCE_UNCERTIFIED", order, late, snapshot);
+        assertThat(balance(raw)).isEqualByComparingTo("1005");
+        var replay = tx.execute(s -> stocktakes().approve(manager, id, etag, key, approval));
+        assertThat(replay).isEqualTo(posted);
+    }
+
+    @Test
     void stocktakeMissingCountDiffersFromZeroAndOverlapsAreRejected() {
         var raw = create();
         var st = stocktake();
@@ -2730,6 +2772,11 @@ class InventoryPostgresTest {
                                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aF1sAAAAASUVORK5CYII=");
         var upload = new MockMultipartFile("file", "invoice.png", "image/png", png);
         var attachment = tx.execute(s -> files.upload(owner, upload));
+        assertThat(directory.resolve(owner.tenantId().toString()).resolve(attachment.attachmentId() + ".bin"))
+                .hasBinaryContent(png);
+        var foreign = new InventoryIdentity(UUID.randomUUID(), owner.branchId(), owner.userId(), "OWNER");
+        assertThatThrownBy(() -> tx.execute(s -> files.download(foreign, attachment.attachmentId())))
+                .isInstanceOfSatisfying(InventoryException.class, failure -> assertThat(failure.status()).isEqualTo(404));
         assertThat(tx.execute(s -> files.download(owner, attachment.attachmentId())).content())
                 .isEqualTo(png);
         var other =

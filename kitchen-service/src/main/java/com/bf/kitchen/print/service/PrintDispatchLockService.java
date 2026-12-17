@@ -42,11 +42,11 @@ public class PrintDispatchLockService {
         this(null);
     }
 
-    public boolean tryClaim(UUID jobId, String deviceId) {
-        if (jobId == null || deviceId == null || deviceId.isBlank()) {
+    public boolean tryClaim(UUID tenantId, UUID jobId, String deviceId) {
+        if (tenantId == null || jobId == null || deviceId == null || deviceId.isBlank()) {
             return false;
         }
-        String key = KEY_PREFIX + jobId;
+        String key = KEY_PREFIX + tenantId + ":" + jobId;
         String holder = deviceId.trim();
 
         if (redisEnabled && stringRedisTemplate != null) {
@@ -77,9 +77,11 @@ public class PrintDispatchLockService {
         return true;
     }
 
-    public void release(UUID jobId) {
-        if (jobId == null) return;
-        String key = KEY_PREFIX + jobId;
+    public void release(UUID tenantId, UUID jobId) {
+        if (tenantId == null || jobId == null) {
+            return;
+        }
+        String key = KEY_PREFIX + tenantId + ":" + jobId;
         localLocks.remove(key);
         if (redisEnabled && stringRedisTemplate != null) {
             try {
