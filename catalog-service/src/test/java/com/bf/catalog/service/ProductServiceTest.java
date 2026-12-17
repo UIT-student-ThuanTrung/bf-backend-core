@@ -8,7 +8,6 @@ import com.bf.catalog.dto.request.UpdateProductRequest;
 import com.bf.catalog.dto.request.VariantRequest;
 import com.bf.catalog.dto.response.BatchAvailabilityCheckResponse;
 import com.bf.catalog.dto.response.BranchAvailabilityResponse;
-import com.bf.catalog.dto.response.ProductAvailabilityLogResponse;
 import com.bf.catalog.dto.response.ProductResponse;
 import com.bf.catalog.entity.Category;
 import com.bf.catalog.entity.OptionItem;
@@ -30,7 +29,6 @@ import com.bf.catalog.repository.ProductVariantRepository;
 import com.bf.catalog.service.impl.ProductServiceImpl;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
-import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,7 +54,12 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.argThat;
+import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class ProductServiceTest {
@@ -81,6 +84,9 @@ class ProductServiceTest {
 
     @Spy
     private ProductMapper productMapper = Mappers.getMapper(ProductMapper.class);
+
+    @Mock
+    private PriceActivity priceActivity;
 
     @InjectMocks
     private ProductServiceImpl productService;
@@ -267,6 +273,7 @@ class ProductServiceTest {
                 .thenReturn(product);
 
         ProductResponse response = productService.updateProduct(productId, request);
+        verify(priceActivity).prepare();
 
         assertThat(response).isNotNull();
         verify(productRepository).save(any(Product.class));
@@ -306,6 +313,7 @@ class ProductServiceTest {
                 .thenAnswer(inv -> inv.getArgument(0));
 
         ProductResponse response = productService.updateProduct(productId, request);
+        verify(priceActivity).prepare();
 
         assertThat(response).isNotNull();
         verify(productVariantRepository).deleteAll(argThat((List<ProductVariant> list) ->

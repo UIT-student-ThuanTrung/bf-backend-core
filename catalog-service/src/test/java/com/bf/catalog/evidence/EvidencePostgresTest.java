@@ -143,6 +143,7 @@ class EvidencePostgresTest {
                         + role);
         root.execute("grant update on " + schema + ".catalog_evidence_requests to " + role);
         root.execute("grant insert, update on " + schema + ".product_branch_settings to " + role);
+        root.execute("grant insert on " + schema + ".price_activity to " + role);
         var args =
                 new ArrayList<>(
                         List.of(
@@ -1735,8 +1736,7 @@ class EvidencePostgresTest {
                 configuredPrepArea,
                 Timestamp.from(Instant.EPOCH),
                 product);
-        root.update(
-                "update " + schema + ".product_variants set base_price=45000 where id=?", variant);
+        setFixtureVariantPrice();
         root.update("update " + schema + ".option_items set price_delta=5000 where id=?", option);
         var before = ownerQueryDatabaseSnapshot();
         var input = object().put("variantId", variant.toString()).put("quantity", 2);
@@ -2176,10 +2176,22 @@ class EvidencePostgresTest {
         assertThat(quoteDatabaseSnapshot()).isEqualTo(afterSetting);
     }
 
+    private void setFixtureVariantPrice() {
+        new TransactionTemplate(new DataSourceTransactionManager(admin)).executeWithoutResult(tx -> {
+            root.queryForMap("""
+                    SELECT set_config('search_path',?,true) AS path,
+                           set_config('bf.price_tenant',?,true) AS tenant,
+                           set_config('bf.price_branch',?,true) AS branch,
+                           set_config('bf.price_actor',?,true) AS actor
+                    """, schema, TENANT.toString(), BRANCH.toString(), UUID.randomUUID().toString());
+            root.update("update product_variants set base_price=45000 where id=?", variant);
+        });
+    }
+
     @Test
     void ownerOverridesBranchSaleWithoutChangingOtherBranchesOrToppingPrices() throws Exception {
         root.update("update " + schema + ".products set prep_area_id=? where id=?", UUID.randomUUID(), product);
-        root.update("update " + schema + ".product_variants set base_price=45000 where id=?", variant);
+        setFixtureVariantPrice();
         root.update("update " + schema + ".option_items set price_delta=5000 where id=?", option);
         String menuPath = "/api/v1/products/branch-menu";
         String productPath = "/api/v1/products/" + product + "/branch-menu";
@@ -2199,6 +2211,33 @@ class EvidencePostgresTest {
         var update = call("PUT", productPath, gatewaySecret, BRANCH, "{\"priceOverride\":55000}", owner);
         assertThat(update.statusCode()).isEqualTo(200);
         assertThat(stored(update.body()).at("/data/variants/0/effectivePrice").asInt()).isEqualTo(55000);
+        String history = "/api/v1/products/owner-activity?actor=" + owner[3] + "&action=BRANCH_PRICE";
+        var events = call("GET", history, gatewaySecret, BRANCH, null, owner);
+        assertThat(events.statusCode()).isEqualTo(200);
+        var items = stored(events.body()).at("/data/entries");
+        String range = "&from=" + stored(events.body()).at("/data/fromInclusive").asText()
+                + "&to=" + stored(events.body()).at("/data/toExclusive").asText();
+        var export = call("GET", history + range, gatewaySecret, BRANCH, null, owner);
+        assertThat(export.statusCode()).isEqualTo(200);
+        assertThat(stored(export.body()).at("/data/entries")).isEqualTo(items);
+        assertThat(items.size()).isEqualTo(1);
+        assertThat(items.get(0).path("actorId").asText()).isEqualTo(owner[3]);
+        assertThat(items.get(0).path("resourceId").asText()).isEqualTo(product.toString());
+        assertThat(items.get(0).path("afterValue").asText()).isEqualTo("55000");
+        assertThat(call("GET", history, gatewaySecret, BRANCH, null, cashier).statusCode()).isEqualTo(403);
+        var isolated = call("GET", history, gatewaySecret, OTHER_BRANCH, null, owner);
+        assertThat(isolated.statusCode()).isEqualTo(200);
+        assertThat(stored(isolated.body()).at("/data/entries").isArray()).isTrue();
+        assertThat(stored(isolated.body()).at("/data/entries").size()).isZero();
+        var tenantRequest = HttpRequest.newBuilder(URI.create("http://localhost:" + port + history))
+                .header("X-Tenant-Id", UUID.randomUUID().toString())
+                .header("X-Branch-Id", BRANCH.toString())
+                .header("X-Internal-Secret", gatewaySecret)
+                .headers(owner).GET().build();
+        var otherTenant = http.send(tenantRequest, HttpResponse.BodyHandlers.ofString());
+        assertThat(otherTenant.statusCode()).isEqualTo(200);
+        assertThat(stored(otherTenant.body()).at("/data/entries").isArray()).isTrue();
+        assertThat(stored(otherTenant.body()).at("/data/entries").size()).isZero();
 
         var pos = call("GET", "/api/v1/products?isTopping=false&branchId=" + BRANCH,
                 gatewaySecret, BRANCH, null, cashier);

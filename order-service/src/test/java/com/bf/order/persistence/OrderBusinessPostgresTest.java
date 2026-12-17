@@ -189,6 +189,13 @@ class OrderBusinessPostgresTest {
         var leased = cancellationLease(worker, accepted.operationId());
         assertThat(as(scope, () -> worker.complete(leased, null))).isTrue();
         assertThat(as(scope, () -> worker.complete(leased, null))).isFalse();
+        String history = schema + ".order_outbox";
+        assertThatThrownBy(() -> root.update("UPDATE " + history + " SET payload='{}' WHERE event_id=?",
+                leased.eventId())).hasMessageContaining("Order cancellation history is immutable");
+        assertThatThrownBy(() -> root.update("DELETE FROM " + history + " WHERE event_id=?",
+                leased.eventId())).hasMessageContaining("Order cancellation history is immutable");
+        assertThatThrownBy(() -> root.update("UPDATE " + history + " SET acknowledged_at=NULL WHERE event_id=?",
+                leased.eventId())).hasMessageContaining("Order activity is immutable");
         assertThat(as(scope, () -> service.get(nextId).holdsTable())).isFalse();
         assertThat(as(scope, () -> service.get(nextId).status())).isEqualTo(Order.Status.CANCELLED);
         assertThat(lifecycleResult(lifecycleHttp(nextId, cancel, next.version(), "fresh", body, scope)))
