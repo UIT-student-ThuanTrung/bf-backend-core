@@ -137,6 +137,14 @@ public class AccessRevocationStore {
         return rows.getFirst();
     }
 
+    public boolean allowed(UUID tenant, String role, RolePermission permission) {
+        jdbc.queryForObject("SELECT set_config('app.tenant_id', ?, true)", String.class, tenant.toString());
+        return Boolean.TRUE.equals(jdbc.queryForObject(
+                "SELECT coalesce((SELECT allowed FROM role_permission_changes "
+                        + "WHERE tenant_id=? AND role_code=? AND permission=? ORDER BY revision DESC LIMIT 1), true)",
+                Boolean.class, tenant, role, permission.name()));
+    }
+
     /** Optional server-side POS binding; absent bindings preserve existing credential behavior. */
     public void verifyPosBinding(String key, UUID user, UUID tenant, UUID branch) {
         var rows =
