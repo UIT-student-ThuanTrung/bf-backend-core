@@ -54,7 +54,9 @@ public class CancellationReport {
                           THEN payload->>'reason' END AS reason
               FROM order_outbox
               WHERE tenant_id=? AND branch_id=? AND target='KITCHEN'
-                AND payload->>'action'='ITEM_CANCELLED' AND created_at>=? AND created_at<?
+                AND (payload->>'action'='ITEM_CANCELLED'
+                     OR (payload->>'action'='CANCEL_REQUESTED' AND acknowledged_at IS NOT NULL))
+                AND created_at>=? AND created_at<?
             )
             SELECT * FROM changes WHERE TRUE
             """;

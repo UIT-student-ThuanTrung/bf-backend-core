@@ -58,7 +58,8 @@ public class SentItemApprovalService {
         }
     }
 
-    public record Assessment(ItemApprovals.Binding binding, SentItemChange.Decision decision) {}
+    public record Assessment(ItemApprovals.Binding binding, SentItemChange.Decision decision,
+            List<SentItemChange.Fact> facts) {}
 
     public Assessment assess(
             OrderRepository.Stored stored,
@@ -112,7 +113,7 @@ public class SentItemApprovalService {
         return new Assessment(
                 new ItemApprovals.Binding(
                         order.orderId(), stored.version(), item.orderItemId(), shift.deviceId(), change.reason(), hash),
-                decision);
+                decision, ordered);
     }
 
     private record Evidence(Change change, List<SentItemChange.Fact> facts, Object quote, UUID shift) {}

@@ -156,6 +156,17 @@ public class OrderRepository {
         return transactions.read(sql -> load(sql, orderId, false));
     }
 
+    public void requireNoPendingCancellation(JdbcOperations sql, UUID id) {
+        var scope = OrderScopeContext.require();
+        if (Boolean.TRUE.equals(sql.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM order_outbox WHERE tenant_id=? AND branch_id=? AND order_id=?
+                AND target='KITCHEN' AND payload->>'action'='CANCEL_REQUESTED' AND acknowledged_at IS NULL
+                AND last_error IS DISTINCT FROM 'PREPARATION_CHANGED')
+                """, Boolean.class, scope.tenantId(), scope.branchId(), id))) {
+            throw OrderFailure.conflict("KITCHEN_CHANGE_PENDING");
+        }
+    }
+
     public Stored save(Stored prepared, int expectedVersion) {
         requireScope(prepared.order());
         return transactions.write(sql -> save(sql, prepared, expectedVersion));
@@ -167,6 +178,7 @@ public class OrderRepository {
         requireScope(order);
         var scope = OrderScopeContext.require();
         var current = load(sql, order.orderId(), true);
+        requireNoPendingCancellation(sql, order.orderId());
         if (current.version() != expectedVersion) {
             throw new OrderFailure(412, "STALE_ORDER_VERSION");
         }

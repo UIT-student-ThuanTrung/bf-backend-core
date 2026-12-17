@@ -21,6 +21,8 @@ import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.EqualBills;
 import com.bf.order.domain.Order;
 import com.bf.order.domain.OrderFailure;
+import com.bf.order.domain.SentItemChange;
+import com.bf.order.api.OrderApi.SentCancellation;
 import com.bf.order.domain.RecipeReferenceSet;
 import com.bf.order.domain.TakeawayPolicy;
 import com.bf.order.dto.request.RefundOrderRequest;
@@ -50,6 +52,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -989,6 +992,137 @@ public class OrderService {
         var stored = prepare(id, version);
         stored.order().releaseTable();
         return commit(stored, version, key, hash, null);
+    }
+
+    public List<SentItemChange.Fact> preparation(UUID id, UUID line) {
+        var order = repository.get(id).order();
+        var role = OrderScopeContext.require().role();
+        if (role != OrderScope.Role.CASHIER && role != OrderScope.Role.MANAGER) {
+            throw new OrderFailure(403, "ITEM_CHANGE_FORBIDDEN");
+        }
+        var ids = order.batches().stream().flatMap(batch -> batch.parts().stream())
+                .filter(part -> line.equals(part.orderItemId())).map(Order.Part::partId).collect(Collectors.toSet());
+        if (ids.isEmpty()) {
+            throw new OrderFailure(404, "RESOURCE_NOT_FOUND");
+        }
+        var facts = dependencies.preparation(line);
+        if (facts == null || facts.size() != ids.size()
+                || facts.stream().anyMatch(f -> f.state() == null || !ids.remove(f.partId()))) {
+            throw OrderFailure.conflict("PREPARATION_UNVERIFIED");
+        }
+        return facts.stream().sorted(Comparator.comparing(SentItemChange.Fact::partId)).toList();
+    }
+
+    private record CancelRequest(
+            String action, UUID eventId, UUID orderId, UUID orderItemId, int version, String reason,
+            List<UUID> expectedPartIds, Map<UUID, String> expectedPartStates,
+            SentItemChange.Decision decision, Order.Item replacement, UUID reviewer, UUID approvalId) {}
+
+    public Result requestCancellation(UUID id, UUID line, int version, String key, SentCancellation input) {
+        authorizeMutation(id);
+        var actor = OrderScopeContext.require();
+        if (actor.role() != OrderScope.Role.CASHIER && actor.role() != OrderScope.Role.MANAGER) {
+            throw new OrderFailure(403, "ITEM_CHANGE_FORBIDDEN");
+        }
+        var safe = new SentCancellation(input.reason(), input.quantity(), input.note(),
+                input.approverId(), null, input.actuals(), input.expected());
+        String hash = hash("POS_CANCEL:" + actor.userId() + ":" + id + ":" + line + ":" + version, safe);
+        return concurrentReplay(key, hash, () -> {
+            var previous = replay(key, hash);
+            if (previous != null) {
+                return previous;
+            }
+            var stored = prepare(id, version);
+            requireNoSavedDiscount(stored.order());
+            var item = stored.order().items().stream().filter(row -> line.equals(row.orderItemId()))
+                    .findFirst().orElseThrow(() -> new OrderFailure(404, "RESOURCE_NOT_FOUND"));
+            SentItemChange.Reason reason;
+            try {
+                reason = SentItemChange.Reason.valueOf(input.reason());
+            } catch (IllegalArgumentException invalid) {
+                throw new OrderFailure(400, "ITEM_REASON_REQUIRED");
+            }
+            boolean edit = input.quantity() != null;
+            var change = new SentItemApprovalService.Change(line, edit ? SentItemChange.Operation.REPLACE
+                    : SentItemChange.Operation.CANCEL, reason, input.note(), edit ? input.quantity() : item.quantity(),
+                    input.actuals() == null ? List.of() : input.actuals());
+            var quote = edit ? dependencies.quote(new ItemInput(item.quote().variantId(), input.quantity(),
+                    item.quote().options().stream().map(Order.Option::optionItemId).toList(), input.note())) : null;
+            if (edit && (quote.unitPriceSnapshot().compareTo(item.quote().unitPriceSnapshot()) != 0
+                    || !quote.options().equals(item.quote().options()) || !quote.vatRate().equals(item.quote().vatRate()))) {
+                throw OrderFailure.conflict("ITEM_PRICE_CHANGED");
+            }
+            var approvals = new SentItemApprovalService(repository, dependencies, transactions, itemPinClient);
+            var assessment = approvals.assess(stored, change, quote);
+            if (!assessment.facts().equals(input.expected())) {
+                throw OrderFailure.conflict("PREPARATION_CHANGED");
+            }
+            if (assessment.decision().independentPin() && (input.approverId() == null || input.pin() == null)) {
+                throw new OrderFailure(403, "ITEM_APPROVAL_REQUIRED");
+            }
+            if (!assessment.decision().independentPin() && (input.pin() != null || input.approverId() != null)) {
+                throw OrderFailure.conflict("PREPARATION_CHANGED");
+            }
+            if (actor.userId().equals(input.approverId())) {
+                throw new OrderFailure(403, "INDEPENDENT_APPROVER_REQUIRED");
+            }
+            var replacement = edit ? new Order.Item(UUID.randomUUID(), quote, input.quantity(), input.note(),
+                    Order.Progress.DRAFT, actor.userId(), now()) : null;
+            var before = View.of(stored);
+            stored.order().applySentChange(line, assessment.decision(), reason, input.note(), replacement,
+                    actor.userId(), input.approverId());
+            UUID permit = assessment.decision().independentPin()
+                    ? approvals.approve(assessment, input.approverId(), input.pin()).approvalId() : null;
+            UUID operation = UUID.randomUUID();
+            var result = transactions.write(sql -> {
+                lockKey(sql, key);
+                var replayed = replay(sql, key, hash);
+                if (replayed != null) {
+                    return replayed;
+                }
+                var reviewer = approvals.consume(sql, assessment, permit);
+                repository.requireNoPendingCancellation(sql, id);
+                var states = assessment.facts().stream().collect(Collectors.toMap(
+                        SentItemChange.Fact::partId, part -> part.state().name()));
+                var event = new CancelRequest("CANCEL_REQUESTED", operation, id, line, version, reason.name(),
+                        List.copyOf(states.keySet()), states, assessment.decision(), replacement, reviewer, permit);
+                enqueue(sql, id, operation, operation, "KITCHEN", event);
+                return remember(sql, key, hash, new Result(before, operation));
+            });
+            triggerFastDispatch();
+            return result;
+        });
+    }
+
+    // The outbox receipt, financial edit and any table release must commit together.
+    void finishCancellation(JdbcOperations sql, String payload, UUID actor) {
+        var request = repository.decode(payload, CancelRequest.class);
+        var stored = requireVersion(repository.load(sql, request.orderId(), true), request.version());
+        boolean held = stored.order().holdsTable();
+        stored.order().applySentChange(request.orderItemId(), request.decision(),
+                SentItemChange.Reason.valueOf(request.reason()), null, request.replacement(), actor, request.reviewer());
+        refreshDemoFee(stored.order());
+        var saved = repository.save(sql, stored, request.version());
+        for (var actual : request.decision().actuals()) {
+            enqueueWaste(sql, request, actual.partId(), false, actual.used());
+        }
+        for (var part : request.decision().referenceOnly()) {
+            enqueueWaste(sql, request, part, true, List.of());
+        }
+        if (held && !saved.order().holdsTable()) {
+            tableEvent(sql, saved, request.eventId());
+        }
+    }
+
+    private record WasteEvent(String action, UUID eventId, UUID sourcePartId, UUID orderId,
+            UUID orderItemId, UUID reviewer, String reason, boolean referenceOnly, List<SentItemChange.Usage> used) {}
+
+    private void enqueueWaste(JdbcOperations sql, CancelRequest request, UUID part, boolean reference,
+            List<SentItemChange.Usage> used) {
+        UUID event = UUID.randomUUID();
+        enqueue(sql, request.orderId(), request.eventId(), event, "INVENTORY",
+                new WasteEvent("CANCELLATION_WASTE", event, part, request.orderId(), request.orderItemId(),
+                        request.reviewer(), request.reason(), reference, used));
     }
 
     public Result cancelItem(UUID id, UUID itemId, int version, String key, CancelItemInput input) {

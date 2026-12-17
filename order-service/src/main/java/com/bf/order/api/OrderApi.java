@@ -2,6 +2,8 @@ package com.bf.order.api;
 
 import com.bf.order.domain.ManualDiscountCalculator;
 import com.bf.order.domain.Order;
+import com.bf.order.domain.SentItemChange.Actual;
+import com.bf.order.domain.SentItemChange.Fact;
 import com.bf.order.domain.ServiceFeeCalculator;
 import com.bf.order.domain.VatCalculator;
 import com.bf.order.persistence.OrderRepository.Stored;
@@ -99,6 +101,17 @@ public final class OrderApi {
 
         public PaymentInput(String paymentMethod, BigDecimal amount, String transactionReference) {
             this(paymentMethod, amount, transactionReference, null);
+        }
+    }
+
+    public record SentCancellation(
+            @NotBlank String reason, @Min(1) Integer quantity, @Size(max = 200) String note,
+            UUID approverId, @Pattern(regexp = "[0-9]{4}") String pin,
+            @Size(max = 100) List<@NotNull Actual> actuals,
+            @Size(max = 1000) List<@NotNull Fact> expected) {
+        @Override
+        public String toString() {
+            return "SentCancellation[redacted]";
         }
     }
 

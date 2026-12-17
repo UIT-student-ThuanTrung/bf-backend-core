@@ -7,7 +7,12 @@ import com.bf.order.integration.OrderDependencies;
 import com.bf.order.persistence.OrderTransactionExecutor;
 import com.bf.order.security.OrderScope;
 import jakarta.annotation.PreDestroy;
-import java.util.*;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.springframework.beans.factory.annotation.Value;
@@ -30,25 +35,42 @@ public class OrderOutbox {
                         t.setDaemon(true);
                         return t;
                     });
+    private OrderService orders;
+
+    @Autowired
+    void connectOrders(@Lazy OrderService service) {
+        orders = service;
+    }
+
     public OrderOutbox(OrderTransactionExecutor transactions, OrderJobExecutor jobs, OrderDependencies dependencies,
                        @Value("${order.outbox.authorities:}") String authorities,
                        @Value("${order.outbox.max-attempts:8}") int maxAttempts) {
-        this.transactions = transactions; this.jobs = jobs; this.dependencies = dependencies;
-        if (maxAttempts < 1 || maxAttempts > 100) throw new IllegalArgumentException("Invalid outbox retry bound");
+        this.transactions = transactions;
+        this.jobs = jobs;
+        this.dependencies = dependencies;
+        if (maxAttempts < 1 || maxAttempts > 100) {
+            throw new IllegalArgumentException("Invalid outbox retry bound");
+        }
         this.maxAttempts = maxAttempts;
         this.authorities = Arrays.stream(authorities.split(",")).map(String::trim).filter(s -> !s.isEmpty()).map(s -> {
             String[] p = s.split(":", -1);
-            if (p.length != 4) throw new IllegalArgumentException("Outbox authority must be tenant:branch:actor:role");
+            if (p.length != 4) {
+                throw new IllegalArgumentException("Outbox authority must be tenant:branch:actor:role");
+            }
             var scope = new OrderScope(OrderScope.uuid(p[0]), OrderScope.uuid(p[1]), OrderScope.uuid(p[2]), OrderScope.Role.valueOf(p[3]));
             jobs.execute(scope, () -> null); // Explicit roster permission required at startup.
             return scope;
         }).toList();
     }
+
     public record Leased(UUID eventId, String target, String payload, UUID token, int attempts,
                          UUID actorId, OrderScope.Role actorRole) {}
+
     @Scheduled(fixedDelayString = "${order.outbox.poll-ms:1000}")
     public void poll() {
-        for (var authority : authorities) drainScope(authority);
+        for (var authority : authorities) {
+            drainScope(authority);
+        }
     }
 
     /**
@@ -56,7 +78,9 @@ public class OrderOutbox {
      * without waiting for the 1s scheduled poll. Scheduled poll remains the durable retry net.
      */
     public void dispatchAsync(OrderScope scope) {
-        if (scope == null || authorities.isEmpty()) return;
+        if (scope == null || authorities.isEmpty()) {
+            return;
+        }
         fastDispatchExecutor.execute(
                 () -> {
                     try {
@@ -73,7 +97,9 @@ public class OrderOutbox {
                 () -> {
                     for (int i = 0; i < 20; i++) {
                         var leased = claim();
-                        if (leased == null) break;
+                        if (leased == null) {
+                            break;
+                        }
                         deliver(leased);
                     }
                     return null;
@@ -84,9 +110,11 @@ public class OrderOutbox {
     void shutdownFastDispatch() {
         fastDispatchExecutor.shutdownNow();
     }
+
     public Leased claim() {
         return transactions.write(sql -> {
-            var scope = OrderScopeContext.require(); UUID token = UUID.randomUUID();
+            var scope = OrderScopeContext.require();
+            UUID token = UUID.randomUUID();
             var rows = sql.query("""
                 UPDATE order_outbox SET lease_until=CURRENT_TIMESTAMP+interval '60 seconds',lease_token=?,attempts=attempts+1
                 WHERE tenant_id=? AND branch_id=? AND event_id=(
@@ -95,23 +123,27 @@ public class OrderOutbox {
                     AND (lease_until IS NULL OR lease_until<CURRENT_TIMESTAMP)
                     ORDER BY created_at,event_id LIMIT 1 FOR UPDATE SKIP LOCKED)
                 RETURNING event_id,target,payload,attempts,actor_id,actor_role
-                """, (rs, n) -> new Leased(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), token,
+                    """, (rs, n) -> new Leased(rs.getObject(1, UUID.class), rs.getString(2), rs.getString(3), token,
                     rs.getInt(4), rs.getObject(5, UUID.class), OrderScope.Role.valueOf(rs.getString(6))),
                     token, scope.tenantId(), scope.branchId(), scope.tenantId(), scope.branchId());
             return rows.isEmpty() ? null : rows.getFirst();
         });
     }
+
     public void deliver(Leased event) {
-        String error = null;
         var scope = OrderScopeContext.require();
-        try {
-            jobs.execute(new OrderScope(scope.tenantId(), scope.branchId(), event.actorId(), event.actorRole()), () -> {
-                dependencies.deliver(event.target(), event.payload()); return null;
-            });
-        } catch (OrderFailure ex) { error = ex.code(); }
-        // Unexpected failures deliberately leave a lease for recovery; never fabricate an ACK.
-        complete(event, error);
+        jobs.execute(new OrderScope(scope.tenantId(), scope.branchId(), event.actorId(), event.actorRole()), () -> {
+            String error = null;
+            try {
+                dependencies.deliver(event.target(), event.payload());
+            } catch (OrderFailure ex) {
+                error = ex.code();
+            }
+            // Keep downstream table events under the original actor. A failed commit leaves the lease recoverable.
+            return complete(event, error);
+        });
     }
+
     public boolean complete(Leased event, String error) {
         return transactions.write(sql -> {
             var scope = OrderScopeContext.require();
@@ -121,6 +153,16 @@ public class OrderOutbox {
                     UPDATE order_outbox SET acknowledged_at=CURRENT_TIMESTAMP,lease_until=NULL,lease_token=NULL,last_error=NULL
                     WHERE tenant_id=? AND branch_id=? AND event_id=? AND lease_token=? AND acknowledged_at IS NULL
                     """, scope.tenantId(), scope.branchId(), event.eventId(), event.token());
+                if (changed == 1 && "KITCHEN".equals(event.target())) {
+                    var requests = sql.query("""
+                            SELECT payload::text,actor_id FROM order_outbox
+                            WHERE tenant_id=? AND branch_id=? AND event_id=? AND payload->>'action'='CANCEL_REQUESTED'
+                            """, (rs, n) -> Map.entry(rs.getString(1), rs.getObject(2, UUID.class)),
+                            scope.tenantId(), scope.branchId(), event.eventId());
+                    for (var row : requests) {
+                        orders.finishCancellation(sql, row.getKey(), row.getValue());
+                    }
+                }
             } else {
                 String safeError = error.matches("[A-Z_]{1,64}") ? error : "DEPENDENCY_DELIVERY_FAILED";
                 long seconds = Math.min(300, 1L << Math.min(event.attempts(), 8));
@@ -128,7 +170,9 @@ public class OrderOutbox {
                     UPDATE order_outbox SET lease_until=NULL,lease_token=NULL,last_error=?,quarantined=?,
                         next_attempt_at=CURRENT_TIMESTAMP+(? * interval '1 second')
                     WHERE tenant_id=? AND branch_id=? AND event_id=? AND lease_token=? AND acknowledged_at IS NULL
-                    """, safeError, event.attempts() >= maxAttempts, seconds, scope.tenantId(), scope.branchId(), event.eventId(), event.token());
+                    """, safeError,
+                        event.attempts() >= maxAttempts || "PREPARATION_CHANGED".equals(safeError),
+                        seconds, scope.tenantId(), scope.branchId(), event.eventId(), event.token());
             }
             return changed == 1;
         });

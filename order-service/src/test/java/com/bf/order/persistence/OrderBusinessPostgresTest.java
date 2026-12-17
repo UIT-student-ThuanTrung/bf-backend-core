@@ -24,6 +24,7 @@ import com.bf.order.api.OrderApi.Result;
 import com.bf.order.api.OrderApi.Send;
 import com.bf.order.api.OrderApi.SplitOrderInput;
 import com.bf.order.context.OrderJobExecutor;
+import com.bf.order.domain.SentItemChange;
 import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.EqualBills;
 import com.bf.order.domain.Order;
@@ -142,6 +143,68 @@ class OrderBusinessPostgresTest {
                 new OrderScope(tenant, UUID.randomUUID(), actor, owner.role()))) {
             assertThat(as(other, () -> report.list(null, null, null, null, 0)).entries()).isEmpty();
         }
+    }
+
+    @Test
+    void posCancellationWaitsForKitchenReceiptAndRejectsStateRaces() throws Exception {
+        var sent = send(add(create(UUID.randomUUID()))).order();
+        var id = sent.orderId();
+        var item = sent.items().getFirst().orderItemId();
+        var part = sent.batches().getFirst().parts().getFirst().partId();
+        owners.currentCounter = owners.activeCounter = UUID.randomUUID();
+        owners.preparation = List.of(new SentItemChange.Fact(part, SentItemChange.State.QUEUED));
+        var action = "items/" + item + "/cancel";
+        var input = Map.of("reason", "INPUT_ERROR", "expected", owners.preparation);
+        var worker = app.getBean(OrderOutbox.class);
+        var pending = lifecycleResult(lifecycleHttp(id, action, sent.version(), "pending", input, scope));
+        assertThat(pending.order().holdsTable()).isTrue();
+        assertThat(as(scope, () -> service.get(id).status())).isEqualTo(Order.Status.PENDING);
+        assertThat(lifecycleHttp(id, action, sent.version(), "duplicate", input, scope).statusCode()).isEqualTo(409);
+        var stale = cancellationLease(worker, pending.operationId());
+        assertThat(stale.payload()).contains("expectedPartStates", part.toString(), "QUEUED");
+        assertThat(as(scope, () -> worker.complete(stale, "PREPARATION_CHANGED"))).isTrue();
+        assertThat(as(scope, () -> service.get(id).holdsTable())).isTrue();
+        owners.preparation = List.of(new SentItemChange.Fact(part, SentItemChange.State.DONE));
+        assertThat(lifecycleHttp(id, action, sent.version(), "changed", input, scope).statusCode()).isEqualTo(409);
+        var done = Map.of("reason", "INPUT_ERROR", "expected", owners.preparation);
+        assertThat(lifecycleHttp(id, action, sent.version(), "pin-required", done, scope).statusCode()).isEqualTo(403);
+        owners.preparation = List.of(new SentItemChange.Fact(part, SentItemChange.State.QUEUED));
+        var edit = Map.of("reason", "INPUT_ERROR", "expected", owners.preparation,
+                "quantity", 2, "note", "no ice");
+        var replacement = lifecycleResult(lifecycleHttp(id, action, sent.version(), "edit", edit, scope));
+        var editLease = cancellationLease(worker, replacement.operationId());
+        assertThat(as(scope, () -> worker.complete(editLease, null))).isTrue();
+        var edited = as(scope, () -> service.get(id));
+        assertThat(edited.holdsTable()).isTrue();
+        assertThat(edited.items()).anyMatch(row -> row.status() == Order.Progress.DRAFT
+                && row.quantity() == 2 && "no ice".equals(row.note()));
+        var next = send(add(create(UUID.randomUUID()))).order();
+        var nextId = next.orderId();
+        var nextItem = next.items().getFirst().orderItemId();
+        var nextPart = next.batches().getFirst().parts().getFirst().partId();
+        owners.preparation = List.of(new SentItemChange.Fact(nextPart, SentItemChange.State.QUEUED));
+        var cancel = "items/" + nextItem + "/cancel";
+        var body = Map.of("reason", "INPUT_ERROR", "expected", owners.preparation);
+        var accepted = lifecycleResult(lifecycleHttp(nextId, cancel, next.version(), "fresh", body, scope));
+        var leased = cancellationLease(worker, accepted.operationId());
+        assertThat(as(scope, () -> worker.complete(leased, null))).isTrue();
+        assertThat(as(scope, () -> worker.complete(leased, null))).isFalse();
+        assertThat(as(scope, () -> service.get(nextId).holdsTable())).isFalse();
+        assertThat(as(scope, () -> service.get(nextId).status())).isEqualTo(Order.Status.CANCELLED);
+        assertThat(lifecycleResult(lifecycleHttp(nextId, cancel, next.version(), "fresh", body, scope)))
+                .isEqualTo(accepted);
+    }
+
+    private OrderOutbox.Leased cancellationLease(OrderOutbox worker, UUID event) {
+        for (int n = 0; n < 15; n++) {
+            var row = as(scope, worker::claim);
+            assertThat(row).isNotNull();
+            if (row.eventId().equals(event)) {
+                return row;
+            }
+            as(scope, () -> worker.complete(row, null));
+        }
+        throw new AssertionError("Missing cancellation");
     }
 
     @Test
@@ -1204,6 +1267,11 @@ class OrderBusinessPostgresTest {
         volatile BigDecimal unitPrice = new BigDecimal("108000");
         volatile String shiftStatus = "OPEN";
         volatile UUID revokedCounter, currentCounter, activeCounter;
+        volatile List<SentItemChange.Fact> preparation = List.of();
+
+        public List<SentItemChange.Fact> preparation(UUID itemId) {
+            return preparation;
+        }
 
         public UUID currentPos() {
             if (currentCounter == null) {
@@ -1473,6 +1541,7 @@ class OrderBusinessPostgresTest {
         owners.unitPrice = new BigDecimal("108000");
         owners.shiftStatus = "OPEN";
         owners.revokedCounter = owners.currentCounter = owners.activeCounter = null;
+        owners.preparation = List.of();
         OrderScopeContext.clear();
         owners.takeawayEnabled = true;
         owners.contactPublished = false;
