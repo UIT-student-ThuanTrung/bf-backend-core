@@ -99,6 +99,24 @@ class PosDeviceProvidersPostgresTest {
                 .isEqualTo(409);
         String cashier = token(cashier(owner, "CASHIER"));
         assertThat(call("POST", "", cashier, body).status()).isEqualTo(403);
+        int gateway = IdentityLifecycleProvidersPostgresTest.GATEWAY.getFirst();
+        String path = "/api/v1/auth/owner-activity";
+        var history = BranchContextProvidersPostgresTest.call(
+                gateway, "GET", path, owner.token(), null, Map.of());
+        assertThat(history.status()).isEqualTo(200);
+        assertThat(history.data().path("entries").size()).isEqualTo(1);
+        var entry = history.data().path("entries").get(0);
+        assertThat(entry.path("action").asText()).isEqualTo("DEVICE_REGISTER");
+        assertThat(entry.path("deviceId")).isEqualTo(first.data().path("deviceId"));
+        assertThat(entry.path("actorId").asText()).isEqualTo(owner.actor().user().toString());
+        assertThat(BranchContextProvidersPostgresTest.call(
+                gateway, "GET", path, cashier, null, Map.of()).status()).isEqualTo(403);
+        var other = BranchContextProvidersPostgresTest.owner();
+        var isolated = BranchContextProvidersPostgresTest.call(
+                gateway, "GET", path, other.token(), null, Map.of());
+        assertThat(isolated.status()).isEqualTo(200);
+        assertThat(isolated.data().path("entries").isArray()).isTrue();
+        assertThat(isolated.data().path("entries").size()).isZero();
         assertThat(
                         call(
                                         "POST",

@@ -1,5 +1,6 @@
 package com.bf.auth.service;
 
+import com.bf.auth.device.OwnerActivity;
 import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.response.StaffResponse;
 import com.bf.auth.entity.Role;
@@ -39,7 +40,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Suite kiểm thử cô lập đa khách thuê (Multi-tenancy Isolation Test Suite).
@@ -69,11 +72,12 @@ class StaffServiceTenantIsolationTest {
     private PasswordEncoder passwordEncoder;
 
     @Mock
-    private com.bf.auth.service.JwtTokenService jwtTokenService;
+    private JwtTokenService jwtTokenService;
 
     @Spy
     private StaffMapper staffMapper = Mappers.getMapper(StaffMapper.class);
 
+    @Mock private OwnerActivity activity;
     @InjectMocks
     private StaffServiceImpl staffService;
 
