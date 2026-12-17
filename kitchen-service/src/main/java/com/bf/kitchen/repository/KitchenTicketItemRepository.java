@@ -17,7 +17,12 @@ public interface KitchenTicketItemRepository extends JpaRepository<KitchenTicket
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<KitchenTicketItem> findForUndoByIdAndTenantIdAndBranchId(UUID id, UUID tenantId, UUID branchId);
 
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
     Optional<KitchenTicketItem> findByIdAndTenantIdAndBranchId(UUID id, UUID tenantId, UUID branchId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    List<KitchenTicketItem> findForServingByTenantIdAndBranchIdAndTicketIdOrderById(
+            UUID tenantId, UUID branchId, UUID ticketId);
 
     List<KitchenTicketItem> findByTenantIdAndBranchIdAndTicketId(UUID tenantId, UUID branchId, UUID ticketId);
 
