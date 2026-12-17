@@ -44,6 +44,8 @@ public class OrderSecurity {
                 .authorizeHttpRequests(a -> a
                         .requestMatchers(HttpMethod.GET, "/v3/api-docs", "/v3/api-docs/**").permitAll()
                         .requestMatchers("/error").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/orders/guest-entry").permitAll()
+                        .requestMatchers("/api/v1/orders/guest-tables/**").hasRole("CASHIER")
                         .requestMatchers("/internal/v1/orders/**").hasRole("INTERNAL")
                         .requestMatchers("/internal", "/internal/**").denyAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/orders/*/contact")
@@ -120,6 +122,11 @@ public class OrderSecurity {
                     return;
                 }
 
+                if ("POST".equals(request.getMethod())
+                        && "/api/v1/orders/guest-entry".equals(request.getRequestURI())) {
+                    chain.doFilter(request, response);
+                    return;
+                }
                 String path = request.getServletPath();
                 if (path == null || path.isEmpty()) {
                     String uri = request.getRequestURI();

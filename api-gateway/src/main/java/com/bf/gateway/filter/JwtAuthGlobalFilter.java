@@ -195,7 +195,9 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
         }
 
         // 3. Nếu là route công khai (Whitelist) hoặc tài nguyên tĩnh ngoài /api
-        if (!API.matches(route) || isWhitelisted(route, request.getMethod())) {
+        boolean guest = HttpMethod.POST.equals(request.getMethod())
+                && "/api/v1/orders/guest-entry".equals(request.getURI().getRawPath());
+        if (guest || !API.matches(route) || isWhitelisted(route, request.getMethod())) {
             // Header Sanitization: Loại bỏ các header người dùng và secret giả mạo từ client.
             // Ngoại lệ: Giữ lại X-Tenant-Id và X-Branch-Id cho route đăng nhập nhân viên
             // (/api/v1/auth/staffs/login)
@@ -207,6 +209,11 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                             .headers(
                                     h -> {
                                         h.remove(HEADER_INTERNAL_SECRET);
+                                        if (guest) {
+                                            h.remove("Authorization");
+                                            h.remove("Cookie");
+                                            h.set(HEADER_INTERNAL_SECRET, internalSecretKey);
+                                        }
                                         if (!isStaffLogin) {
                                             h.remove(HEADER_TENANT_ID);
                                             h.remove(HEADER_BRANCH_ID);
