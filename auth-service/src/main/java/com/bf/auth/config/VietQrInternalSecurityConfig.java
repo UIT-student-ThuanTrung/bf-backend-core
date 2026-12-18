@@ -13,17 +13,19 @@ import org.springframework.security.web.SecurityFilterChain;
 public class VietQrInternalSecurityConfig {
     private static final String ROOT = "/internal/v1/vietqr/*/*";
 
+    private static final String BANK_HUB = "/internal/v1/bank-hub/ipn";
+
     @Bean
     @Order(2)
     SecurityFilterChain vietQrInternalChain(HttpSecurity http) throws Exception {
         // The controller checks the dedicated service secret before handling any VietQR operation.
-        return http.securityMatcher(ROOT + "/**")
+        return http.securityMatcher(ROOT + "/**", BANK_HUB)
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(access -> access
                         .requestMatchers(HttpMethod.POST, ROOT + "/issue", ROOT + "/validate",
                                 ROOT + "/generate", ROOT + "/lookup", ROOT + "/confirm-verification",
-                                ROOT + "/sepay-webhook").permitAll()
+                                ROOT + "/sepay-webhook", BANK_HUB).permitAll()
                         .anyRequest().denyAll())
                 .build();
     }

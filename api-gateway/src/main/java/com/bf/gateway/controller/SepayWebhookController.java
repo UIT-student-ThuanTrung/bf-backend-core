@@ -5,6 +5,7 @@ import com.bf.gateway.service.VietQrGatewayService;
 import io.swagger.v3.oas.annotations.Hidden;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -27,5 +28,12 @@ public class SepayWebhookController {
             @RequestBody byte[] body) {
         return payments.receiveSepay(tenant, branch, timestamp, signature, body)
                 .thenReturn(ResponseEntity.ok(ApiResponse.success(null)));
+    }
+
+    @PostMapping(value = "/sepay/bank-hub/ipn", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public Mono<ResponseEntity<ApiResponse<Void>>> bankHub(
+            @RequestHeader(value = HttpHeaders.AUTHORIZATION, defaultValue = "") String authorization,
+            @RequestBody byte[] body) {
+        return payments.receiveBankHub(authorization, body).thenReturn(ResponseEntity.ok(ApiResponse.success(null)));
     }
 }

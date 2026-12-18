@@ -186,11 +186,11 @@ public class VietQrPaymentServiceImpl implements VietQrPaymentService {
         if (transfer.reference() == null) {
             return new VietQrTransferOutcome(transfer.transactionId(), "IGNORED_UNRELATED");
         }
-        if (transfer.reference().matches("[VT][A-Z0-9]{12}")) {
+        if (transfer.reference().matches("[VTWK][A-Z0-9]{12}")) {
             merchant.confirmVerification(branch, transfer);
             return new VietQrTransferOutcome(transfer.transactionId(), "VERIFIED");
         }
-        if (!transfer.reference().matches("[PS][A-Z0-9]{12}")) {
+        if (!transfer.reference().matches("[PSUJ][A-Z0-9]{12}")) {
             return new VietQrTransferOutcome(transfer.transactionId(), "IGNORED_UNRELATED");
         }
         var session = transactions.read(sql -> sessions.byReference(sql, transfer.reference(), false).orElse(null));

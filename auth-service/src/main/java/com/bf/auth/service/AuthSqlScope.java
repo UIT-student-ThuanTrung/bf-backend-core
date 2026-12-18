@@ -35,6 +35,11 @@ public class AuthSqlScope {
         bind(jdbc, "app.tenant_id", tenant);
     }
 
+    public void bankHub(UUID tenant, UUID branch) {
+        bind(jdbc, "bf.bank_hub_tenant", tenant);
+        bind(jdbc, "bf.bank_hub_branch", branch);
+    }
+
     static void bind(JdbcTemplate jdbc, String name, Object value) {
         jdbc.execute((ConnectionCallback<Void>) connection -> {
             if ("PostgreSQL".equals(connection.getMetaData().getDatabaseProductName())) {

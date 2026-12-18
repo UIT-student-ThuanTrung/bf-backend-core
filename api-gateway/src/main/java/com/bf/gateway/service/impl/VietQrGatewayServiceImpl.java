@@ -2,6 +2,7 @@ package com.bf.gateway.service.impl;
 
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.dto.request.VietQrTransfer;
+import com.bf.common.dto.response.BankHubCredit;
 import com.bf.common.dto.response.VietQrToken;
 import com.bf.common.dto.response.VietQrTransferOutcome;
 import com.bf.common.security.VietQrCredentials;
@@ -78,7 +79,7 @@ public class VietQrGatewayServiceImpl implements VietQrGatewayService {
         if (!authorization.startsWith("Bearer ") || authorization.length() > 160) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
-        if (transfer.reference() != null && transfer.reference().matches("[ST][A-Z0-9]{12}")) {
+        if (transfer.reference() != null && transfer.reference().matches("[STUWJK][A-Z0-9]{12}")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Payment reference belongs to another provider");
         }
         return postAuth(tenant, branch, "/validate", authorization).retrieve()
@@ -116,6 +117,27 @@ public class VietQrGatewayServiceImpl implements VietQrGatewayService {
                         return Mono.empty();
                     }
                     return forward(tenant, branch, verified.data());
+                }).then().timeout(INTERNAL_TIMEOUT).onErrorMap(VietQrGatewayServiceImpl::translate);
+    }
+
+    @Override
+    public Mono<Void> receiveBankHub(String authorization, byte[] body) {
+        requireEnabled();
+        if (body.length > 16384) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
+        }
+        return auth.post().uri("/internal/v1/bank-hub/ipn")
+                .header(VietQrCredentials.AUTH_INTERNAL, authSecret)
+                .header(HttpHeaders.AUTHORIZATION, authorization)
+                .contentType(MediaType.APPLICATION_JSON).bodyValue(body).retrieve()
+                .bodyToMono(new ParameterizedTypeReference<ApiResponse<BankHubCredit>>() {})
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE)))
+                .flatMap(verified -> {
+                    if (!verified.success()) {
+                        return Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE));
+                    }
+                    var credit = verified.data();
+                    return credit == null ? Mono.empty() : forward(credit.tenant(), credit.branch(), credit.transfer());
                 }).then().timeout(INTERNAL_TIMEOUT).onErrorMap(VietQrGatewayServiceImpl::translate);
     }
 
