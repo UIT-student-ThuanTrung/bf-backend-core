@@ -10,4 +10,6 @@ public interface VietQrGatewayService {
     Mono<VietQrToken> token(UUID tenant, UUID branch, String authorization, String clientAddress);
 
     Mono<VietQrCallbackResponse> receive(UUID tenant, UUID branch, String authorization, VietQrTransfer transfer);
+
+    Mono<Void> receiveSepay(UUID tenant, UUID branch, String timestamp, String signature, byte[] body);
 }

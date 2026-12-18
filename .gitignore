@@ -91,3 +91,4 @@ application-local.properties
 .env.*
 !.env.example
 !.env.*.example
+/infra/secrets/sepay.yml

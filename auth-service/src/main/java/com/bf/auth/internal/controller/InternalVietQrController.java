@@ -1,5 +1,6 @@
 package com.bf.auth.internal.controller;
 
+import com.bf.auth.service.SepayService;
 import com.bf.auth.service.VietQrMerchantService;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.dto.request.VietQrGenerationRequest;
@@ -31,11 +32,14 @@ import org.springframework.web.server.ResponseStatusException;
 public class InternalVietQrController {
     private final VietQrMerchantService service;
 
+    private final SepayService sepay;
+
     private final String internalSecret;
 
-    public InternalVietQrController(VietQrMerchantService service,
+    public InternalVietQrController(VietQrMerchantService service, SepayService sepay,
             @Value("${VIETQR_AUTH_INTERNAL_SECRET:}") String internalSecret) {
         this.service = service;
+        this.sepay = sepay;
         this.internalSecret = internalSecret;
     }
 
@@ -81,6 +85,18 @@ public class InternalVietQrController {
             @Valid @RequestBody VietQrLookupRequest request) {
         requireServiceSecret(secret);
         return ResponseEntity.ok(ApiResponse.success(service.lookup(tenant, branch, request)));
+    }
+
+    @PostMapping("/sepay-webhook")
+    public ResponseEntity<ApiResponse<VietQrTransfer>> authenticateSepay(@PathVariable UUID tenant,
+            @PathVariable UUID branch,
+            @RequestHeader(value = VietQrCredentials.AUTH_INTERNAL, defaultValue = "") String secret,
+            @RequestHeader(value = "X-SePay-Timestamp", defaultValue = "") String timestamp,
+            @RequestHeader(value = "X-SePay-Signature", defaultValue = "") String signature,
+            @RequestBody byte[] body) {
+        requireServiceSecret(secret);
+        return ResponseEntity.ok(ApiResponse.success(sepay.authenticate(tenant, branch, timestamp, signature, body)
+                .orElse(null)));
     }
 
     private void requireServiceSecret(String supplied) {
