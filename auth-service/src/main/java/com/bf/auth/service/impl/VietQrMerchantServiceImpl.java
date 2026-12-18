@@ -33,7 +33,9 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 @RequiredArgsConstructor
 public class VietQrMerchantServiceImpl implements VietQrMerchantService {
-    private static final long VERIFY_AMOUNT = 1000;
+    private static final long VERIFY_AMOUNT = 2_000;
+
+    private static final long LEGACY_VERIFY_AMOUNT = 1_000;
 
     private static final long VERIFY_SECONDS = 600;
 
@@ -82,6 +84,7 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
         Instant start = Instant.now();
         settings.setVietQrVerificationReference(reference);
         settings.setVietQrVerificationStartedAt(start);
+        settings.setVietQrVerificationAmount(VERIFY_AMOUNT);
         settings.setVietQrVerificationAccount(qr.callbackAccount());
         settings.setVietQrVerificationActor(actor);
         settings.setVietQrVerificationTransaction(null);
@@ -164,8 +167,10 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
         var settings = settings(tenant, branch);
         Instant start = settings.getVietQrVerificationStartedAt();
         Instant received = Instant.ofEpochMilli(transfer.transactionTime());
+        Long sessionAmount = settings.getVietQrVerificationAmount();
+        long requiredAmount = sessionAmount == null ? LEGACY_VERIFY_AMOUNT : sessionAmount;
         if (start == null || !settings.getVietQrVerificationReference().equals(transfer.reference())
-                || !"C".equals(transfer.transType()) || transfer.amount() != VERIFY_AMOUNT
+                || !"C".equals(transfer.transType()) || transfer.amount() != requiredAmount
                 || !(transfer.account().equals(settings.getAccountNumber())
                     || transfer.account().equals(settings.getVietQrVerificationAccount()))
                 || received.isBefore(start.truncatedTo(ChronoUnit.SECONDS))
