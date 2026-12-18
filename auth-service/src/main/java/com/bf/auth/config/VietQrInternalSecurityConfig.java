@@ -22,7 +22,8 @@ public class VietQrInternalSecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(access -> access
                         .requestMatchers(HttpMethod.POST, ROOT + "/issue", ROOT + "/validate",
-                                ROOT + "/generate", ROOT + "/lookup", ROOT + "/confirm-verification").permitAll()
+                                ROOT + "/generate", ROOT + "/lookup", ROOT + "/confirm-verification",
+                                ROOT + "/sepay-webhook").permitAll()
                         .anyRequest().denyAll())
                 .build();
     }

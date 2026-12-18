@@ -96,11 +96,12 @@ public class VietQrPaymentServiceImpl implements VietQrPaymentService {
                                 existing.reference(),
                                 PENDING.equals(state) ? "CANCELED" : state);
                     }
-                    String reference = VietQrReference.newPayment();
+                    String requestedReference = VietQrReference.newPayment();
                     var qr =
                             merchant.generate(
                                     scope.tenantBranch(),
-                                    new VietQrGenerationRequest(reference, amount));
+                                    new VietQrGenerationRequest(requestedReference, amount));
+                    String reference = qr.reference() == null ? requestedReference : qr.reference();
                     Instant created = Instant.now().truncatedTo(ChronoUnit.MILLIS);
                     var session =
                             new Session(
@@ -185,11 +186,11 @@ public class VietQrPaymentServiceImpl implements VietQrPaymentService {
         if (transfer.reference() == null) {
             return new VietQrTransferOutcome(transfer.transactionId(), "IGNORED_UNRELATED");
         }
-        if (transfer.reference().matches("V[A-Z0-9]{12}")) {
+        if (transfer.reference().matches("[VT][A-Z0-9]{12}")) {
             merchant.confirmVerification(branch, transfer);
             return new VietQrTransferOutcome(transfer.transactionId(), "VERIFIED");
         }
-        if (!transfer.reference().matches("P[A-Z0-9]{12}")) {
+        if (!transfer.reference().matches("[PS][A-Z0-9]{12}")) {
             return new VietQrTransferOutcome(transfer.transactionId(), "IGNORED_UNRELATED");
         }
         var session = transactions.read(sql -> sessions.byReference(sql, transfer.reference(), false).orElse(null));

@@ -11,6 +11,34 @@ VietQR.vn creates a dynamic QR for the outstanding balance of an existing Order.
 
 The owner starts verification through `POST /api/v1/auth/branches/{branchId}/payment-settings/vietqr-verification`. It generates a 1,000 VND test session. After a matching callback, the owner can enable VietQR in the US-38 settings. A sandbox test or test double must only use a sandbox account. Before going live, use production credentials and confirm a real test transfer against the linked production account.
 
+## SePay as a provider
+
+SePay is selected per branch. Register each branch's linked SePay account in Auth. The Owner saves that bank and receiving account in Payment Settings, then runs the 1,000 VND verification and enables VietQR after the callback. Other branches can keep their VietQR Pro connection. POS and guest checkout still record the payment method as VietQR.
+
+The production Compose file loads `infra/secrets/sepay.yml` through the existing read-only keys mount. For development use Auth's local configuration override or `SPRING_APPLICATION_JSON`. Keep deployment secrets outside Git. Use the branch's actual bank BIN, SePay webhook bank name and linked account number. For a bank connection that requires an official virtual account, set `virtual-account` and have the Owner save that VA as the receiving account. The QR format always includes the `SEVQR` prefix required by VietinBank. The API token and account UUID must belong to the same SePay company and environment.
+
+```yaml
+auth:
+  sepay:
+    branches:
+      "[<tenant-uuid>:<branch-uuid>]":
+        bank-bin: "<six-digit-bin>"
+        bank-name: "<SePay webhook gateway name>"
+        account-number: "<linked bank account number>"
+        # virtual-account: "<official VA, when required>"
+        bank-account-id: "<SePay API v2 bank account UUID>"
+        sandbox: false # Set true with a Test mode account, API token and webhook.
+        webhook-secret: "<unique branch HMAC key, at least 32 characters>"
+        api-token: "<SePay API v2 token with transaction read access>"
+```
+
+- Set `AUTH_PAYMENT_WEBHOOK_KEY`, `VIETQR_AUTH_INTERNAL_SECRET` and `VIETQR_CALLBACK_FORWARD_SECRET` as described above. SePay does not use the VietQR Pro API username, password or callback password.
+- In SePay add a webhook to `https://<gateway>/sepay/<tenant-uuid>/<branch-uuid>/webhook`. Select the exact linked account or VA, **Tiền vào**, JSON and **HMAC-SHA256**. Enter the branch HMAC key from configuration. Leave **Chỉ gửi khi có mã thanh toán** and the prefix filter off. Backend matches references from the signed bank memo. Configure ingress to forward this URL to API Gateway.
+- Test via SePay Test mode before configuring the production account. A generic provider probe only checks delivery. Use a simulated credit with the displayed reference and matching account, amount, and a bank reference to test verification or checkout. SePay credits without a bank reference require manual handling because the webhook and transaction API use different transaction IDs.
+- For a branch switching providers, complete or cancel outstanding QR sessions first, then reverify before enabling SePay. Existing references keep using their original provider for reconciliation.
+
+[SePay webhook setup](https://developer.sepay.vn/vi/sepay-webhooks/tao-webhook) · [SePay Test mode](https://developer.sepay.vn/vi/sepay-webhooks/test-mode/bat-dau-nhanh)
+
 ## POS and reconciliation
 
 | Request | Purpose |

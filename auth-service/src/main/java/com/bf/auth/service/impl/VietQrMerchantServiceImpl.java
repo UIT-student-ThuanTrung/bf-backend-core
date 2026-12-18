@@ -8,6 +8,7 @@ import com.bf.auth.repository.BranchPaymentSettingsRepository;
 import com.bf.auth.service.BranchPaymentReader;
 import com.bf.auth.repository.BranchRepository;
 import com.bf.auth.service.PaymentWebhookSecretProtection;
+import com.bf.auth.service.SepayService;
 import com.bf.auth.service.VietQrMerchantService;
 import com.bf.common.dto.request.VietQrGenerationRequest;
 import com.bf.common.dto.request.VietQrLookupRequest;
@@ -49,14 +50,35 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
 
     private final VietQrCallbackPasswords callbackPasswords;
 
+    private final SepayService sepay;
+
     @Override
     @Transactional
     public VietQrVerificationResponse startVerification(UUID tenant, UUID branch, UUID actor) {
-        callbackPasswords.require(tenant, branch);
+        var connection = sepay.connection(tenant, branch);
+        if (connection.isEmpty()) {
+            callbackPasswords.require(tenant, branch);
+        }
         lockBranch(tenant, branch);
         BranchPaymentSettings settings = settings(tenant, branch);
+        if (settings.getBankBin() == null || settings.getAccountNumber() == null
+                || settings.getAccountName() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Configure the VietQR receiving account");
+        }
+        if (settings.getWebhookSecretCiphertext() == null) {
+            settings.setWebhookSecretCiphertext(secrets.generateEncryptedSecret(tenant, branch));
+        }
         String reference = VietQrReference.newVerification();
-        VietQrCode qr = generate(settings, new VietQrGenerationRequest(reference, VERIFY_AMOUNT));
+        VietQrCode qr;
+        if (connection.isPresent()) {
+            reference = "T" + reference.substring(1);
+            qr = sepay.generate(connection.get(), settings.getBankBin(), settings.getAccountNumber(), reference,
+                    VERIFY_AMOUNT);
+            settings.setVietQrEnabled(false);
+            settings.setVietQrVerifiedAt(null);
+        } else {
+            qr = generate(settings, new VietQrGenerationRequest(reference, VERIFY_AMOUNT));
+        }
         Instant start = Instant.now();
         settings.setVietQrVerificationReference(reference);
         settings.setVietQrVerificationStartedAt(start);
@@ -68,11 +90,21 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
 
     @Override
     public VietQrCode generate(UUID tenant, UUID branch, VietQrGenerationRequest request) {
-        callbackPasswords.require(tenant, branch);
         var settings = settings(tenant, branch);
         if (!request.reference().startsWith("P") || !settings.isVietQrEnabled() || settings.getVietQrVerifiedAt() == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "VietQR is not enabled and verified");
         }
+        var connection = sepay.connection(tenant, branch);
+        if (connection.isPresent()) {
+            if (settings.getVietQrVerificationReference() == null
+                    || !settings.getVietQrVerificationReference().startsWith("T")
+                    || settings.getVietQrVerificationTransaction() == null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Verify the SePay receiving account first");
+            }
+            return sepay.generate(connection.get(), settings.getBankBin(), settings.getAccountNumber(),
+                    "S" + request.reference().substring(1), request.amount());
+        }
+        callbackPasswords.require(tenant, branch);
         return generate(settings, request);
     }
 
@@ -81,6 +113,9 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
         var settings = settings(tenant, branch);
         if (!request.bankAccount().equals(settings.getAccountNumber()) || settings.getVietQrVerifiedAt() == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "VietQR receiving account has changed");
+        }
+        if (request.reference().startsWith("S")) {
+            return sepay.lookup(tenant, branch, settings.getBankBin(), request.bankAccount(), request.reference());
         }
         return provider.lookup(request.bankAccount(), request.reference());
     }
@@ -164,7 +199,7 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
     private VietQrCode generate(BranchPaymentSettings settings, VietQrGenerationRequest request) {
         if (settings.getBankBin() == null || settings.getAccountNumber() == null || settings.getAccountName() == null
                 || settings.getWebhookSecretCiphertext() == null) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Configure the VietQR account and webhook secret");
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "VietQR receiving account setup is incomplete");
         }
         return provider.generate(settings.getBankBin(), settings.getAccountNumber(), settings.getAccountName(), request);
     }

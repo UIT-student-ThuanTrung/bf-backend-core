@@ -5,10 +5,14 @@ import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.request.StaffLoginRequest;
 import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
+import com.bf.auth.dto.response.StaffUnlockResponse;
 
+import java.util.List;
 import java.util.UUID;
 
 public interface StaffService {
+
+    List<StaffResponse> listStaffs();
 
     StaffResponse createStaff(CreateStaffRequest request);
 
@@ -16,5 +20,5 @@ public interface StaffService {
 
     StaffLoginResponse loginStaff(StaffLoginRequest request);
 
-    void unlockLogin(UUID staffId);
+    StaffUnlockResponse unlockLogin(UUID staffId);
 }

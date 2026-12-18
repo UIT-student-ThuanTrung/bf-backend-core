@@ -8,6 +8,7 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterAll;
@@ -34,6 +35,8 @@ class VietQrGatewayIntegrationTest {
 
     private static final AtomicReference<String> FORWARDED = new AtomicReference<>();
 
+    private static final String SEPAY_BODY = "{ \"description\": \"Có tiền\", \"id\": 123 }";
+
     private static final HttpServer UPSTREAM = startUpstream();
 
     @LocalServerPort
@@ -52,7 +55,9 @@ class VietQrGatewayIntegrationTest {
 
     @Test
     void verifiesBearerBeforeForwardingWithServerOwnedScopeAndCredential() {
-        var client = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port).build();
+        FORWARDED.set(null);
+        var client = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
+                .responseTimeout(Duration.ofSeconds(15)).build();
         String base = "/vietqr/" + TENANT + "/" + BRANCH;
         String body = """
                 {"orderId":"P123456789012","bankaccount":"001234","amount":500,"transType":"C",
@@ -72,6 +77,23 @@ class VietQrGatewayIntegrationTest {
                 .contentType(MediaType.APPLICATION_JSON).bodyValue(body)
                 .exchange().expectStatus().isOk().expectBody().jsonPath("$.object.reftransactionid").isEqualTo("vietqr-1");
         assertThat(FORWARDED.get()).contains("bank-1", "P123456789012");
+    }
+
+    @Test
+    void forwardsOnlySepayCreditsAuthenticatedByAuthUsingTheOriginalBody() {
+        FORWARDED.set(null);
+        var client = WebTestClient.bindToServer().baseUrl("http://127.0.0.1:" + port)
+                .responseTimeout(Duration.ofSeconds(15)).build();
+        String path = "/sepay/" + TENANT + "/" + BRANCH + "/webhook";
+        client.post().uri(path).contentType(MediaType.APPLICATION_JSON).bodyValue(SEPAY_BODY)
+                .exchange().expectStatus().isUnauthorized();
+        assertThat(FORWARDED.get()).isNull();
+
+        client.post().uri(path).contentType(MediaType.APPLICATION_JSON).bodyValue(SEPAY_BODY)
+                .header("X-SePay-Signature", "signed").header("X-SePay-Timestamp", "123")
+                .header("X-Tenant-Id", UUID.randomUUID().toString())
+                .exchange().expectStatus().isOk().expectBody().jsonPath("$.success").isEqualTo(true);
+        assertThat(FORWARDED.get()).contains("S123456789012", "sepay:BANK-REF");
     }
 
     private static HttpServer startUpstream() {
@@ -96,6 +118,21 @@ class VietQrGatewayIntegrationTest {
                     return;
                 }
                 respond(exchange, 200, "{\"success\":true,\"code\":200}");
+            });
+            server.createContext("/internal/v1/vietqr/" + TENANT + "/" + BRANCH + "/sepay-webhook", exchange -> {
+                var headers = exchange.getRequestHeaders();
+                if (!"fixture-auth".equals(headers.getFirst(VietQrCredentials.AUTH_INTERNAL))
+                        || !"signed".equals(headers.getFirst("X-SePay-Signature"))
+                        || !"123".equals(headers.getFirst("X-SePay-Timestamp"))
+                        || !SEPAY_BODY.equals(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8))) {
+                    respond(exchange, 401, "{}");
+                    return;
+                }
+                respond(exchange, 200, """
+                        {"success":true,"code":200,"data":{"orderId":"S123456789012","bankaccount":"001234","amount":1000,
+                         "transType":"C","transactionid":"123","referencenumber":"sepay:BANK-REF",
+                         "transactiontime":1789000000000}}
+                        """);
             });
             server.createContext("/internal/v1/orders/vietqr/receive", exchange -> {
                 var headers = exchange.getRequestHeaders();

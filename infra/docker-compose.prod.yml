@@ -131,6 +131,7 @@ services:
       AUTH_VIETQR_URL: ${AUTH_VIETQR_URL:-https://dev.vietqr.org/vqr}
       AUTH_VIETQR_USERNAME: ${AUTH_VIETQR_USERNAME:-}
       AUTH_VIETQR_PASSWORD: ${AUTH_VIETQR_PASSWORD:-}
+      SPRING_CONFIG_IMPORT: optional:file:/app/keys/sepay.yml
     volumes:
       - ./secrets:/app/keys:ro
     healthcheck:

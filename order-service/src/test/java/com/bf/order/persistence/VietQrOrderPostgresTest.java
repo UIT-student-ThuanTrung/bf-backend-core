@@ -101,6 +101,28 @@ class VietQrOrderPostgresTest {
     }
 
     @Test
+    void recordsSepayReferencesAndDeduplicatesBankCredits() {
+        when(merchant.generate(eq(SCOPE.tenantBranch()), any(VietQrGenerationRequest.class)))
+                .thenAnswer(invocation -> {
+                    VietQrGenerationRequest request = invocation.getArgument(1);
+                    return new VietQrCode("https://vietqr.app/img", "001234", null,
+                            "S" + request.reference().substring(1));
+                });
+        try {
+            var order = order(false);
+            var session = as(() -> payments.create(order.order().orderId(), "sepay-request"));
+            assertThat(session.reference()).startsWith("S");
+            var credit = transfer(session, session.amount(), "sepay:bank-credit-1");
+            assertThat(receive(SCOPE.tenantBranch(), credit)).isEqualTo("PAID");
+            assertThat(receive(SCOPE.tenantBranch(), credit)).isEqualTo("PAID");
+            assertThat(as(() -> orders.get(session.orderId()).order()).payments()).hasSize(1);
+        } finally {
+            when(merchant.generate(eq(SCOPE.tenantBranch()), any(VietQrGenerationRequest.class)))
+                    .thenReturn(new VietQrCode("simulated-qr", "001234", null));
+        }
+    }
+
+    @Test
     void chargesRemainingAmountAndConcurrentCallbacksCommitOnlyOneVietQrPayment() throws Exception {
         var order = order(true);
         var session = as(() -> payments.create(order.order().orderId(), "request-1"));

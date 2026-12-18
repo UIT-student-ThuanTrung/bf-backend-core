@@ -188,13 +188,20 @@ class PaymentSettingsHttpIntegrationTest {
         UUID branch = createBranch(tenant);
         UUID owner = UUID.randomUUID();
         String jwt = token(owner, tenant, "OWNER");
-        assertThat(call(branch, jwt, settings(ACCOUNT, false, TEST_SECRET)).statusCode()).isEqualTo(200);
+        assertThat(call(branch, jwt, settings(ACCOUNT, false, null)).statusCode()).isEqualTo(200);
+        assertThat(ciphertext(tenant, branch)).isNull();
         when(provider.generate(anyString(), eq(ACCOUNT), anyString(), any(VietQrGenerationRequest.class)))
                 .thenReturn(new VietQrCode("simulated-qr", ACCOUNT, null));
         String callbackPassword = "deploy-only-credential-fixture";
         when(callbackPasswords.require(tenant, branch)).thenReturn(callbackPassword);
 
+        var firstSession = vietQr.startVerification(tenant, branch, owner);
+        assertThat(firstSession.amount()).isEqualTo(1000);
+        String generatedSecret = ciphertext(tenant, branch);
+        assertThat(generatedSecret).startsWith("v1.");
+
         var session = vietQr.startVerification(tenant, branch, owner);
+        assertThat(ciphertext(tenant, branch)).isEqualTo(generatedSecret);
         String basic = "Basic " + Base64.getEncoder().encodeToString(
                 (branch + ":" + callbackPassword).getBytes(StandardCharsets.UTF_8));
         String bearer = "Bearer " + vietQr.issueToken(tenant, branch, basic).accessToken();

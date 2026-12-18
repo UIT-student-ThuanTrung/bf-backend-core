@@ -16,6 +16,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientRequestException;
@@ -77,6 +78,9 @@ public class VietQrGatewayServiceImpl implements VietQrGatewayService {
         if (!authorization.startsWith("Bearer ") || authorization.length() > 160) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
+        if (transfer.reference() != null && transfer.reference().matches("[ST][A-Z0-9]{12}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Payment reference belongs to another provider");
+        }
         return postAuth(tenant, branch, "/validate", authorization).retrieve()
                 .bodyToMono(new ParameterizedTypeReference<ApiResponse<Void>>() {})
                 .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE)))
@@ -84,17 +88,47 @@ public class VietQrGatewayServiceImpl implements VietQrGatewayService {
                     if (!verified.success()) {
                         return Mono.error(new ResponseStatusException(HttpStatus.UNAUTHORIZED));
                     }
-                    return order.post().uri("/internal/v1/orders/vietqr/receive")
-                            .header("X-Internal-Secret", gatewaySecret)
-                            .header(VietQrCredentials.CALLBACK_INTERNAL, forwardSecret)
-                            .header("X-Tenant-Id", tenant.toString())
-                            .header("X-Branch-Id", branch.toString())
-                            .bodyValue(transfer).retrieve()
-                            .bodyToMono(new ParameterizedTypeReference<ApiResponse<VietQrTransferOutcome>>() {})
-                            .map(VietQrGatewayServiceImpl::data)
+                    return forward(tenant, branch, transfer)
                             .map(result -> new VietQrCallbackResponse(false,
                                     Map.of("reftransactionid", result.transactionId())));
                 }).timeout(INTERNAL_TIMEOUT).onErrorMap(VietQrGatewayServiceImpl::translate);
+    }
+
+    @Override
+    public Mono<Void> receiveSepay(UUID tenant, UUID branch, String timestamp, String signature, byte[] body) {
+        requireEnabled();
+        if (body.length > 16384) {
+            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
+        }
+        return auth.post().uri(AUTH_PATH + "/sepay-webhook", tenant, branch)
+                .header(VietQrCredentials.AUTH_INTERNAL, authSecret)
+                .header("X-SePay-Timestamp", timestamp)
+                .header("X-SePay-Signature", signature)
+                .contentType(MediaType.APPLICATION_JSON)
+                .bodyValue(body).retrieve()
+                .bodyToMono(new ParameterizedTypeReference<ApiResponse<VietQrTransfer>>() {})
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE)))
+                .flatMap(verified -> {
+                    if (!verified.success()) {
+                        return Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE));
+                    }
+                    if (verified.data() == null) {
+                        return Mono.empty();
+                    }
+                    return forward(tenant, branch, verified.data());
+                }).then().timeout(INTERNAL_TIMEOUT).onErrorMap(VietQrGatewayServiceImpl::translate);
+    }
+
+    private Mono<VietQrTransferOutcome> forward(UUID tenant, UUID branch, VietQrTransfer transfer) {
+        return order.post().uri("/internal/v1/orders/vietqr/receive")
+                .header("X-Internal-Secret", gatewaySecret)
+                .header(VietQrCredentials.CALLBACK_INTERNAL, forwardSecret)
+                .header("X-Tenant-Id", tenant.toString())
+                .header("X-Branch-Id", branch.toString())
+                .bodyValue(transfer).retrieve()
+                .bodyToMono(new ParameterizedTypeReference<ApiResponse<VietQrTransferOutcome>>() {})
+                .switchIfEmpty(Mono.error(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE)))
+                .map(VietQrGatewayServiceImpl::data);
     }
 
     private WebClient.RequestBodySpec postAuth(UUID tenant, UUID branch, String action, String authorization) {

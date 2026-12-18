@@ -13,6 +13,8 @@ import java.time.Instant;
 public interface StaffMapper {
 
     @Mapping(target = "userId", source = "user.id")
+    @Mapping(target = "pinLocked", constant = "false")
+    @Mapping(target = "pinLockedUntil", ignore = true)
     StaffResponse toStaffResponse(User user);
 
     @Mapping(target = "userId", source = "user.id")

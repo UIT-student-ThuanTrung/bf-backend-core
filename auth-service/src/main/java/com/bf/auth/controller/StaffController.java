@@ -5,6 +5,7 @@ import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.request.StaffLoginRequest;
 import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
+import com.bf.auth.dto.response.StaffUnlockResponse;
 import com.bf.auth.service.StaffService;
 import com.bf.common.dto.ApiResponse;
 
@@ -19,6 +20,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
@@ -26,6 +28,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -38,6 +41,19 @@ import java.util.UUID;
 public class StaffController {
 
     private final StaffService staffService;
+
+    @Operation(
+            summary = "Lấy danh sách tài khoản nhân viên trong gian hàng",
+            description =
+                    "Chủ gian hàng xem toàn bộ nhân viên trong gian hàng; Quản lý chi nhánh chỉ"
+                            + " xem nhân viên thuộc chi nhánh của mình.")
+    @PreAuthorize("hasAnyRole('OWNER', 'ADMIN', 'MANAGER')")
+    @GetMapping
+    public ResponseEntity<ApiResponse<List<StaffResponse>>> listStaffs() {
+        List<StaffResponse> response = staffService.listStaffs();
+        return ResponseEntity.ok(
+                ApiResponse.success(response, "Staff list retrieved successfully"));
+    }
 
     @Operation(
             summary = "Tạo tài khoản nhân viên nội bộ (Staff PIN)",
@@ -97,8 +113,13 @@ public class StaffController {
                             + " OWNER is tenant-scoped; MANAGER is restricted to their branch.")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     @PostMapping("/{staffId}/unlock-login")
-    public ResponseEntity<ApiResponse<Void>> unlockLogin(@PathVariable UUID staffId) {
-        staffService.unlockLogin(staffId);
-        return ResponseEntity.ok(ApiResponse.success(null, "Staff login unlocked"));
+    public ResponseEntity<ApiResponse<StaffUnlockResponse>> unlockLogin(
+            @PathVariable UUID staffId) {
+        StaffUnlockResponse response = staffService.unlockLogin(staffId);
+        String message =
+                response.wasLocked()
+                        ? "Staff login unlocked"
+                        : "Staff login is not currently locked";
+        return ResponseEntity.ok(ApiResponse.success(response, message));
     }
 }
