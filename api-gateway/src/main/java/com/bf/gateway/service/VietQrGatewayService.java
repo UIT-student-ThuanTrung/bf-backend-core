@@ -12,6 +12,4 @@ public interface VietQrGatewayService {
     Mono<VietQrCallbackResponse> receive(UUID tenant, UUID branch, String authorization, VietQrTransfer transfer);
 
     Mono<Void> receiveSepay(UUID tenant, UUID branch, String timestamp, String signature, byte[] body);
-
-    Mono<Void> receiveBankHub(String authorization, byte[] body);
 }

@@ -29,18 +29,14 @@ public class SepayClient {
     }
 
     public VietQrCode generate(Connection connection, String reference, long amount) {
-        return generate(connection.bankBin(), connection.receivingAccount(), reference, amount);
-    }
-
-    public VietQrCode generate(String bankBin, String account, String reference, long amount) {
         String url = UriComponentsBuilder.fromUriString("https://vietqr.app/img")
-                .queryParam("acc", account)
-                .queryParam("bank", bankBin)
+                .queryParam("acc", connection.receivingAccount())
+                .queryParam("bank", connection.bankBin())
                 .queryParam("amount", amount)
                 .queryParam("des", "SEVQR " + reference)
                 .queryParam("template", "qronly")
                 .build().encode().toUriString();
-        return new VietQrCode(url, account, null, reference);
+        return new VietQrCode(url, connection.receivingAccount(), null, reference);
     }
 
     public List<Transaction> lookup(Connection connection, String reference) {

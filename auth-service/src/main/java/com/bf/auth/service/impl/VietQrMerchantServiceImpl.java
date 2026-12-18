@@ -7,7 +7,6 @@ import com.bf.auth.entity.BranchPaymentSettings;
 import com.bf.auth.repository.BranchPaymentSettingsRepository;
 import com.bf.auth.service.BranchPaymentReader;
 import com.bf.auth.repository.BranchRepository;
-import com.bf.auth.service.BankHubService;
 import com.bf.auth.service.PaymentWebhookSecretProtection;
 import com.bf.auth.service.SepayService;
 import com.bf.auth.service.VietQrMerchantService;
@@ -53,17 +52,14 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
 
     private final SepayService sepay;
 
-    private final BankHubService bankHub;
-
     @Override
     @Transactional
     public VietQrVerificationResponse startVerification(UUID tenant, UUID branch, UUID actor) {
-        lockBranch(tenant, branch);
         var connection = sepay.connection(tenant, branch);
-        boolean bankHubSelected = bankHub.selected(tenant, branch);
-        if (connection.isEmpty() && !bankHubSelected) {
+        if (connection.isEmpty()) {
             callbackPasswords.require(tenant, branch);
         }
+        lockBranch(tenant, branch);
         BranchPaymentSettings settings = settings(tenant, branch);
         if (settings.getBankBin() == null || settings.getAccountNumber() == null
                 || settings.getAccountName() == null) {
@@ -74,13 +70,7 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
         }
         String reference = VietQrReference.newVerification();
         VietQrCode qr;
-        if (bankHubSelected) {
-            reference = bankHub.verificationPrefix() + reference.substring(1);
-            qr = bankHub.generate(tenant, branch, settings.getBankBin(), settings.getAccountNumber(), reference,
-                    VERIFY_AMOUNT);
-            settings.setVietQrEnabled(false);
-            settings.setVietQrVerifiedAt(null);
-        } else if (connection.isPresent()) {
+        if (connection.isPresent()) {
             reference = "T" + reference.substring(1);
             qr = sepay.generate(connection.get(), settings.getBankBin(), settings.getAccountNumber(), reference,
                     VERIFY_AMOUNT);
@@ -104,15 +94,6 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
         if (!request.reference().startsWith("P") || !settings.isVietQrEnabled() || settings.getVietQrVerifiedAt() == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "VietQR is not enabled and verified");
         }
-        if (bankHub.selected(tenant, branch)) {
-            if (settings.getVietQrVerificationReference() == null
-                    || !settings.getVietQrVerificationReference().startsWith(bankHub.verificationPrefix())
-                    || settings.getVietQrVerificationTransaction() == null) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Verify this Bank Hub account first");
-            }
-            return bankHub.generate(tenant, branch, settings.getBankBin(), settings.getAccountNumber(),
-                    bankHub.paymentPrefix() + request.reference().substring(1), request.amount());
-        }
         var connection = sepay.connection(tenant, branch);
         if (connection.isPresent()) {
             if (settings.getVietQrVerificationReference() == null
@@ -135,9 +116,6 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
         }
         if (request.reference().startsWith("S")) {
             return sepay.lookup(tenant, branch, settings.getBankBin(), request.bankAccount(), request.reference());
-        }
-        if (request.reference().matches("[UJ][A-Z0-9]{12}")) {
-            return bankHub.lookup(tenant, branch, request.bankAccount(), request.reference());
         }
         return provider.lookup(request.bankAccount(), request.reference());
     }

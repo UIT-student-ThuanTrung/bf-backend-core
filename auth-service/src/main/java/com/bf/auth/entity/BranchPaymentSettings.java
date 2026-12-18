@@ -81,13 +81,4 @@ public class BranchPaymentSettings extends BaseTenantEntity {
         setTenantId(tenantId);
         this.branchId = branchId;
     }
-
-    public void clearVietQrVerification() {
-        vietQrVerifiedAt = null;
-        vietQrVerificationReference = null;
-        vietQrVerificationStartedAt = null;
-        vietQrVerificationAccount = null;
-        vietQrVerificationActor = null;
-        vietQrVerificationTransaction = null;
-    }
 }

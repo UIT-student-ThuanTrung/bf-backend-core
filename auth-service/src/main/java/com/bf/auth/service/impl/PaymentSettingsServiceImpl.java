@@ -64,7 +64,12 @@ public class PaymentSettingsServiceImpl implements PaymentSettingsService {
                 || !Objects.equals(before.accountNumber(), request.accountNumber())
                 || !Objects.equals(before.accountName(), request.accountName());
         if (accountChanged || secretChanged) {
-            settings.clearVietQrVerification();
+            settings.setVietQrVerifiedAt(null);
+            settings.setVietQrVerificationReference(null);
+            settings.setVietQrVerificationStartedAt(null);
+            settings.setVietQrVerificationAccount(null);
+            settings.setVietQrVerificationActor(null);
+            settings.setVietQrVerificationTransaction(null);
         }
         if (request.vietQrEnabled() && settings.getVietQrVerifiedAt() == null) {
             throw new BadRequestException("Verify VietQR with a test transaction before enabling it");

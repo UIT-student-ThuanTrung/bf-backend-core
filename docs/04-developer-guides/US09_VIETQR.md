@@ -39,28 +39,6 @@ auth:
 
 [SePay webhook setup](https://developer.sepay.vn/vi/sepay-webhooks/tao-webhook) · [SePay Test mode](https://developer.sepay.vn/vi/sepay-webhooks/test-mode/bat-dau-nhanh)
 
-## Owner self-service with SePay Bank Hub
-
-Enable the Bank Hub product on the platform's SePay merchant once. Obtain the Bank Hub client ID and secret for the chosen environment. In that same merchant, configure the **Bank Hub balance-change IPN** to `https://<gateway>/sepay/bank-hub/ipn` using `Authorization: Apikey <key>`. Use the merchant IPN settings, distinct from the SePay account webhook and Bank Hub link-event webhook. Hosted Link completion is checked by fetching accounts from SePay when the Owner refreshes the list. No link-event webhook is required.
-
-Set these values in the auth deployment's existing `infra/secrets/sepay.yml`, or in the local Auth override. The IPN key is the key provisioned for the merchant and must be at least 32 characters. Set a positive initial Bank Hub transaction limit (VND) per branch. Sandbox is the default and uses a separate API host, branch binding and payment references. Apply Auth migration V30 and refresh Auth runtime grants where roles have per-table grants (`SELECT`, `INSERT`, `UPDATE` on `branch_bank_hub_connections`). Keep the existing internal and webhook encryption keys configured.
-
-```yaml
-auth:
-  bank-hub:
-    sandbox: true
-    client-id: "<Bank Hub client ID>"
-    client-secret: "<Bank Hub client secret>"
-    ipn-key: "<merchant IPN API key>"
-    transaction-amount: 10000000 # Example initial cap. Set your own cap.
-```
-
-Owner flow: select a branch in Payment Settings, open **Kết nối ngân hàng**, complete SePay's hosted authorization, refresh the accounts and choose the receiving account. The platform creates and stores the branch's Bank Hub company automatically. The Owner finishes the 1,000 VND verification in the normal payment screen before enabling VietQR. This flow supports transfers into linked primary bank accounts. A bank product requiring a virtual receiving account needs the separate VA flow. Sandbox verification uses simulated credits only.
-
-The Gateway forwards the IPN to Auth. Auth verifies the merchant IPN key, fetches the authoritative transaction from Bank Hub and checks that its company and account match the persisted tenant and branch binding. The existing Order workflow then verifies the reference, receiving account and amount and prevents duplicate credits.
-
-[Bank Hub setup](https://developer.sepay.vn/vi/bankhub/bat-dau-nhanh) · [Bank Hub balance-change IPN](https://developer.sepay.vn/vi/bankhub/thong-bao-bien-dong-so-du)
-
 ## POS and reconciliation
 
 | Request | Purpose |
