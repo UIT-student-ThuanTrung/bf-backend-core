@@ -25,6 +25,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @RequiredArgsConstructor
 public class BranchMenuService {
+    private final PriceActivity priceActivity;
     private final ProductRepository products;
     private final ProductBranchSettingRepository settings;
     private final ProductVariantRepository variants;
@@ -64,6 +65,7 @@ public class BranchMenuService {
         var branch = BranchSecurityResolver.resolveBranchId(null);
         var dish = products.findByIdAndTenantId(productId, tenant).filter(product -> !product.getIsTopping())
                 .orElseThrow(() -> new ResourceNotFoundException("Product not found"));
+        priceActivity.prepare();
         settings.saveMenuOverride(tenant, branch, productId, input.available(), input.priceOverride());
         var setting = settings.findByTenantIdAndBranchIdAndProductId(tenant, branch, productId).orElseThrow();
         return item(dish, setting, variants.findByProductIdOrderBySortOrderAsc(productId));

@@ -1,5 +1,7 @@
 package com.bf.cashflow.shift;
 
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.http.HttpStatus;
 import com.bf.cashflow.CashShiftService;
 import com.bf.cashflow.cashbook.CashbookApi.Scope;
 import com.bf.cashflow.shift.CounterService.Counter;
@@ -386,7 +388,7 @@ public class Settlement {
         var row =
                 query(scope, input.shiftId()).stream()
                         .findFirst()
-                        .orElseThrow(() -> CounterService.conflict("Ca không có tại chi nhánh."));
+                        .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, "Shift inaccessible"));
         var pos =
                 new Counter(
                         scope.tenant(),

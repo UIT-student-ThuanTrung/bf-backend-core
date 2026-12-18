@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 
 import com.bf.ai.ocr.BillOcrPocService;
+import com.bf.ai.service.impl.OcrRolloutPolicy;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JOSEObjectType;
@@ -72,6 +73,9 @@ class BillOcrApiIntegrationTest {
 
     @MockitoSpyBean
     private BillOcrPocService pipeline;
+
+    @MockitoSpyBean
+    private OcrRolloutPolicy policy;
 
     private final HttpClient http = HttpClient.newHttpClient();
 
@@ -174,15 +178,23 @@ class BillOcrApiIntegrationTest {
 
     @Test
     void acceptsOnlyAuthorizedAggregateReviewCounts() throws Exception {
+        var observed = new AtomicReference<UUID>();
+        doAnswer(invocation -> {
+            observed.set(TenantContextHolder.getTenantId());
+            return invocation.callRealMethod();
+        }).when(policy).requireEnabled(any());
         assertThat(review("CASHIER", 4, 1).statusCode()).isEqualTo(403);
         expectError(review("OWNER", 4, 5), 400, "OCR_INVALID_REVIEW");
+        observed.set(null);
         assertThat(review("STOREKEEPER", 4, 1).statusCode()).isEqualTo(200);
+        assertThat(observed).hasValue(UUID.fromString(TENANT_A));
         assertThat(CALLS).hasValue(0);
     }
 
     private HttpResponse<String> review(String role, int reviewed, int corrected) throws Exception {
         String body = JSON.writeValueAsString(Map.of("reviewedFields", reviewed, "correctedFields", corrected));
         var request = request("/api/v1/ai/bill-ocr/review")
+                .header("X-Tenant-Id", TENANT_B)
                 .header("Authorization", "Bearer " + token(role, TENANT_A))
                 .header("X-Internal-Secret", SECRET)
                 .header("Content-Type", "application/json")

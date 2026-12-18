@@ -1,5 +1,7 @@
 package com.bf.order.service;
 
+import org.springframework.core.env.Profiles;
+import org.springframework.core.env.Environment;
 import com.bf.order.api.OrderApi.ApplyDiscountInput;
 import com.bf.order.api.OrderApi.ApplyServiceFeeInput;
 import com.bf.order.api.OrderApi.ApprovedDiscountInput;
@@ -21,6 +23,8 @@ import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.EqualBills;
 import com.bf.order.domain.Order;
 import com.bf.order.domain.OrderFailure;
+import com.bf.order.domain.SentItemChange;
+import com.bf.order.api.OrderApi.SentCancellation;
 import com.bf.order.domain.RecipeReferenceSet;
 import com.bf.order.domain.TakeawayPolicy;
 import com.bf.order.dto.request.RefundOrderRequest;
@@ -50,6 +54,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -141,6 +146,9 @@ public class OrderService {
         }
         return tickets;
     }
+
+    @Autowired
+    private Environment environment;
 
     @Value("${order.refund.window.minutes:1440}")
     private int refundWindowMinutes = 1440;
@@ -769,7 +777,8 @@ public class OrderService {
                 .filter(payment -> "COMPLETED".equals(payment.status()))
                 .toList();
         String reference = input.manualQrRefundReference();
-        requireManualQrRefundReference(payments, reference);
+        var allocations = refundAllocations(payments, amount, stored.order().paidTotal().subtract(remainingBalance(stored)));
+        requireManualQrRefundReference(allocations.stream().map(RefundAllocation::payment).toList(), reference);
 
         var scope = OrderScopeContext.require();
         var approval = overdue ? approveRefund(id, version, key, hash, input.ownerPin()) : null;
@@ -796,7 +805,9 @@ public class OrderService {
                                 refunded.addAll(lines);
                             }
                             saved = new Stored(saved.order(), saved.version(), saved.claimEpoch(), List.copyOf(refunded));
-                            for (var payment : byItem ? List.of(payments.getFirst()) : payments) {
+                            boolean includeLines = lines != null;
+                            for (var allocation : allocations) {
+                                var payment = allocation.payment();
                                 UUID refundId = UUID.randomUUID();
                                 String refundReference = "VIETQR".equals(payment.paymentMethod()) ? reference : null;
                                 int inserted = sql.update(
@@ -815,13 +826,14 @@ public class OrderService {
                                         saved.order().orderId(),
                                         saved.order().shiftId(),
                                         payment.paymentMethod(),
-                                        byItem ? amount : payment.amount(),
+                                        allocation.amount(),
                                         input.reason(),
                                         scope.userId(),
                                         Timestamp.from(refundedAt),
                                         refundReference,
-                                        lines == null ? null : lines.stream().map(UUID::toString)
+                                        !includeLines ? null : lines.stream().map(UUID::toString)
                                                 .collect(Collectors.joining(",", "{", "}")));
+                                includeLines = false;
                                 if (inserted == 0) {
                                     throw new OrderFailure(409, "MANUAL_QR_REFUND_REFERENCE_ALREADY_USED");
                                 }
@@ -836,7 +848,7 @@ public class OrderService {
                                                 saved.order().orderId(),
                                                 refundId,
                                                 payment.paymentMethod(),
-                                                byItem ? amount : payment.amount(),
+                                                allocation.amount(),
                                                 input.reason(),
                                                 refundedAt,
                                                 refundReference);
@@ -849,12 +861,35 @@ public class OrderService {
                                         refundEvent);
                             }
 
-                            // QD-02: A refund alone does not authorize an inventory reversal.
+                            // Keep refund settlement independent of KDS. No reversal and no new sale.
+                            linkRefundWaste(sql, saved.order(), refundOpId, lines);
                             var view = View.of(saved, needsOwner(saved.order()));
                             return remember(sql, key, hash, new Result(view, refundOpId));
                         });
         triggerFastDispatch();
         return result;
+    }
+
+    private record RefundWaste(String action, UUID eventId, UUID sourcePartId, UUID orderId,
+            UUID orderItemId, UUID refundOperationId, UUID consumptionEventId) {}
+
+    private void linkRefundWaste(JdbcOperations sql, Order order, UUID refund, List<UUID> lines) {
+        var scope = OrderScopeContext.require();
+        var selected = order.items().stream().filter(i -> i.status() != Order.Progress.CANCELLED)
+                .map(Order.Item::orderItemId).filter(id -> lines == null || lines.contains(id))
+                .collect(Collectors.toSet());
+        var events = sql.query("""
+                SELECT event_id,payload->>'sourcePartId',payload->>'orderItemId' FROM order_outbox
+                WHERE tenant_id=? AND branch_id=? AND order_id=? AND target='INVENTORY'
+                  AND payload->>'action'='CHECK_PART' AND payload->>'trigger'='DONE'
+                """, (r, n) -> new RefundWaste("REFUND_WASTE", UUID.randomUUID(),
+                        UUID.fromString(r.getString(2)), order.orderId(), UUID.fromString(r.getString(3)),
+                        refund, r.getObject(1, UUID.class)), scope.tenantId(), scope.branchId(), order.orderId());
+        for (var event : events) {
+            if (selected.contains(event.orderItemId())) {
+                enqueue(sql, order.orderId(), null, event.eventId(), "INVENTORY", event);
+            }
+        }
     }
 
     private ItemPinClient.RefundApproval approveRefund(UUID id, int version, String key, String hash, String pin) {
@@ -894,13 +929,40 @@ public class OrderService {
         return stored.order().paidTotal().subtract(refunded);
     }
 
+    private record RefundAllocation(Order.Payment payment, BigDecimal amount) {}
+
+    // Paid lines are not tied to tenders. Consume cash first across successive item refunds.
+    private List<RefundAllocation> refundAllocations(
+            List<Order.Payment> payments, BigDecimal amount, BigDecimal alreadyRefunded) {
+        if (amount == null) {
+            return payments.stream().map(p -> new RefundAllocation(p, p.amount())).toList();
+        }
+        var result = new ArrayList<RefundAllocation>();
+        for (String method : List.of("CASH", "VIETQR")) {
+            var matching = payments.stream().filter(p -> method.equals(p.paymentMethod())).toList();
+            var total = matching.stream().map(Order.Payment::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+            var used = total.min(alreadyRefunded);
+            alreadyRefunded = alreadyRefunded.subtract(used);
+            var portion = amount.min(total.subtract(used));
+            if (portion.signum() > 0) {
+                result.add(new RefundAllocation(matching.getFirst(), portion));
+                amount = amount.subtract(portion);
+            }
+        }
+        if (amount.signum() != 0 || alreadyRefunded.signum() != 0) {
+            throw OrderFailure.conflict("INVALID_REFUND_ITEMS");
+        }
+        return result;
+    }
+
     private BigDecimal itemRefundAmount(Stored stored, List<UUID> lines) {
         var order = stored.order();
         var payments = order.payments().stream().filter(payment -> "COMPLETED".equals(payment.status())).toList();
-        boolean singleQr = payments.size() == 1 && "VIETQR".equals(payments.getFirst().paymentMethod());
+        long qrCount = payments.stream().filter(payment -> "VIETQR".equals(payment.paymentMethod())).count();
         if (order.paidSnapshot() == null || order.paidTotal().compareTo(order.finalPayable()) != 0
                 || payments.isEmpty()
-                || (!singleQr && payments.stream().anyMatch(payment -> !"CASH".equals(payment.paymentMethod())))) {
+                || qrCount > 1 || payments.stream().anyMatch(payment ->
+                        !"CASH".equals(payment.paymentMethod()) && !"VIETQR".equals(payment.paymentMethod()))) {
             throw OrderFailure.conflict("ITEM_REFUND_UNSUPPORTED");
         }
         var remaining = remainingBalance(stored);
@@ -960,6 +1022,145 @@ public class OrderService {
         return commit(stored, version, key, hash, null);
     }
 
+    public List<SentItemChange.Fact> preparation(UUID id, UUID line) {
+        var order = repository.get(id).order();
+        var role = OrderScopeContext.require().role();
+        if (role != OrderScope.Role.CASHIER && role != OrderScope.Role.MANAGER) {
+            throw new OrderFailure(403, "ITEM_CHANGE_FORBIDDEN");
+        }
+        var ids = order.batches().stream().flatMap(batch -> batch.parts().stream())
+                .filter(part -> line.equals(part.orderItemId())).map(Order.Part::partId).collect(Collectors.toSet());
+        if (ids.isEmpty()) {
+            throw new OrderFailure(404, "RESOURCE_NOT_FOUND");
+        }
+        var facts = dependencies.preparation(line);
+        if (facts == null || facts.size() != ids.size()
+                || facts.stream().anyMatch(f -> f.state() == null || !ids.remove(f.partId()))) {
+            throw OrderFailure.conflict("PREPARATION_UNVERIFIED");
+        }
+        return facts.stream().sorted(Comparator.comparing(SentItemChange.Fact::partId)).toList();
+    }
+
+    private record CancelRequest(
+            String action, UUID eventId, UUID orderId, UUID orderItemId, int version, String reason,
+            List<UUID> expectedPartIds, Map<UUID, String> expectedPartStates,
+            SentItemChange.Decision decision, Order.Item replacement, UUID reviewer, UUID approvalId) {}
+
+    public Result requestCancellation(UUID id, UUID line, int version, String key, SentCancellation input) {
+        authorizeMutation(id);
+        var actor = OrderScopeContext.require();
+        if (actor.role() != OrderScope.Role.CASHIER && actor.role() != OrderScope.Role.MANAGER) {
+            throw new OrderFailure(403, "ITEM_CHANGE_FORBIDDEN");
+        }
+        var safe = new SentCancellation(input.reason(), input.quantity(), input.note(),
+                input.approverId(), null, input.actuals(), input.expected());
+        String hash = hash("POS_CANCEL:" + actor.userId() + ":" + id + ":" + line + ":" + version, safe);
+        return concurrentReplay(key, hash, () -> {
+            var previous = replay(key, hash);
+            if (previous != null) {
+                return previous;
+            }
+            var stored = prepare(id, version);
+            requireNoSavedDiscount(stored.order());
+            var item = stored.order().items().stream().filter(row -> line.equals(row.orderItemId()))
+                    .findFirst().orElseThrow(() -> new OrderFailure(404, "RESOURCE_NOT_FOUND"));
+            SentItemChange.Reason reason;
+            try {
+                reason = SentItemChange.Reason.valueOf(input.reason());
+            } catch (IllegalArgumentException invalid) {
+                throw new OrderFailure(400, "ITEM_REASON_REQUIRED");
+            }
+            boolean edit = input.quantity() != null;
+            var change = new SentItemApprovalService.Change(line, edit ? SentItemChange.Operation.REPLACE
+                    : SentItemChange.Operation.CANCEL, reason, input.note(), edit ? input.quantity() : item.quantity(),
+                    input.actuals() == null ? List.of() : input.actuals());
+            var quote = edit ? dependencies.quote(new ItemInput(item.quote().variantId(), input.quantity(),
+                    item.quote().options().stream().map(Order.Option::optionItemId).toList(), input.note())) : null;
+            if (edit && (quote.unitPriceSnapshot().compareTo(item.quote().unitPriceSnapshot()) != 0
+                    || !quote.options().equals(item.quote().options()) || !quote.vatRate().equals(item.quote().vatRate()))) {
+                throw OrderFailure.conflict("ITEM_PRICE_CHANGED");
+            }
+            var approvals = new SentItemApprovalService(repository, dependencies, transactions, itemPinClient);
+            var assessment = approvals.assess(stored, change, quote);
+            if (!assessment.facts().equals(input.expected())) {
+                throw OrderFailure.conflict("PREPARATION_CHANGED");
+            }
+            if (assessment.decision().independentPin() && (input.approverId() == null || input.pin() == null)) {
+                throw new OrderFailure(403, "ITEM_APPROVAL_REQUIRED");
+            }
+            if (!assessment.decision().independentPin() && (input.pin() != null || input.approverId() != null)) {
+                throw OrderFailure.conflict("PREPARATION_CHANGED");
+            }
+            if (actor.userId().equals(input.approverId())) {
+                throw new OrderFailure(403, "INDEPENDENT_APPROVER_REQUIRED");
+            }
+            var replacement = edit ? new Order.Item(UUID.randomUUID(), quote, input.quantity(), input.note(),
+                    Order.Progress.DRAFT, actor.userId(), now()) : null;
+            var before = View.of(stored);
+            stored.order().applySentChange(line, assessment.decision(), reason, input.note(), replacement,
+                    actor.userId(), input.approverId());
+            UUID permit = assessment.decision().independentPin()
+                    ? approvals.approve(assessment, input.approverId(), input.pin()).approvalId() : null;
+            UUID operation = UUID.randomUUID();
+            var result = transactions.write(sql -> {
+                lockKey(sql, key);
+                var replayed = replay(sql, key, hash);
+                if (replayed != null) {
+                    return replayed;
+                }
+                var reviewer = approvals.consume(sql, assessment, permit);
+                repository.requireNoPendingCancellation(sql, id);
+                if (Boolean.TRUE.equals(sql.queryForObject("""
+                        SELECT EXISTS(SELECT 1 FROM order_outbox
+                        WHERE tenant_id=? AND branch_id=? AND target='INVENTORY'
+                        AND payload->>'action'='CHECK_PART' AND payload->>'orderItemId'=?
+                        AND payload->>'trigger'='SENT_WITHOUT_KDS')
+                        """, Boolean.class, actor.tenantId(), actor.branchId(), line.toString()))) {
+                    throw OrderFailure.conflict("NO_KDS_CHANGE_LOCKED");
+                }
+                var states = assessment.facts().stream().collect(Collectors.toMap(
+                        SentItemChange.Fact::partId, part -> part.state().name()));
+                var event = new CancelRequest("CANCEL_REQUESTED", operation, id, line, version, reason.name(),
+                        List.copyOf(states.keySet()), states, assessment.decision(), replacement, reviewer, permit);
+                enqueue(sql, id, operation, operation, "KITCHEN", event);
+                return remember(sql, key, hash, new Result(before, operation));
+            });
+            triggerFastDispatch();
+            return result;
+        });
+    }
+
+    // The outbox receipt, financial edit and any table release must commit together.
+    void finishCancellation(JdbcOperations sql, String payload, UUID actor) {
+        var request = repository.decode(payload, CancelRequest.class);
+        var stored = requireVersion(repository.load(sql, request.orderId(), true), request.version());
+        boolean held = stored.order().holdsTable();
+        stored.order().applySentChange(request.orderItemId(), request.decision(),
+                SentItemChange.Reason.valueOf(request.reason()), null, request.replacement(), actor, request.reviewer());
+        refreshDemoFee(stored.order());
+        var saved = repository.save(sql, stored, request.version());
+        for (var actual : request.decision().actuals()) {
+            enqueueWaste(sql, request, actual.partId(), false, actual.used());
+        }
+        for (var part : request.decision().referenceOnly()) {
+            enqueueWaste(sql, request, part, true, List.of());
+        }
+        if (held && !saved.order().holdsTable()) {
+            tableEvent(sql, saved, request.eventId());
+        }
+    }
+
+    private record WasteEvent(String action, UUID eventId, UUID sourcePartId, UUID orderId,
+            UUID orderItemId, UUID reviewer, String reason, boolean referenceOnly, List<SentItemChange.Usage> used) {}
+
+    private void enqueueWaste(JdbcOperations sql, CancelRequest request, UUID part, boolean reference,
+            List<SentItemChange.Usage> used) {
+        UUID event = UUID.randomUUID();
+        enqueue(sql, request.orderId(), request.eventId(), event, "INVENTORY",
+                new WasteEvent("CANCELLATION_WASTE", event, part, request.orderId(), request.orderItemId(),
+                        request.reviewer(), request.reason(), reference, used));
+    }
+
     public Result cancelItem(UUID id, UUID itemId, int version, String key, CancelItemInput input) {
         authorizeMutation(id);
         return concurrentReplay(
@@ -980,8 +1181,10 @@ public class OrderService {
         var scope = OrderScopeContext.require();
         boolean isManager =
                 scope.role() == OrderScope.Role.MANAGER || scope.role() == OrderScope.Role.OWNER;
+        boolean heldTable = stored.order().holdsTable();
         stored.order().cancelItem(itemId, input.reason(), scope.userId(), isManager);
         refreshDemoFee(stored.order());
+        stored.order().closeIfAllItemsCancelled();
 
         var result =
                 transactions.write(
@@ -994,6 +1197,9 @@ public class OrderService {
                             var saved = repository.save(sql, stored, version);
 
                             UUID eventId = UUID.randomUUID();
+                            if (heldTable && !saved.order().holdsTable()) {
+                                tableEvent(sql, saved, null);
+                            }
                             var cancelEvent =
                                     Map.of(
                                             "action",
@@ -1438,10 +1644,49 @@ public class OrderService {
                                             eventId,
                                             "KITCHEN",
                                             payload);
+                                    scheduleDemoParts(sql, legacy);
                                 });
                     }
                     return remember(sql, key, hash, new Result(View.of(saved), operationId));
                 });
+    }
+
+    private record PartCheck(String action, UUID eventId, UUID kitchenEventId, UUID sourcePartId,
+            UUID orderItemId, UUID prepAreaId, UUID variantId, int quantity,
+            List<UUID> optionItemIds, String trigger) {}
+
+    // The fixture owner explicitly provisions a single required stage. No inferred mode or cutover.
+    private void scheduleDemoParts(JdbcOperations sql, KitchenEvent ticket) {
+        if (environment == null || !environment.acceptsProfiles(
+                Profiles.of("demo", "test"))) {
+            return;
+        }
+        var scope = OrderScopeContext.require();
+        String mode = environment.getProperty("order.demo.consumption." + scope.tenantId() + "."
+                + scope.branchId() + "." + ticket.prepAreaId());
+        if (mode == null) {
+            return;
+        }
+        if (!List.of("KDS", "NO_KDS").contains(mode)) {
+            throw new OrderFailure(503, "INVALID_PREPARATION_MODE");
+        }
+        for (var part : ticket.parts()) {
+            var item = ticket.items().stream().filter(row -> row.orderItemId().equals(part.orderItemId()))
+                    .findFirst().orElseThrow();
+            var capture = part.references().capture();
+            if (capture == null || !"COMPLETE".equals(capture.status())
+                    || !ticket.prepAreaId().equals(part.prepAreaId()) || !ticket.ticketId().equals(part.ticketId())) {
+                throw new OrderFailure(409, "PART_CONSUMPTION_UNVERIFIED");
+            }
+            var options = item.quote().options().stream().map(Order.Option::optionItemId).toList();
+            part.references().requireV2(capture.requestId(), scope.tenantId(), scope.branchId(),
+                    item.quote().variantId(), options);
+            var event = UUID.randomUUID();
+            enqueue(sql, ticket.orderId(), null, event, "INVENTORY",
+                    new PartCheck("CHECK_PART", event, ticket.eventId(), part.partId(), item.orderItemId(),
+                            part.prepAreaId(), item.quote().variantId(), part.quantity(), options,
+                            "KDS".equals(mode) ? "DONE" : "SENT_WITHOUT_KDS"));
+        }
     }
 
     public record TableEvent(

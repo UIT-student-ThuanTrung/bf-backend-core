@@ -20,6 +20,16 @@ public final class ProductionModels {
     private ProductionModels() {
     }
 
+    public record UsedIngredient(@NotNull UUID ingredientId,
+            @NotNull @Positive @Digits(integer = 9, fraction = 3) BigDecimal quantity) {}
+
+    public record RefundWaste(@NotNull UUID sourcePartId, @NotNull UUID orderId,
+            @NotNull UUID orderItemId, @NotNull UUID refundOperationId) {}
+
+    public record CancellationWaste(@NotNull UUID sourcePartId, @NotNull UUID orderId,
+            @NotNull UUID orderItemId, @NotNull UUID reviewer, @NotBlank @Size(max = 100) String reason,
+            boolean referenceOnly, @NotNull List<@Valid @NotNull UsedIngredient> used) {}
+
     public record Component(UUID ingredientId, BigDecimal quantity, String baseUnit) {
     }
 

@@ -104,6 +104,53 @@ class Us18PostPaymentAndRefundTest {
     }
 
     @Test
+    void consumptionWaitsForCommittedKitchenHistoryAndReplaysTheSamePart() throws Exception {
+        var part = UUID.randomUUID();
+        var line = UUID.randomUUID();
+        var ticket = UUID.randomUUID();
+        var area = UUID.randomUUID();
+        var done = Instant.parse("2026-10-01T10:15:30Z");
+        var message = json.writeValueAsString(Map.of("eventId", UUID.randomUUID(), "action", "CHECK_PART",
+                "sourcePartId", part, "orderItemId", line, "kitchenEventId", ticket, "prepAreaId", area,
+                "variantId", UUID.randomUUID(), "receivedAt", done.minusSeconds(10), "quantity", 1, "trigger", "DONE"));
+        var stage = new AtomicInteger();
+        server.createContext("/progress", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            var row = Map.of("partId", part, "ticketId", ticket, "prepAreaId", area, "quantity", 1, "doneAt", done);
+            var facts = Map.of("tenantId", stage.get() == 0 ? UUID.randomUUID() : tenantId,
+                    "branchId", branchId, "orderItemId", line,
+                    "parts", List.of(Map.of("partId", part, "state", stage.get() == 2 ? "CANCELLED" : "IN_PROGRESS")),
+                    "completions", stage.get() >= 3 ? List.of(row) : List.of());
+            byte[] bytes = json.writeValueAsBytes(Map.of("success", true, "data", facts));
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        env.withProperty("order.dependencies.kitchen.item-progress-url",
+                "http://127.0.0.1:" + server.getAddress().getPort() + "/progress")
+                .withProperty("order.dependencies.kitchen.secret", "test-kitchen");
+        OrderScopeContext.call(scope, () -> {
+            assertThatThrownBy(() -> client.deliver("INVENTORY", message)).hasMessage("PART_CONSUMPTION_UNVERIFIED");
+            env.setActiveProfiles("test");
+            assertThatThrownBy(() -> client.deliver("INVENTORY", message)).hasMessage("PART_CONSUMPTION_UNVERIFIED");
+            stage.set(1);
+            assertThatThrownBy(() -> client.deliver("INVENTORY", message)).hasMessage("PART_STILL_COOKING");
+            stage.set(2);
+            client.deliver("INVENTORY", message);
+            assertThat(consumeRequests).isEmpty();
+            stage.set(3);
+            client.deliver("INVENTORY", message);
+            client.deliver("INVENTORY", message);
+            return null;
+        });
+        assertThat(consumeRequests).hasSize(2);
+        assertThat(consumeRequests.getFirst()).isEqualTo(consumeRequests.getLast());
+        assertThat(consumeRequests.getFirst().path("sourcePartId").asText()).isEqualTo(part.toString());
+        assertThat(consumeRequests.getFirst().path("occurredAt").asText()).isEqualTo(done.toString());
+    }
+
+    @Test
     void deliversInventoryConsumeAndReverseAndCashflowRefundEventsWithoutUnknownFields() throws Exception {
         UUID sourcePartId = UUID.randomUUID();
         UUID variantId = UUID.randomUUID();

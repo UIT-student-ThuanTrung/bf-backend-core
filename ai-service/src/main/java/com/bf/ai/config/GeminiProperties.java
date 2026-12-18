@@ -51,6 +51,6 @@ public record GeminiProperties(
     }
 
     public boolean hasApiKey() {
-        return apiKey != null && !apiKey.isBlank();
+        return apiKey != null && !apiKey.isBlank() && !"REPLACE_WITH_YOUR_GEMINI_API_KEY".equals(apiKey.strip());
     }
 }

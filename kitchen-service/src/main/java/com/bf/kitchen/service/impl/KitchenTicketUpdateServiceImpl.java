@@ -19,8 +19,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 
 @Service
@@ -37,25 +43,47 @@ public class KitchenTicketUpdateServiceImpl implements KitchenTicketUpdateServic
     @Transactional(readOnly = true)
     public PreparationFacts preparation(UUID tenantId, UUID branchId, UUID line) {
         var rows = ticketRepository.preparationFacts(
-                tenantId, branchId, line, List.of(KitchenItemStatus.DONE, KitchenItemStatus.SERVED));
+                tenantId, branchId, line, List.of(KitchenItemStatus.DONE, KitchenItemStatus.SERVED), KitchenItemStatus.DONE);
+        var completions = new ArrayList<PreparationFacts.Completion>();
+        for (var row : rows) {
+            if (row[0] != null && row[6] != null) {
+                completions.add(new PreparationFacts.Completion((UUID) row[0], (UUID) row[3],
+                        (UUID) row[4], (Integer) row[5], (Instant) row[6]));
+            }
+        }
         var parts = new ArrayList<PreparationFacts.Part>();
         for (var row : rows) {
             var state = (KitchenItemStatus) row[1];
             if (row[0] == null || state == null
                     || ((Number) row[2]).longValue() > 0) {
                 // Never treat a previous DONE followed by undo as an untouched ingredient.
-                return new PreparationFacts(tenantId, branchId, line, List.of());
+                return new PreparationFacts(tenantId, branchId, line, List.of(), completions);
             }
             parts.add(new PreparationFacts.Part((UUID) row[0], state.name()));
         }
-        return new PreparationFacts(tenantId, branchId, line, List.copyOf(parts));
+        return new PreparationFacts(tenantId, branchId, line, List.copyOf(parts), completions);
     }
 
     @Override
     @Transactional
     public void cancelItem(UUID tenantId, UUID branchId, CancelKitchenItemDto event) {
-        if (!recordEvent(event.eventId(), event.orderId(), event.orderItemId(), "CANCEL_ITEM")) {
+        String binding = event.expectedPartStates() == null ? "CANCEL_ITEM:" + event.orderItemId()
+                : cancellationDigest(tenantId, branchId, event);
+        if (!recordBoundEvent(event.eventId(), event.orderId(), event.orderItemId(), binding)) {
             return;
+        }
+
+        if (event.expectedPartStates() != null) {
+            var locked = ticketRepository.lockCancellationParts(
+                    tenantId, branchId, event.orderId(), event.orderItemId());
+            var states = event.expectedPartStates();
+            var facts = preparation(tenantId, branchId, event.orderItemId()).parts();
+            if (states.isEmpty() || !states.keySet().equals(event.expectedPartIds())
+                    || locked.size() != states.size() || facts.size() != states.size()
+                    || facts.stream().anyMatch(part -> !Set.of("QUEUED", "IN_PROGRESS", "DONE").contains(part.state())
+                            || !part.state().equals(states.get(part.partId())))) {
+                throw new IllegalStateException("Kitchen preparation changed");
+            }
         }
 
         Instant now = Instant.now();
@@ -304,9 +332,34 @@ public class KitchenTicketUpdateServiceImpl implements KitchenTicketUpdateServic
     }
 
     private boolean recordEvent(UUID eventId, UUID orderId, UUID targetId, String eventType) {
+        return recordBoundEvent(eventId, orderId, targetId, eventType + ":" + targetId);
+    }
+
+    private String cancellationDigest(UUID tenant, UUID branch, CancelKitchenItemDto event) {
+        if (!event.expectedPartStates().keySet().equals(event.expectedPartIds())) {
+            throw new IllegalStateException("Kitchen cancellation parts mismatch");
+        }
+        String input = tenant + ":" + branch + ":" + event.orderId() + ":" + event.orderItemId()
+                + ":" + new TreeMap<>(event.expectedPartStates()) + ":" + event.reason();
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                    .digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
+    private boolean recordBoundEvent(UUID eventId, UUID orderId, UUID targetId, String binding) {
         long lockKey = eventId.getMostSignificantBits() ^ eventId.getLeastSignificantBits();
         inboxRepository.acquireReceiptLock(lockKey);
-        if (inboxRepository.findByEventId(eventId).isPresent()) {
+        var prior = inboxRepository.findByEventId(eventId);
+        if (prior.isPresent()) {
+            String previous = prior.get().getPayloadHash();
+            // Legacy receipts use action:target. A digest must never replay as an unguarded request.
+            if ((!binding.contains(":") || (previous != null && !previous.contains(":")))
+                    && (!binding.equals(previous) || !orderId.equals(prior.get().getOrderId()))) {
+                throw new IllegalStateException("Kitchen event identity mismatch");
+            }
             return false;
         }
 
@@ -315,7 +368,7 @@ public class KitchenTicketUpdateServiceImpl implements KitchenTicketUpdateServic
                 .orderId(orderId)
                 .batchId(orderId)
                 .ticketId(targetId)
-                .payloadHash(eventType + ":" + targetId)
+                .payloadHash(binding)
                 .build();
         inboxRepository.save(inbox);
         return true;

@@ -1,5 +1,7 @@
 package com.bf.auth.service.impl;
 
+import com.bf.auth.service.AuthSqlScope;
+
 import com.bf.auth.dto.request.CreateStoreRequest;
 import com.bf.auth.dto.request.RegisterAccountRequest;
 import com.bf.auth.dto.response.CreateStoreResponse;
@@ -40,6 +42,7 @@ import java.util.Locale;
 @Slf4j
 public class TenantRegistrationServiceImpl implements TenantRegistrationService {
 
+    private final AuthSqlScope sqlScope;
     private final UserRepository userRepository;
     private final TenantRepository tenantRepository;
     private final RoleRepository roleRepository;
@@ -60,6 +63,7 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
     private RegisterAccountResponse registerPendingAccount(RegisterAccountRequest request) {
         log.info("Processing step 1: Registering owner account with email: {}", request.email());
 
+        sqlScope.registration(request.email().toLowerCase(Locale.ROOT).trim(), request.phone().trim());
         if (userRepository.existsByEmail(request.email())) {
             throw new DuplicateResourceException("Email '" + request.email() + "' is already registered");
         }
@@ -96,6 +100,7 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
             if (!candidate.userId().equals(request.userId())) {
                 throw new IdentityOperationException(401, "INVALID_IDENTITY_PROOF");
             }
+            sqlScope.subject(candidate.userId());
             User user = userRepository.lockById(candidate.userId())
                     .orElseThrow(() -> new IdentityOperationException(401, "INVALID_IDENTITY_PROOF"));
             long revision = challenges.lockState(user.getId());
@@ -154,6 +159,7 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
                 .build();
         Tenant savedTenant = tenantRepository.save(tenant);
 
+        sqlScope.firstStore(savedTenant.getId());
         // 2. Create default branch for the tenant (US-01 / v5 Architecture)
         {
             Branch defaultBranch = Branch.builder()
@@ -181,7 +187,7 @@ public class TenantRegistrationServiceImpl implements TenantRegistrationService 
                         .description("Store administrator with full privileges")
                         .build()));
 
-            userRoleRepository.saveAndFlush(UserRole.builder()
+        userRoleRepository.saveAndFlush(UserRole.builder()
                     .tenantId(savedTenant.getId())
                     .userId(updatedUser.getId())
                     .roleId(ownerRole.getId())

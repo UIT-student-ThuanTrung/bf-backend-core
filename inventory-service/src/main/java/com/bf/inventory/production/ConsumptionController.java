@@ -41,6 +41,20 @@ public class ConsumptionController {
         return postConsumption(who, request);
     }
 
+    @PostMapping("/refund-waste")
+    public ApiResponse<Document> refundWaste(
+            @AuthenticationPrincipal InventoryIdentity who,
+            @Valid @RequestBody ProductionModels.RefundWaste request) {
+        return ApiResponse.success(service.refundWaste(who, request));
+    }
+
+    @PostMapping("/waste")
+    public ApiResponse<Document> cancellationWaste(
+            @AuthenticationPrincipal InventoryIdentity who,
+            @Valid @RequestBody ProductionModels.CancellationWaste request) {
+        return ApiResponse.success(service.cancellationWaste(who, request));
+    }
+
     @PostMapping("/sequenced")
     public ApiResponse<Document> postSequenced(
             @AuthenticationPrincipal InventoryIdentity who,

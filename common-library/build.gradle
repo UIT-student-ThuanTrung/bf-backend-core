@@ -11,6 +11,7 @@ dependencies {
     compileOnly 'org.springframework:spring-webmvc'
     compileOnly 'org.springframework:spring-context'
     compileOnly 'org.springframework:spring-tx'
+    compileOnly 'org.springframework:spring-jdbc'
     compileOnly 'org.springframework.data:spring-data-commons'
     compileOnly 'org.aspectj:aspectjweaver'
     compileOnly 'com.fasterxml.jackson.core:jackson-databind'

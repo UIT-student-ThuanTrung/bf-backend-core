@@ -99,6 +99,24 @@ class PosDeviceProvidersPostgresTest {
                 .isEqualTo(409);
         String cashier = token(cashier(owner, "CASHIER"));
         assertThat(call("POST", "", cashier, body).status()).isEqualTo(403);
+        int gateway = IdentityLifecycleProvidersPostgresTest.GATEWAY.getFirst();
+        String path = "/api/v1/auth/owner-activity";
+        var history = BranchContextProvidersPostgresTest.call(
+                gateway, "GET", path, owner.token(), null, Map.of());
+        assertThat(history.status()).isEqualTo(200);
+        assertThat(history.data().path("entries").size()).isEqualTo(1);
+        var entry = history.data().path("entries").get(0);
+        assertThat(entry.path("action").asText()).isEqualTo("DEVICE_REGISTER");
+        assertThat(entry.path("deviceId")).isEqualTo(first.data().path("deviceId"));
+        assertThat(entry.path("actorId").asText()).isEqualTo(owner.actor().user().toString());
+        assertThat(BranchContextProvidersPostgresTest.call(
+                gateway, "GET", path, cashier, null, Map.of()).status()).isEqualTo(403);
+        var other = BranchContextProvidersPostgresTest.owner();
+        var isolated = BranchContextProvidersPostgresTest.call(
+                gateway, "GET", path, other.token(), null, Map.of());
+        assertThat(isolated.status()).isEqualTo(200);
+        assertThat(isolated.data().path("entries").isArray()).isTrue();
+        assertThat(isolated.data().path("entries").size()).isZero();
         assertThat(
                         call(
                                         "POST",
@@ -357,9 +375,12 @@ class PosDeviceProvidersPostgresTest {
                         "SELECT set_config('app.tenant_id','" + UUID.randomUUID() + "',true)");
                 statement.execute(
                         "SELECT set_config('app.branch_id','" + owner.actor().branch() + "',true)");
-                try (var rows = statement.executeQuery("SELECT count(*) FROM auth_pos_devices")) {
-                    assertThat(rows.next()).isTrue();
-                    assertThat(rows.getLong(1)).isZero();
+                for (String table : List.of("auth_pos_devices", "auth_pos_bindings",
+                        "auth_pos_device_audit", "staff_refresh_sessions")) {
+                    try (var rows = statement.executeQuery("SELECT count(*) FROM " + table)) {
+                        assertThat(rows.next()).isTrue();
+                        assertThat(rows.getLong(1)).as(table).isZero();
+                    }
                 }
             } finally {
                 connection.rollback();

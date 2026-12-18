@@ -4,7 +4,8 @@ import com.bf.common.dto.ApiResponse;
 import com.bf.order.api.OrderApi.ApplyDiscountInput;
 import com.bf.order.api.OrderApi.ApplyServiceFeeInput;
 import com.bf.order.api.OrderApi.ApprovedDiscountInput;
-import com.bf.order.api.OrderApi.CancelItemInput;
+import com.bf.order.api.OrderApi.SentCancellation;
+import com.bf.order.domain.SentItemChange.Fact;
 import com.bf.order.api.OrderApi.Create;
 import com.bf.order.api.OrderApi.DemoDiscountAvailability;
 import com.bf.order.api.OrderApi.EqualBillRequest;
@@ -236,14 +237,21 @@ public class OrderController {
         return result(200, service.releaseTable(orderId, version(version), key));
     }
 
+    @GetMapping("/{orderId}/items/{orderItemId}/preparation")
+    public ResponseEntity<ApiResponse<List<Fact>>> preparation(
+            @PathVariable UUID orderId, @PathVariable UUID orderItemId) {
+        return ResponseEntity.ok().header("Cache-Control", "no-store")
+                .body(ApiResponse.success(service.preparation(orderId, orderItemId)));
+    }
+
     @PostMapping("/{orderId}/items/{orderItemId}/cancel")
     public ResponseEntity<ApiResponse<Result>> cancelItem(
             @PathVariable UUID orderId,
             @PathVariable UUID orderItemId,
             @RequestHeader(value = "If-Match", required = false) String version,
             @RequestHeader("Idempotency-Key") String key,
-            @Valid @RequestBody CancelItemInput input) {
-        return result(200, service.cancelItem(orderId, orderItemId, version(version), key, input));
+            @Valid @RequestBody SentCancellation input) {
+        return result(200, service.requestCancellation(orderId, orderItemId, version(version), key, input));
     }
 
     @PostMapping("/{orderId}/move-table")

@@ -1,5 +1,7 @@
 package com.bf.order.integration;
 
+import org.springframework.core.env.Profiles;
+import java.time.DateTimeException;
 import com.bf.order.api.OrderApi.ItemInput;
 import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.Order;
@@ -470,6 +472,29 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         }
         if ("INVENTORY".equals(target)) {
             String invAction = payload.path("action").asText();
+            if ("CHECK_PART".equals(invAction)) {
+                var checked = (ObjectNode) payload.deepCopy();
+                Instant completed = partCompletion(checked);
+                if (completed == null) {
+                    return; // Confirmed cancellation without any DONE. No sale movement.
+                }
+                checked.put("occurredAt", completed.toString());
+                checked.put("action", "CONSUME");
+                payload = checked;
+                invAction = "CONSUME";
+            }
+            if ("CANCELLATION_WASTE".equals(invAction) || "REFUND_WASTE".equals(invAction)) {
+                ObjectNode body = (ObjectNode) payload.deepCopy();
+                body.remove("action");
+                body.remove("eventId");
+                body.remove("consumptionEventId");
+                String actionName = "REFUND_WASTE".equals(invAction) ? "refund-waste" : "waste";
+                JsonNode doc = call("inventory", actionName, body, JsonNode.class);
+                if (doc == null || doc.path("documentId").asText("").isBlank()) {
+                    throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
+                }
+                return;
+            }
             if ("REVERSE_SALE".equals(invAction)) {
                 ObjectNode body = json.createObjectNode();
                 body.put("operationKey", payload.path("operationKey").asText());
@@ -503,6 +528,15 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         String action;
         if ("KITCHEN".equals(target)) {
             String kitchenAction = payload.path("action").asText();
+            if ("CANCEL_REQUESTED".equals(kitchenAction)) {
+                var guarded = ((ObjectNode) payload).deepCopy();
+                guarded.retain("eventId", "orderId", "orderItemId", "reason", "expectedPartIds", "expectedPartStates");
+                var receipt = call("kitchen", "cancel-item", guarded, DurableAck.class);
+                if (!receipt.durable() || !eventId.equals(receipt.eventId())) {
+                    throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
+                }
+                return;
+            }
             if ("ITEM_CANCELLED".equals(kitchenAction)) {
                 action = "cancel-item";
             } else if ("ITEM_MODIFIED".equals(kitchenAction)) {
@@ -523,6 +557,55 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         if (!ack.durable() || !eventId.equals(ack.eventId())) {
             throw new OrderFailure(503, "DURABLE_ACK_REQUIRED");
         }
+    }
+
+    private Instant partCompletion(ObjectNode check) {
+        if (!environment.acceptsProfiles(Profiles.of("demo", "test"))) {
+            throw new OrderFailure(503, "PART_CONSUMPTION_UNVERIFIED");
+        }
+        Instant received = Instant.parse(check.path("receivedAt").asText());
+        if ("SENT_WITHOUT_KDS".equals(check.path("trigger").asText())) {
+            return received;
+        }
+        var scope = OrderScopeContext.require();
+        String line = check.path("orderItemId").asText();
+        String part = check.path("sourcePartId").asText();
+        var facts = call("kitchen", "item-progress", Map.of("orderItemId", line), JsonNode.class);
+        if (!scope.tenantId().toString().equals(facts.path("tenantId").asText())
+                || !scope.branchId().toString().equals(facts.path("branchId").asText())
+                || !line.equals(facts.path("orderItemId").asText()) || !facts.path("completions").isArray()) {
+            throw new OrderFailure(503, "PART_CONSUMPTION_UNVERIFIED");
+        }
+        Instant completed = null;
+        for (var row : facts.path("completions")) {
+            if (part.equals(row.path("partId").asText())) {
+                if (completed != null || !check.path("kitchenEventId").equals(row.path("ticketId"))
+                        || !check.path("prepAreaId").equals(row.path("prepAreaId"))
+                        || check.path("quantity").asInt() != row.path("quantity").asInt()) {
+                    throw new OrderFailure(503, "PART_CONSUMPTION_UNVERIFIED");
+                }
+                try {
+                    completed = Instant.parse(row.path("doneAt").asText());
+                } catch (DateTimeException invalid) {
+                    throw new OrderFailure(503, "PART_CONSUMPTION_UNVERIFIED");
+                }
+            }
+        }
+        if (completed != null) {
+            return completed;
+        }
+        for (var row : facts.path("parts")) {
+            if (part.equals(row.path("partId").asText())) {
+                String state = row.path("state").asText();
+                if ("CANCELLED".equals(state)) {
+                    return null;
+                }
+                if ("QUEUED".equals(state) || "IN_PROGRESS".equals(state)) {
+                    throw new OrderFailure(409, "PART_STILL_COOKING");
+                }
+            }
+        }
+        throw new OrderFailure(503, "PART_CONSUMPTION_UNVERIFIED");
     }
 
     private static String consumptionOperation(JsonNode payload, ObjectNode body, UUID eventId) {
@@ -632,6 +715,10 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                                     .build(),
                             HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                if ("kitchen".equals(owner) && "cancel-item".equals(action) && response.statusCode() == 400
+                        && response.headers().firstValue("X-Kitchen-Rejection").orElse("").equals("PREPARATION_CHANGED")) {
+                    throw OrderFailure.conflict("PREPARATION_CHANGED");
+                }
                 if (service) {
                     if (response.statusCode() == 401 || response.statusCode() == 403) {
                         throw new OrderFailure(

@@ -284,3 +284,42 @@ implemented scoped APIs, including the full HTTP security chain. This does
 not complete all US-19: Payment and future endpoints/channels still need their
 own isolation coverage. Cache, STOMP, file storage and Text-to-SQL are absent
 here; add their isolation gates before use.
+
+## POS sent-line changes (US-22, US-29)
+
+Read the current parts from `GET /api/v1/orders/{orderId}/items/{line}/preparation`.
+Submit that exact set as `expected` with the reason, order version and idempotency key
+to `POST /api/v1/orders/{orderId}/items/{line}/cancel`. An optional replacement quantity
+creates a fresh draft after the Kitchen receipt. Started work requires an independent
+approver and PIN plus explicit usage per in-progress part. Poll the operation until
+acknowledged. A preparation conflict requires a fresh read and approval.
+
+After Kitchen ACK, Order sends one authenticated `POST /internal/inventory/consumptions/waste`
+per started or completed part via `ORDER_DEP_INVENTORY_WASTE_URL`. The body contains
+`sourcePartId`, `orderId`, `orderItemId`, `reviewer`, `reason`, `referenceOnly` and
+`used` (ingredientId and quantity in stock units). Inventory binds retries to the part
+in the tenant and branch. A reference requires an existing SALE for that part and an
+empty usage list. A missing SALE keeps delivery pending. Refunds do not reverse stock.
+
+### QA single-stage inventory demonstration
+
+In an isolated demo or test profile set
+`order.demo.consumption.<tenant UUID>.<branch UUID>.<prep area UUID>` to
+`KDS` or `NO_KDS` for a fixture with one required stage per part. Only use
+a fixed recipe catalog in this fixture. No setting enables live cutover.
+The send transaction freezes the trigger and part identity. The worker only
+claims the check after the original ticket ACK. NO_KDS uses that receipt time
+and blocks post-send cancellations pending a stock policy. KDS uses the first
+committed non-undo DONE timestamp in the authenticated item-progress response
+(`completions` contains partId, ticketId, prepAreaId, quantity and doneAt).
+Waiting for preparation does not spend a failure retry. An unavailable Kitchen
+does not switch mode. Inventory resolves the recipe at the event time and
+deduplicates the sale by sourcePartId. The fixture does not certify a source
+epoch, stocktake cutover, routing with multiple required stages or production.
+
+The QA refund worker links selected KDS lines to the original part check.
+After its receipt, `POST /internal/inventory/consumptions/refund-waste`
+accepts sourcePartId, orderId, orderItemId and refundOperationId from Order
+only. It requires a DONE sale in the same branch. It writes a reference
+without stock lines or costs. Payment settlement does not wait for it.
+NO_KDS is excluded pending an explicit stock rule.

@@ -1,6 +1,7 @@
 package com.bf.order.api;
 
 import com.bf.common.dto.ApiResponse;
+import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import com.bf.order.service.TableReservations;
 import com.bf.order.service.TableReservations.HeldTable;
 import com.bf.order.service.TableReservations.ReservationDetail;
@@ -60,6 +61,11 @@ public record ReservationController(TableReservations service) {
         return response(service.detail(reservationId));
     }
 
+    @ApiResponses({
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", description = "Reservation cancelled"),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "Reservation not visible"),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "Reservation not active")
+    })
     @DeleteMapping("/{reservationId}")
     public ResponseEntity<ApiResponse<Boolean>> cancelReservation(
             @PathVariable UUID reservationId) {

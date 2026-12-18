@@ -117,6 +117,7 @@ class EmailServiceWiringTest {
                 .withBean(PasswordEncoder.class, () -> mock(PasswordEncoder.class))
                 .withBean(JwtTokenService.class, () -> mock(JwtTokenService.class))
                 .withBean(LoginAttemptService.class, () -> mock(LoginAttemptService.class))
+                .withBean(AuthSqlScope.class, () -> mock(AuthSqlScope.class))
                 .withBean(OwnerMfaService.class, () -> mock(OwnerMfaService.class))
                 .withBean(
                         PasswordResetTokenService.class,

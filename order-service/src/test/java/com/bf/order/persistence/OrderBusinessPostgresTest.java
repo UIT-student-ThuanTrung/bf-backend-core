@@ -24,6 +24,7 @@ import com.bf.order.api.OrderApi.Result;
 import com.bf.order.api.OrderApi.Send;
 import com.bf.order.api.OrderApi.SplitOrderInput;
 import com.bf.order.context.OrderJobExecutor;
+import com.bf.order.domain.SentItemChange;
 import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.EqualBills;
 import com.bf.order.domain.Order;
@@ -100,8 +101,19 @@ import java.util.function.Supplier;
  */
 @Tag("order-postgres")
 class OrderBusinessPostgresTest {
+    private static void assertScopedReport(String path, OrderScope owner) throws Exception {
+        var other = new OrderScope(UUID.randomUUID(), branch, actor, owner.role());
+        for (var identity : List.of(owner, other)) {
+            var response = orderHttp(path, 0, "report", null, identity, "GET");
+            assertThat(response.statusCode()).as(path).isEqualTo(200);
+            var entries = json.readTree(response.body()).at("/data/entries");
+            assertThat(entries.isArray()).isTrue();
+            assertThat(entries.isEmpty()).isEqualTo(identity.equals(other));
+        }
+    }
+
     @Test
-    void cancellationReportReadsCommittedScopeAndHidesLegacyReasons() {
+    void cancellationReportReadsCommittedScopeAndHidesLegacyReasons() throws Exception {
         var report = new CancellationReport(transactions);
         var owner = role(OrderScope.Role.OWNER);
         for (String code : List.of("INPUT_ERROR", "legacy free text")) {
@@ -137,11 +149,105 @@ class OrderBusinessPostgresTest {
         assertThat(as(owner, () -> report.list(UUID.randomUUID(), null, null, null, 0)).entries()).isEmpty();
         assertThat(as(owner, () -> report.list(null, null, null, Instant.EPOCH, 0)).entries()).isEmpty();
         assertThatThrownBy(() -> as(scope, () -> report.list(null, null, null, null, 0))).hasMessage("OWNER_REQUIRED");
+        assertScopedReport("cancellations", owner);
         for (var other : List.of(
                 new OrderScope(UUID.randomUUID(), branch, actor, owner.role()),
                 new OrderScope(tenant, UUID.randomUUID(), actor, owner.role()))) {
             assertThat(as(other, () -> report.list(null, null, null, null, 0)).entries()).isEmpty();
         }
+    }
+
+    @Test
+    void posCancellationWaitsForKitchenReceiptAndRejectsStateRaces() throws Exception {
+        var sent = send(add(create(UUID.randomUUID()))).order();
+        var id = sent.orderId();
+        var item = sent.items().getFirst().orderItemId();
+        var part = sent.batches().getFirst().parts().getFirst().partId();
+        owners.currentCounter = owners.activeCounter = UUID.randomUUID();
+        owners.preparation = List.of(new SentItemChange.Fact(part, SentItemChange.State.QUEUED));
+        var action = "items/" + item + "/cancel";
+        var input = Map.of("reason", "INPUT_ERROR", "expected", owners.preparation);
+        var worker = app.getBean(OrderOutbox.class);
+        var pending = lifecycleResult(lifecycleHttp(id, action, sent.version(), "pending", input, scope));
+        assertThat(pending.order().holdsTable()).isTrue();
+        assertThat(as(scope, () -> service.get(id).status())).isEqualTo(Order.Status.PENDING);
+        assertThat(lifecycleHttp(id, action, sent.version(), "duplicate", input, scope).statusCode()).isEqualTo(409);
+        var stale = cancellationLease(worker, pending.operationId());
+        assertThat(stale.payload()).contains("expectedPartStates", part.toString(), "QUEUED");
+        assertThat(as(scope, () -> worker.complete(stale, "PREPARATION_CHANGED"))).isTrue();
+        assertThat(as(scope, () -> service.get(id).holdsTable())).isTrue();
+        owners.preparation = List.of(new SentItemChange.Fact(part, SentItemChange.State.DONE));
+        assertThat(lifecycleHttp(id, action, sent.version(), "changed", input, scope).statusCode()).isEqualTo(409);
+        var done = Map.of("reason", "INPUT_ERROR", "expected", owners.preparation);
+        assertThat(lifecycleHttp(id, action, sent.version(), "pin-required", done, scope).statusCode()).isEqualTo(403);
+        owners.preparation = List.of(new SentItemChange.Fact(part, SentItemChange.State.QUEUED));
+        var edit = Map.of("reason", "INPUT_ERROR", "expected", owners.preparation,
+                "quantity", 2, "note", "no ice");
+        var replacement = lifecycleResult(lifecycleHttp(id, action, sent.version(), "edit", edit, scope));
+        var editLease = cancellationLease(worker, replacement.operationId());
+        assertThat(as(scope, () -> worker.complete(editLease, null))).isTrue();
+        var edited = as(scope, () -> service.get(id));
+        assertThat(edited.holdsTable()).isTrue();
+        assertThat(edited.items()).anyMatch(row -> row.status() == Order.Progress.DRAFT
+                && row.quantity() == 2 && "no ice".equals(row.note()));
+        var next = send(add(create(UUID.randomUUID()))).order();
+        var nextId = next.orderId();
+        var nextItem = next.items().getFirst().orderItemId();
+        var nextPart = next.batches().getFirst().parts().getFirst().partId();
+        owners.preparation = List.of(new SentItemChange.Fact(nextPart, SentItemChange.State.QUEUED));
+        var cancel = "items/" + nextItem + "/cancel";
+        var body = Map.of("reason", "INPUT_ERROR", "expected", owners.preparation);
+        var accepted = lifecycleResult(lifecycleHttp(nextId, cancel, next.version(), "fresh", body, scope));
+        var leased = cancellationLease(worker, accepted.operationId());
+        assertThat(as(scope, () -> worker.complete(leased, null))).isTrue();
+        assertThat(as(scope, () -> worker.complete(leased, null))).isFalse();
+        String history = schema + ".order_outbox";
+        assertThatThrownBy(() -> root.update("UPDATE " + history + " SET payload='{}' WHERE event_id=?",
+                leased.eventId())).hasMessageContaining("Order cancellation history is immutable");
+        assertThatThrownBy(() -> root.update("DELETE FROM " + history + " WHERE event_id=?",
+                leased.eventId())).hasMessageContaining("Order cancellation history is immutable");
+        assertThatThrownBy(() -> root.update("UPDATE " + history + " SET acknowledged_at=NULL WHERE event_id=?",
+                leased.eventId())).hasMessageContaining("Order activity is immutable");
+        assertThat(as(scope, () -> service.get(nextId).holdsTable())).isFalse();
+        assertThat(as(scope, () -> service.get(nextId).status())).isEqualTo(Order.Status.CANCELLED);
+        assertThat(lifecycleResult(lifecycleHttp(nextId, cancel, next.version(), "fresh", body, scope)))
+                .isEqualTo(accepted);
+    }
+
+    private OrderOutbox.Leased cancellationLease(OrderOutbox worker, UUID event) {
+        for (int n = 0; n < 15; n++) {
+            var row = as(scope, worker::claim);
+            assertThat(row).isNotNull();
+            if (row.eventId().equals(event)) {
+                return row;
+            }
+            as(scope, () -> worker.complete(row, null));
+        }
+        throw new AssertionError("Missing cancellation");
+    }
+
+    @Test
+    void onlyFinalUnpaidCancellationReleasesTableAndReplayCannotReleaseNextClaim() {
+        var table = UUID.randomUUID();
+        var sent = send(add(add(create(table)))).order();
+        var id = sent.orderId();
+        var input = new CancelItemInput("INPUT_ERROR");
+        var first = sent.items().getFirst().orderItemId();
+        var last = sent.items().getLast().orderItemId();
+        var partial = as(scope, () -> service.cancelItem(id, first, sent.version(), "cancel-first", input));
+        assertThat(partial.order().holdsTable()).isTrue();
+        assertThat(partial.order().status()).isEqualTo(Order.Status.PENDING);
+        var result = as(scope, () -> service.cancelItem(id, last, partial.order().version(), "cancel-last", input));
+        assertThat(result.order().status()).isEqualTo(Order.Status.CANCELLED);
+        assertThat(result.order().holdsTable()).isFalse();
+        assertThat(as(scope, () -> repository.get(id).order().holdsTable())).isFalse();
+        var next = create(table);
+        assertThat(as(scope, () -> service.cancelItem(id, last, partial.order().version(), "cancel-last", input)))
+                .isEqualTo(result);
+        assertThat(as(scope, () -> repository.get(next.order().orderId()).order().holdsTable())).isTrue();
+        assertThat(root.queryForObject("select count(*) from " + schema
+                + ".order_outbox where order_id=? and target='TABLE' and payload->>'status'='AVAILABLE'",
+                Integer.class, id)).isEqualTo(1);
     }
 
     @Test
@@ -165,6 +271,23 @@ class OrderBusinessPostgresTest {
                 assertThat(expected).isEmpty();
             }
         }
+    }
+
+    private void assertApprovalActivity(
+            OrderActivity.Action action, UUID approval, UUID reviewer, UUID order, UUID line, UUID device) {
+        var report = new OrderActivity(transactions);
+        var owner = role(OrderScope.Role.OWNER);
+        var entries = as(owner, () -> report.list(reviewer, action, null, null, 0)).entries();
+        assertThat(entries).hasSize(1);
+        var entry = entries.getFirst();
+        assertThat(entry.eventKey()).isEqualTo(action + "-" + approval);
+        assertThat(entry.actorId()).isEqualTo(reviewer);
+        assertThat(entry.requesterId()).isEqualTo(actor);
+        assertThat(entry.resourceId()).isEqualTo(order);
+        assertThat(entry.detailId()).isEqualTo(line);
+        assertThat(entry.deviceId()).isEqualTo(device);
+        var outside = new OrderScope(tenant, UUID.randomUUID(), owner.userId(), OrderScope.Role.OWNER);
+        assertThat(as(outside, () -> report.list(null, action, null, null, 0)).entries()).isEmpty();
     }
 
     private UUID consumeItemApproval(OrderScope user, UUID id, ItemApprovals.Binding binding) {
@@ -208,6 +331,7 @@ class OrderBusinessPostgresTest {
         }))).hasMessage("rollback");
         assertThat(consumeItemApproval(scope, id, change)).isEqualTo(reviewer);
         assertThatThrownBy(() -> consumeItemApproval(scope, id, change)).hasMessage("ITEM_APPROVAL_INVALID");
+        assertApprovalActivity(OrderActivity.Action.ITEM_APPROVAL, id, reviewer, order, line, device);
         var old = UUID.randomUUID();
         assertThatThrownBy(() -> root.update("UPDATE " + schema
                 + ".order_item_approvals SET approved_at=now()-interval '5 minutes' WHERE approval_id=?", id))
@@ -237,6 +361,8 @@ class OrderBusinessPostgresTest {
             DiscountApprovals.consume(sql, grant);
             return null;
         }))).hasMessage("DISCOUNT_APPROVAL_INVALID");
+        assertApprovalActivity(OrderActivity.Action.DISCOUNT_APPROVAL, grant.id(), grant.approverId(),
+                grant.orderId(), null, grant.deviceId());
         var expired = new DiscountApprovals.Grant(UUID.randomUUID(), grant.orderId(), grant.version(),
                 grant.deviceId(), grant.approverId(), grant.fingerprint(), Instant.now().minusSeconds(301));
         assertThatThrownBy(() -> as(scope, () -> transactions.write(sql -> {
@@ -250,8 +376,28 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
-    void tableReservationsProtectArrivalsAndPurgeContactsInBranchScope() {
+    void tableReservationsProtectArrivalsAndPurgeContactsInBranchScope() throws Exception {
         var bookings = app.getBean(TableReservations.class);
+        owners.currentCounter = owners.activeCounter = UUID.randomUUID();
+        var guestTable = UUID.randomUUID();
+        var dish = Map.of("variant", UUID.randomUUID(), "name", "Private dish", "price", 100, "groups", List.of());
+        var menu = Map.of("tableId", guestTable, "shiftId", shift, "dishes", List.of(dish));
+        var invite = orderHttp("guest-tables", 0, "invite", menu, scope, "POST");
+        assertThat(invite.statusCode()).isEqualTo(200);
+        var token = json.readTree(invite.body()).at("/data/invite").asText();
+        var visit = Map.of("invite", token, "device", UUID.randomUUID(), "requestQr", false);
+        assertThat(orderHttp("guest-entry", 0, "visit", visit, scope, "POST").statusCode()).isEqualTo(200);
+        var another = Map.of("invite", token, "device", UUID.randomUUID(), "requestQr", false);
+        var refused = orderHttp("guest-entry", 0, "visit", another, scope, "POST");
+        assertThat(refused.statusCode()).isEqualTo(403);
+        assertThat(refused.body()).doesNotContain("Private dish");
+        String accept = "guest-tables/" + json.readTree(invite.body()).at("/data/orderId").asText() + "/accept";
+        var cashier = new OrderScope(UUID.randomUUID(), branch, UUID.randomUUID(), OrderScope.Role.CASHIER);
+        var rejected = orderHttp(accept, 0, "foreign-accept", null, cashier, "POST");
+        assertThat(rejected.statusCode()).isEqualTo(404);
+        assertThat(rejected.body()).doesNotContain("Private dish");
+        assertThat(orderHttp(accept, 0, "accept", null, scope, "POST").statusCode()).isEqualTo(200);
+        owners.currentCounter = owners.activeCounter = null;
         var table = UUID.randomUUID();
         var now = Instant.now().truncatedTo(ChronoUnit.SECONDS);
         var manager = role(OrderScope.Role.MANAGER);
@@ -261,9 +407,30 @@ class OrderBusinessPostgresTest {
         as(manager, () -> bookings.configure(config));
         var request = new TableReservations.ReserveTable(
                 UUID.randomUUID(), table, now.plusSeconds(300), 3, "QA guest", "0900000000");
+        assertThat(orderHttp("reservations", 0, "reserve", request, waiter, "POST").statusCode()).isEqualTo(200);
         var held = as(waiter, () -> bookings.reserve(request));
         assertThat(held.holding()).isTrue();
         assertThat(as(waiter, () -> bookings.reserve(request))).isEqualTo(held);
+        var foreign = new OrderScope(UUID.randomUUID(), branch, UUID.randomUUID(), OrderScope.Role.WAITER);
+        String path = "reservations/" + held.reservationId();
+        for (String method : List.of("GET", "DELETE")) {
+            var denied = orderHttp(path, 0, UUID.randomUUID().toString(), null, foreign, method);
+            assertThat(denied.statusCode()).as(method).isIn(403, 404);
+            assertThat(denied.body()).doesNotContain("QA guest", "0900000000");
+        }
+        var visible = orderHttp(path, 0, "get-owned", null, waiter, "GET");
+        assertThat(visible.statusCode()).isEqualTo(200);
+        assertThat(visible.body()).contains("QA guest");
+        var list = orderHttp("reservations", 0, "list-foreign", null, foreign, "GET");
+        assertThat(list.statusCode()).isEqualTo(200);
+        assertThat(list.body()).doesNotContain(held.reservationId().toString(), "QA guest");
+        var second = new OrderScope(foreign.tenantId(), branch, foreign.userId(), OrderScope.Role.MANAGER);
+        var settings = orderHttp("reservations/window", 0, "other-window",
+                new TableReservations.ReservationWindow(5, 10), second, "PUT");
+        assertThat(settings.statusCode()).isEqualTo(200);
+        var original = orderHttp("reservations/window", 0, "window", null, manager, "GET");
+        assertThat(original.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(original.body()).path("data")).isEqualTo(json.valueToTree(config));
         var other = new OrderScope(tenant, UUID.randomUUID(), actor, OrderScope.Role.WAITER);
         assertThat(as(other, bookings::list)).isEmpty();
         assertThatThrownBy(() -> as(other, () -> bookings.detail(held.reservationId())))
@@ -275,6 +442,8 @@ class OrderBusinessPostgresTest {
                         now.plusSeconds(500), 1, "QA", "0900000000")))).hasMessage("RESERVATION_OVERLAP");
         var input = new Create(UUID.randomUUID(), shift, table, Order.Source.POS, Order.Type.DINE_IN, held.reservationId());
         var key = UUID.randomUUID().toString();
+        var creation = orderHttp("", 0, key, input, scope, "POST");
+        assertThat(creation.statusCode()).isEqualTo(201);
         var arrived = as(scope, () -> service.create(key, input));
         assertThat(as(scope, () -> service.create(key, input)).order().orderId()).isEqualTo(arrived.order().orderId());
         assertThat(as(scope, bookings::list)).doesNotContain(held);
@@ -627,6 +796,7 @@ class OrderBusinessPostgresTest {
         var other = new OrderScope(tenant, UUID.randomUUID(), UUID.randomUUID(), OrderScope.Role.OWNER);
         lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "refund", Map.of("reason", "secret text"), manager));
         var report = new OrderActivity(transactions);
+        assertScopedReport("owner-activity", owner);
         var page = as(owner, () -> report.list(manager.userId(), OrderActivity.Action.REFUND, null, null, 0));
         assertThat(page.entries()).hasSize(1);
         assertThat(page.entries().getFirst().amount()).isEqualByComparingTo(paid.paidTotal());
@@ -637,6 +807,140 @@ class OrderBusinessPostgresTest {
                 .hasMessage("OWNER_REQUIRED");
         assertThatThrownBy(() -> root.update("DELETE FROM " + schema + ".order_refunds WHERE order_id=?", id))
                 .hasMessageContaining("Order activity is immutable");
+    }
+
+    @Test
+    void foreignManagerCannotCancelReleaseOrRefundAnotherStoresOrder() throws Exception {
+        var sent = send(add(create(UUID.randomUUID())));
+        var order = sent.order();
+        var line = order.items().getFirst().orderItemId();
+        var paid = settledQrOrder("isolated-credit").order();
+        var date = LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
+        String report = "sales-report?from=" + date + "&to=" + date;
+        var sales = orderHttp(report, 0, "sales", null, role(OrderScope.Role.OWNER), "GET");
+        assertThat(sales.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(sales.body()).at("/data/rows").size()).isPositive();
+        var outsiderOwner = new OrderScope(UUID.randomUUID(), branch, actor, OrderScope.Role.OWNER);
+        var hidden = orderHttp(report, 0, "sales", null, outsiderOwner, "GET");
+        assertThat(hidden.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(hidden.body()).at("/data/rows").size()).isZero();
+        assertThat(hidden.body()).doesNotContain(tenant.toString(), "isolated-credit");
+        var operations = count("order_operations");
+        var events = count("order_outbox");
+        for (var outsider : List.of(
+                new OrderScope(UUID.randomUUID(), branch, UUID.randomUUID(), OrderScope.Role.MANAGER),
+                new OrderScope(tenant, UUID.randomUUID(), UUID.randomUUID(), OrderScope.Role.MANAGER))) {
+            String itemPath = "items/" + line;
+            var split = new SplitOrderInput(UUID.randomUUID(), List.of(line), UUID.randomUUID());
+            record Attempt(String method, String path, Object input) {}
+
+            for (var attempt : List.of(
+                    new Attempt("GET", "", null),
+                    new Attempt("GET", "operations/" + sent.operationId(), null),
+                    new Attempt("GET", itemPath + "/preparation", null),
+                    new Attempt("GET", "equal-bills", null),
+                    new Attempt("GET", "contact", null),
+                    new Attempt("GET", "contact/window", null),
+                    new Attempt("GET", "demo-discounts", null),
+                    new Attempt("POST", "demo-discounts", Map.of("lineDiscounts", List.of())),
+                    new Attempt("POST", "discount-approval", Map.of("discount", Map.of("lineDiscounts", List.of()),
+                            "approverId", UUID.randomUUID(), "pin", "1234")),
+                    new Attempt("GET", "discount-approvers", null),
+                    new Attempt("GET", "print/receipt", null),
+                    new Attempt("GET", "print/pre-bill", null),
+                    new Attempt("POST", "print/receipt", null),
+                    new Attempt("POST", "print/pre-bill", null),
+                    new Attempt("POST", "vietqr", null),
+                    new Attempt("PUT", "contact", Map.of("name", "QA")),
+                    new Attempt("PUT", itemPath, item()),
+                    new Attempt("DELETE", itemPath, null),
+                    new Attempt("DELETE", "contact", null),
+                    new Attempt("POST", "discard", null),
+                    new Attempt("POST", "items", item()),
+                    new Attempt("POST", "send-to-kitchen", new Send(List.of(line))),
+                    new Attempt("POST", "move-table", Map.of("targetTableId", UUID.randomUUID())),
+                    new Attempt("POST", "split", split),
+                    new Attempt("POST", "move-items", split),
+                    new Attempt("POST", "merge", new MergeOrderInput(paid.orderId())),
+                    new Attempt("POST", "pay", new PaymentInput("CASH", order.finalPayable(), null)),
+                    new Attempt("POST", "equal-bills", Map.of("people", 2, "total", order.finalPayable())))) {
+                var response = lifecycleHttp(order.orderId(), attempt.path(), order.version(),
+                        UUID.randomUUID().toString(), attempt.input(), outsider, attempt.method());
+                assertThat(response.statusCode()).as("%s %s", attempt.method(), attempt.path()).isIn(403, 404);
+                assertThat(response.body()).doesNotContain("isolated-credit", "ít đá", order.orderId().toString());
+            }
+            var cancel = lifecycleHttp(order.orderId(), "items/" + line + "/cancel", order.version(),
+                    "foreign-cancel", Map.of("reason", "INPUT_ERROR"), outsider);
+            var release = lifecycleHttp(order.orderId(), "release-table", order.version(),
+                    "foreign-release", Map.of(), outsider);
+            var refund = lifecycleHttp(paid.orderId(), "refund", paid.version(), "foreign-refund",
+                    Map.of("reason", "Refund", "manualQrRefundReference", "foreign-reference"), outsider);
+            for (var result : List.of(cancel, release, refund)) {
+                assertThat(result.statusCode()).as(result.body()).isEqualTo(404);
+                assertThat(result.body()).contains("RESOURCE_NOT_FOUND").doesNotContain("isolated-credit");
+            }
+        }
+        assertThat(count("order_operations")).isEqualTo(operations);
+        assertThat(count("order_outbox")).isEqualTo(events);
+        assertThat(as(scope, () -> service.get(order.orderId()).version())).isEqualTo(order.version());
+        assertThat(as(scope, () -> service.get(paid.orderId()).version())).isEqualTo(paid.version());
+        assertThat(count("order_refunds")).isZero();
+    }
+
+    @Test
+    void mixedItemRefundUsesRemainingCashBeforeQrAndDoesNotDuplicateLines() throws Exception {
+        var draft = add(add(create(UUID.randomUUID()))).order();
+        UUID id = draft.orderId();
+        var cash = lifecycleResult(lifecycleHttp(id, "pay", draft.version(), "cash",
+                new PaymentInput("CASH", BigDecimal.ONE, null), scope));
+        var bank = new PaymentInput("VIETQR", cash.order().balanceDue(), "bank-mixed-items");
+        var paid = as(scope, () -> service.applyBankTransfer(id, cash.order().version(), "bank", bank));
+        var manager = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var line = paid.order().totals().groups().getFirst().lines().getFirst();
+        var ids = List.of(line.orderItemId());
+        int version = paid.order().version();
+        assertThat(lifecycleHttp(id, "refund", version, "missing",
+                Map.of("reason", "Dish", "orderItemIds", ids), manager).statusCode()).isEqualTo(400);
+        assertThat(count("order_refunds")).isZero();
+        var request = Map.of("reason", "Dish", "orderItemIds", ids, "manualQrRefundReference", "bank-part");
+        var partial = lifecycleResult(lifecycleHttp(id, "refund", version, "first", request, manager));
+        assertThat(lifecycleResult(lifecycleHttp(id, "refund", version, "first", request, manager))).isEqualTo(partial);
+        assertThat(count("order_refunds")).isEqualTo(2);
+        assertThat(root.queryForObject("SELECT amount FROM " + schema
+                + ".order_refunds WHERE manual_qr_refund_reference='bank-part'", BigDecimal.class))
+                .isEqualByComparingTo(line.gross().subtract(BigDecimal.ONE));
+        var full = lifecycleResult(lifecycleHttp(id, "refund", partial.order().version(), "last",
+                Map.of("reason", "Balance", "manualQrRefundReference", "bank-rest"), manager));
+        assertThat(full.order().status()).isEqualTo(Order.Status.REFUNDED);
+        assertThat(count("order_refunds")).isEqualTo(3);
+        assertThat(root.queryForObject("SELECT sum(amount) FROM " + schema + ".order_refunds", BigDecimal.class))
+                .isEqualByComparingTo(draft.finalPayable());
+        assertThat(root.queryForObject("SELECT sum(cardinality(order_item_ids)) FROM " + schema
+                + ".order_refunds", Integer.class)).isEqualTo(1);
+    }
+
+    @Test
+    void onlyRefundedKdsLineGetsASeparateWasteReferenceAfterSaleReceipt() throws Exception {
+        var draft = add(add(create(UUID.randomUUID()))).order();
+        UUID id = draft.orderId();
+        var paid = lifecycleResult(lifecycleHttp(id, "pay", draft.version(), "paid",
+                new PaymentInput("CASH", draft.finalPayable(), null), scope)).order();
+        var manager = new OrderScope(tenant, branch, UUID.randomUUID(), OrderScope.Role.MANAGER);
+        var line = paid.totals().groups().getFirst().lines().getFirst().orderItemId();
+        for (var item : paid.items()) {
+            root.update("INSERT INTO " + schema + ".order_outbox(event_id,tenant_id,branch_id,order_id,"
+                    + "target,payload,actor_id,actor_role,created_at,acknowledged_at) VALUES(?,?,?,?,'INVENTORY',"
+                    + "jsonb_build_object('action','CHECK_PART','trigger','DONE','sourcePartId',?::uuid,"
+                    + "'orderItemId',?::uuid),?,'CASHIER',now(),now())",
+                    UUID.randomUUID(), tenant, branch, id, UUID.randomUUID(), item.orderItemId(), actor);
+        }
+        var request = Map.of("reason", "Wrong item", "orderItemIds", List.of(line));
+        var refund = lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "line-ref", request, manager));
+        assertThat(lifecycleResult(lifecycleHttp(id, "refund", paid.version(), "line-ref", request, manager)))
+                .isEqualTo(refund);
+        assertThat(root.queryForList("SELECT payload->>'orderItemId' FROM " + schema
+                + ".order_outbox WHERE order_id=? AND payload->>'action'='REFUND_WASTE'"
+                + " AND operation_id IS NULL", String.class, id)).containsExactly(line.toString());
     }
 
     @Test
@@ -1047,9 +1351,18 @@ class OrderBusinessPostgresTest {
 
     static HttpResponse<String> lifecycleHttp(UUID id, String action, int version, String key,
                                                Object body, OrderScope identity) throws Exception {
+        return lifecycleHttp(id, action, version, key, body, identity, "POST");
+    }
+
+    static HttpResponse<String> lifecycleHttp(UUID id, String action, int version, String key,
+                                               Object body, OrderScope identity, String method) throws Exception {
+        return orderHttp(id + (action.isEmpty() ? "" : "/" + action), version, key, body, identity, method);
+    }
+
+    static HttpResponse<String> orderHttp(String path, int version, String key, Object body,
+                                          OrderScope identity, String method) throws Exception {
         int port = app.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
-        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
-                        + "/api/v1/orders/" + id + "/" + action))
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/v1/orders" + (path.isEmpty() ? "" : "/" + path)))
                 .timeout(Duration.ofSeconds(10))
                 .header("X-Internal-Secret", "qa-business-gateway")
                 .header("X-Tenant-Id", identity.tenantId().toString())
@@ -1059,7 +1372,8 @@ class OrderBusinessPostgresTest {
                 .header("If-Match", "\"" + version + "\"")
                 .header("Idempotency-Key", key)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(body == null ? "" : json.writeValueAsString(body)))
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
                 .build();
         try (var client = HttpClient.newHttpClient()) {
             return client.send(request, HttpResponse.BodyHandlers.ofString());
@@ -1101,6 +1415,11 @@ class OrderBusinessPostgresTest {
         volatile BigDecimal unitPrice = new BigDecimal("108000");
         volatile String shiftStatus = "OPEN";
         volatile UUID revokedCounter, currentCounter, activeCounter;
+        volatile List<SentItemChange.Fact> preparation = List.of();
+
+        public List<SentItemChange.Fact> preparation(UUID itemId) {
+            return preparation;
+        }
 
         public UUID currentPos() {
             if (currentCounter == null) {
@@ -1370,6 +1689,7 @@ class OrderBusinessPostgresTest {
         owners.unitPrice = new BigDecimal("108000");
         owners.shiftStatus = "OPEN";
         owners.revokedCounter = owners.currentCounter = owners.activeCounter = null;
+        owners.preparation = List.of();
         OrderScopeContext.clear();
         owners.takeawayEnabled = true;
         owners.contactPublished = false;
@@ -1945,7 +2265,7 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
-    void takeawayNumbersContinueAcrossShiftsAndNeverTouchTable() {
+    void takeawayNumbersContinueAcrossShiftsAndNeverTouchTable() throws Exception {
         var first = takeaway(shift);
         var second = takeaway(UUID.randomUUID());
         assertThat(first.order().queueNo()).isEqualTo("001");
@@ -1953,6 +2273,13 @@ class OrderBusinessPostgresTest {
         owners.currentCounter = owners.activeCounter = UUID.randomUUID();
         var queue = as(scope, service::takeawayQueue);
         assertThat(queue).extracting(row -> row.queueNo()).containsExactly("001", "002");
+        var outsider = new OrderScope(UUID.randomUUID(), branch, actor, scope.role());
+        var hidden = orderHttp("takeaway-queue", 0, "queue", null, outsider, "GET");
+        assertThat(hidden.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(hidden.body()).path("data").size()).isZero();
+        var visible = orderHttp("takeaway-queue", 0, "queue", null, scope, "GET");
+        assertThat(visible.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(visible.body()).path("data").size()).isEqualTo(2);
         assertThat(as(role(OrderScope.Role.OWNER), service::takeawayQueue)).isEmpty();
         assertThatThrownBy(() -> as(role(OrderScope.Role.WAITER), service::takeawayQueue))
                 .hasMessage("FORBIDDEN");

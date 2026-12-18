@@ -17,6 +17,9 @@ import org.flywaydb.core.Flyway;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import com.bf.catalog.scheduler.BranchProductAvailabilityScheduler;
+import com.bf.common.multitenancy.TenantContextHolder;
+import com.bf.common.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -78,7 +81,7 @@ class EvidencePostgresTest {
     static final EvidenceSettings.Scope SCOPE = new EvidenceSettings.Scope(TENANT, BRANCH);
     static HttpClient http;
     EvidenceService service;
-    UUID variant, product, group, option;
+    UUID variant, product, group, option, category;
 
     @BeforeAll
     static void start() {
@@ -129,6 +132,8 @@ class EvidencePostgresTest {
                         + password
                         + "'");
         root.execute("grant usage on schema " + schema + " to " + role);
+        root.execute("grant execute on function " + schema + ".catalog_owner_graph_valid(uuid), "
+                + schema + ".catalog_due_tenants(), " + schema + ".catalog_quote_setting(uuid,uuid,uuid) to " + role);
         root.execute("grant select on all tables in schema " + schema + " to " + role);
         root.execute(
                 "grant insert on "
@@ -143,6 +148,8 @@ class EvidencePostgresTest {
                         + role);
         root.execute("grant update on " + schema + ".catalog_evidence_requests to " + role);
         root.execute("grant insert, update on " + schema + ".product_branch_settings to " + role);
+        root.execute("grant insert on " + schema + ".price_activity to " + role);
+        root.execute("grant insert on " + schema + ".product_availability_logs to " + role);
         var args =
                 new ArrayList<>(
                         List.of(
@@ -160,6 +167,7 @@ class EvidencePostgresTest {
                                 "--spring.jpa.properties.hibernate.session_factory.statement_inspector="
                                         + OwnerQuerySqlInspector.class.getName(),
                                 "--spring.flyway.enabled=false",
+                                "--catalog.availability.auto-resume-cron=-",
                                 "--security.internal.secret-key=" + gatewaySecret,
                                 "--catalog.evidence.storage-attempts=4"));
         quoteSecret = UUID.randomUUID().toString();
@@ -269,7 +277,7 @@ class EvidencePostgresTest {
         variant = UUID.randomUUID();
         group = UUID.randomUUID();
         option = UUID.randomUUID();
-        UUID category = UUID.randomUUID();
+        category = UUID.randomUUID();
         root.update(
                 "insert into "
                         + schema
@@ -366,9 +374,15 @@ class EvidencePostgresTest {
     HttpResponse<String> call(
             String method, String path, String token, UUID branch, String body, String... headers)
             throws Exception {
+        return callAs(TENANT, method, path, token, branch, body, headers);
+    }
+
+    private HttpResponse<String> callAs(
+            UUID tenant, String method, String path, String token, UUID branch, String body, String... headers)
+            throws Exception {
         var b =
                 HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
-                        .header("X-Tenant-Id", TENANT.toString())
+                        .header("X-Tenant-Id", tenant.toString())
                         .header("X-Branch-Id", branch.toString());
         if (token != null) {
             b.header("X-Internal-Secret", token);
@@ -382,6 +396,59 @@ class EvidencePostgresTest {
                         ? HttpRequest.BodyPublishers.noBody()
                         : HttpRequest.BodyPublishers.ofString(body));
         return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void foreignCatalogIdsAreInvisibleAndCannotBeMutated() throws Exception {
+        UUID other = UUID.randomUUID();
+        var owner = new String[] {"X-User-Role", "OWNER", "X-User-Id", UUID.randomUUID().toString(),
+                "Content-Type", "application/json"};
+        String item = "/api/v1/products/" + product;
+        String groupPath = "/api/v1/categories/" + category;
+        var before = ownerQueryDatabaseSnapshot();
+        for (String path : List.of(item, groupPath)) {
+            assertThat(call("GET", path, gatewaySecret, BRANCH, null, owner).statusCode()).as(path).isEqualTo(200);
+            var payload = path.equals(item)
+                    ? "{\"productName\":\"Changed\",\"unit\":\"cup\",\"price\":9}"
+                    : "{\"categoryName\":\"Changed\"}";
+            for (String method : List.of("GET", "PUT", "DELETE")) {
+                var response = callAs(other, method, path, gatewaySecret, BRANCH, method.equals("PUT") ? payload : null, owner);
+                assertThat(response.statusCode()).as("%s %s", method, path).isIn(403, 404);
+                assertThat(response.body()).doesNotContain(TENANT.toString(), product.toString(), category.toString());
+            }
+        }
+        for (var attempt : List.of(
+                new String[] {"PATCH", "/status", "{\"status\":\"OUT_OF_STOCK\"}"},
+                new String[] {"GET", "/pos-options", null},
+                new String[] {"PUT", "/branch-menu", "{\"priceOverride\":55000}"},
+                new String[] {"DELETE", "/branch-menu", null})) {
+            var response = callAs(other, attempt[0], item + attempt[1], gatewaySecret, BRANCH, attempt[2], owner);
+            assertThat(response.statusCode()).as("%s %s", attempt[0], attempt[1]).isIn(403, 404);
+        }
+        for (String path : List.of("/api/v1/products", "/api/v1/categories", "/api/v1/products/branch-menu")) {
+            var response = callAs(other, "GET", path, gatewaySecret, BRANCH, null, owner);
+            assertThat(response.statusCode()).as(path).isEqualTo(200);
+            assertThat(response.body()).doesNotContain(TENANT.toString(), product.toString(), category.toString());
+        }
+        String create = "{\"categoryId\":\"" + category + "\",\"productCode\":\"US19-QA\","
+                + "\"productName\":\"Other Tea\",\"unit\":\"cup\",\"price\":9}";
+        assertThat(callAs(other, "POST", "/api/v1/products", gatewaySecret, BRANCH, create, owner).statusCode())
+                .isEqualTo(404);
+        assertThat(ownerQueryDatabaseSnapshot()).isEqualTo(before);
+        String label = "Other-" + other;
+        root.execute("grant insert on " + schema + ".categories to " + role);
+        try {
+            var added = callAs(other, "POST", "/api/v1/categories", gatewaySecret, BRANCH,
+                    "{\"categoryCode\":\"US19-QA\",\"categoryName\":\"" + label + "\"}", owner);
+            assertThat(added.statusCode()).isEqualTo(201);
+            assertThat(added.body()).contains(label);
+        } finally {
+            root.execute("revoke insert on " + schema + ".categories from " + role);
+        }
+        var own = call("GET", "/api/v1/categories", gatewaySecret, BRANCH, null, owner);
+        assertThat(own.statusCode()).isEqualTo(200);
+        assertThat(own.body()).doesNotContain(label);
+
     }
 
     @Test
@@ -639,6 +706,30 @@ class EvidencePostgresTest {
             assertThat(List.of(results.get(0).get().created(), results.get(1).get().created()))
                     .containsExactlyInAnyOrder(true, false);
         }
+    }
+
+    @Test
+    void scheduledResumeKeepsFutureSettingAndWritesOneScopedLog() {
+        UUID later = UUID.randomUUID();
+        String settings = schema + ".product_branch_settings";
+        root.update("insert into " + settings
+                        + "(tenant_id,branch_id,product_id,is_available,available_again_at)"
+                        + " values(?,?,?,false,now()-interval '1 hour'),(?,?,?,false,now()+interval '1 day')",
+                TENANT, BRANCH, product, TENANT, later, product);
+        var scheduler = app.getBean(BranchProductAvailabilityScheduler.class);
+        assertThat(db.queryForList("select * from catalog_due_tenants()", UUID.class)).contains(TENANT);
+        assertThat(db.queryForObject("select count(*) from product_branch_settings", Integer.class)).isZero();
+        scheduler.scanAndAutoResumeExpiredDishes();
+        assertThat(TenantContextHolder.getTenantId()).isNull();
+        scheduler.scanAndAutoResumeExpiredDishes();
+        assertThat(db.queryForList("select * from catalog_due_tenants()", UUID.class)).doesNotContain(TENANT);
+        assertThat(root.queryForObject("select is_available from " + settings
+                + " where tenant_id=? and branch_id=? and product_id=?", Boolean.class, TENANT, BRANCH, product)).isTrue();
+        assertThat(root.queryForObject("select is_available from " + settings
+                + " where tenant_id=? and branch_id=? and product_id=?", Boolean.class, TENANT, later, product)).isFalse();
+        assertThat(root.queryForObject("select count(*) from " + schema
+                + ".product_availability_logs where tenant_id=? and branch_id=? and product_id=?"
+                + " and action='RESUME_AUTO_SCHEDULE'", Integer.class, TENANT, BRANCH, product)).isEqualTo(1);
     }
 
     @Test
@@ -1735,8 +1826,7 @@ class EvidencePostgresTest {
                 configuredPrepArea,
                 Timestamp.from(Instant.EPOCH),
                 product);
-        root.update(
-                "update " + schema + ".product_variants set base_price=45000 where id=?", variant);
+        setFixtureVariantPrice();
         root.update("update " + schema + ".option_items set price_delta=5000 where id=?", option);
         var before = ownerQueryDatabaseSnapshot();
         var input = object().put("variantId", variant.toString()).put("quantity", 2);
@@ -2046,14 +2136,18 @@ class EvidencePostgresTest {
     @Test
     void quoteSelectionMaterializesReadOnlyRepeatableReadWithoutOsiv() throws Exception {
         var before = quoteDatabaseSnapshot();
+        assertThatThrownBy(() -> app.getBean(SalesQuoteSelectionService.class)
+                .select(TENANT, variant, List.of(option))).isInstanceOf(ResourceNotFoundException.class);
         OwnerQuerySqlInspector.quoteObservations.clear();
         OwnerQuerySqlInspector.quoteCapturing = true;
         SalesQuoteSelectionService.Selection selected;
         try {
+            TenantContextHolder.setTenantId(TENANT);
             selected =
                     app.getBean(SalesQuoteSelectionService.class)
                             .select(TENANT, variant, List.of(option));
         } finally {
+            TenantContextHolder.clear();
             OwnerQuerySqlInspector.quoteCapturing = false;
         }
         assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
@@ -2176,10 +2270,22 @@ class EvidencePostgresTest {
         assertThat(quoteDatabaseSnapshot()).isEqualTo(afterSetting);
     }
 
+    private void setFixtureVariantPrice() {
+        new TransactionTemplate(new DataSourceTransactionManager(admin)).executeWithoutResult(tx -> {
+            root.queryForMap("""
+                    SELECT set_config('search_path',?,true) AS path,
+                           set_config('bf.price_tenant',?,true) AS tenant,
+                           set_config('bf.price_branch',?,true) AS branch,
+                           set_config('bf.price_actor',?,true) AS actor
+                    """, schema, TENANT.toString(), BRANCH.toString(), UUID.randomUUID().toString());
+            root.update("update product_variants set base_price=45000 where id=?", variant);
+        });
+    }
+
     @Test
     void ownerOverridesBranchSaleWithoutChangingOtherBranchesOrToppingPrices() throws Exception {
         root.update("update " + schema + ".products set prep_area_id=? where id=?", UUID.randomUUID(), product);
-        root.update("update " + schema + ".product_variants set base_price=45000 where id=?", variant);
+        setFixtureVariantPrice();
         root.update("update " + schema + ".option_items set price_delta=5000 where id=?", option);
         String menuPath = "/api/v1/products/branch-menu";
         String productPath = "/api/v1/products/" + product + "/branch-menu";
@@ -2199,6 +2305,33 @@ class EvidencePostgresTest {
         var update = call("PUT", productPath, gatewaySecret, BRANCH, "{\"priceOverride\":55000}", owner);
         assertThat(update.statusCode()).isEqualTo(200);
         assertThat(stored(update.body()).at("/data/variants/0/effectivePrice").asInt()).isEqualTo(55000);
+        String history = "/api/v1/products/owner-activity?actor=" + owner[3] + "&action=BRANCH_PRICE";
+        var events = call("GET", history, gatewaySecret, BRANCH, null, owner);
+        assertThat(events.statusCode()).isEqualTo(200);
+        var items = stored(events.body()).at("/data/entries");
+        String range = "&from=" + stored(events.body()).at("/data/fromInclusive").asText()
+                + "&to=" + stored(events.body()).at("/data/toExclusive").asText();
+        var export = call("GET", history + range, gatewaySecret, BRANCH, null, owner);
+        assertThat(export.statusCode()).isEqualTo(200);
+        assertThat(stored(export.body()).at("/data/entries")).isEqualTo(items);
+        assertThat(items.size()).isEqualTo(1);
+        assertThat(items.get(0).path("actorId").asText()).isEqualTo(owner[3]);
+        assertThat(items.get(0).path("resourceId").asText()).isEqualTo(product.toString());
+        assertThat(items.get(0).path("afterValue").asText()).isEqualTo("55000");
+        assertThat(call("GET", history, gatewaySecret, BRANCH, null, cashier).statusCode()).isEqualTo(403);
+        var isolated = call("GET", history, gatewaySecret, OTHER_BRANCH, null, owner);
+        assertThat(isolated.statusCode()).isEqualTo(200);
+        assertThat(stored(isolated.body()).at("/data/entries").isArray()).isTrue();
+        assertThat(stored(isolated.body()).at("/data/entries").size()).isZero();
+        var tenantRequest = HttpRequest.newBuilder(URI.create("http://localhost:" + port + history))
+                .header("X-Tenant-Id", UUID.randomUUID().toString())
+                .header("X-Branch-Id", BRANCH.toString())
+                .header("X-Internal-Secret", gatewaySecret)
+                .headers(owner).GET().build();
+        var otherTenant = http.send(tenantRequest, HttpResponse.BodyHandlers.ofString());
+        assertThat(otherTenant.statusCode()).isEqualTo(200);
+        assertThat(stored(otherTenant.body()).at("/data/entries").isArray()).isTrue();
+        assertThat(stored(otherTenant.body()).at("/data/entries").size()).isZero();
 
         var pos = call("GET", "/api/v1/products?isTopping=false&branchId=" + BRANCH,
                 gatewaySecret, BRANCH, null, cashier);

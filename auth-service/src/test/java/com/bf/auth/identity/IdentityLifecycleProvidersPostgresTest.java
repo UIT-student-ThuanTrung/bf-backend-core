@@ -996,7 +996,7 @@ class IdentityLifecycleProvidersPostgresTest {
         assertThat(ownRead.body().path("data").path("branchId").asText())
                 .isEqualTo(first.branch().toString());
         var denied = staffApprovalRead(firstToken, foreign, forged);
-        assertThat(denied.status()).isBetween(400, 499).isNotEqualTo(429);
+        assertThat(denied.status()).isEqualTo(403);
         assertThat(
                         denied.body().path("data").isNull()
                                 || denied.body().path("data").isMissingNode())
@@ -1413,6 +1413,21 @@ class IdentityLifecycleProvidersPostgresTest {
         var key = JWKSet.parse(jwks.body()).getKeys().getFirst().toRSAKey();
         assertThat(signed.verify(new RSASSAVerifier(key))).isTrue();
         assertThat(signed.getJWTClaimsSet().getStringClaim("role")).isEqualTo("OWNER");
+        UUID foreign = staffTenant();
+        for (UUID outside : List.of(foreign, UUID.randomUUID())) {
+            var denied = HTTP.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + GATEWAY.getFirst()
+                                    + "/api/v1/auth/switch-tenant"))
+                            .timeout(Duration.ofSeconds(65))
+                            .header("Content-Type", "application/json")
+                            .header("Authorization", "Bearer " + jwt)
+                            .POST(HttpRequest.BodyPublishers.ofString(
+                                    JSON.writeValueAsString(Map.of("tenantId", outside))))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(denied.statusCode()).isEqualTo(403);
+            assertThat(denied.body()).doesNotContain("Owned staff verification", outside.toString(), "accessToken");
+        }
         var switched =
                 HTTP.send(
                         HttpRequest.newBuilder(
@@ -2357,6 +2372,10 @@ class IdentityLifecycleProvidersPostgresTest {
         try (var lock = fixture.runtime.getDataSource().getConnection();
                 var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             lock.setAutoCommit(false);
+            try (var scope = lock.prepareStatement("select set_config('bf.auth_subject',?,true)")) {
+                scope.setString(1, admin.id().toString());
+                scope.execute();
+            }
             try (var statement =
                     lock.prepareStatement("select id from users where id=? for update")) {
                 statement.setObject(1, admin.id());

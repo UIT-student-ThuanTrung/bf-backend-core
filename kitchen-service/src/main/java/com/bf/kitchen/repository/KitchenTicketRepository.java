@@ -1,9 +1,13 @@
 package com.bf.kitchen.repository;
 
 import com.bf.kitchen.entity.KitchenTicket;
+import com.bf.kitchen.entity.KitchenTicketItem;
 import com.bf.kitchen.entity.enums.KitchenItemStatus;
 import com.bf.kitchen.entity.enums.KitchenTicketStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.transaction.annotation.Transactional;
+import jakarta.persistence.LockModeType;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -14,14 +18,29 @@ import java.util.Optional;
 import java.util.UUID;
 
 @Repository
+@Transactional
 public interface KitchenTicketRepository extends JpaRepository<KitchenTicket, UUID> {
 
     // A billing transfer preserves the original kitchen order id. Resolve by immutable line.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+            select i from KitchenTicketItem i
+            where i.tenantId=:tenant and i.branchId=:branch and i.orderId=:orderId and i.orderItemId=:line
+            order by i.id
+            """)
+    List<KitchenTicketItem> lockCancellationParts(
+            @Param("tenant") UUID tenant, @Param("branch") UUID branch,
+            @Param("orderId") UUID orderId, @Param("line") UUID line);
+
     @Query("""
             select i.partId, i.status,
                 (select count(h) from KitchenStatusHistory h
                  where h.tenantId=:tenant and h.branchId=:branch and h.ticketItem=i
-                 and h.toStatus in :finished and h.toStatus <> i.status)
+                 and h.toStatus in :finished and h.toStatus <> i.status),
+                i.ticket.id, i.ticket.prepArea.id, i.quantity,
+                (select min(d.createdAt) from KitchenStatusHistory d
+                 where d.tenantId=:tenant and d.branchId=:branch and d.ticketItem=i
+                 and d.toStatus=:done and d.isUndo=false)
             from KitchenTicketItem i
             where i.tenantId=:tenant and i.branchId=:branch and i.orderItemId=:line
             order by i.partId
@@ -30,7 +49,7 @@ public interface KitchenTicketRepository extends JpaRepository<KitchenTicket, UU
             @Param("tenant") UUID tenant,
             @Param("branch") UUID branch,
             @Param("line") UUID line,
-            @Param("finished") Collection<KitchenItemStatus> finished);
+            @Param("finished") Collection<KitchenItemStatus> finished, @Param("done") KitchenItemStatus done);
 
     Optional<KitchenTicket> findByIdAndTenantIdAndBranchId(UUID id, UUID tenantId, UUID branchId);
 

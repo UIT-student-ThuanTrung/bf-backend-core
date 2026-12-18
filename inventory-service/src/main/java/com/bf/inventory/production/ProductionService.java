@@ -378,6 +378,12 @@ public class ProductionService {
                     "LEGACY_SOURCE_UNCERTIFIED",
                     "Legacy consumption is disabled in a certified Inventory-only scope; source protocol cutover is required");
         }
+        if (Boolean.TRUE.equals(repo.jdbc().queryForObject(
+                "select exists(select 1 from inventory_processing_documents where tenant_id=? and branch_id=? "
+                        + "and operation='WASTE' and operation_key=?)",
+                Boolean.class, w.tenantId(), w.branchId(), request.sourcePartId()))) {
+            throw error(409, "Cancelled part already recorded as waste");
+        }
         if (request.occurredAt().isAfter(Instant.now())) {
             throw error(400, "Future consumption is not allowed");
         }
@@ -415,6 +421,72 @@ public class ProductionService {
         }
         orderStream.recordApplied(w, request, id, fingerprint);
         return documentRow(w, id);
+    }
+
+    public Document refundWaste(InventoryIdentity w, ProductionModels.RefundWaste request) {
+        if (w == null || !"ORDER".equals(w.role()) || w.branchId() == null || w.userId() == null) {
+            throw error(403, "Order identity required");
+        }
+        repo.scope(w);
+        repo.lockBranch(w);
+        var part = request.sourcePartId();
+        key(w, "WASTE", part);
+        String fingerprint = hash(List.of("REFUND", w.userId(), request));
+        var prior = existing(w, "WASTE", part, fingerprint);
+        if (prior != null) {
+            return prior;
+        }
+        var sales = repo.jdbc().query(
+                "select document_id from inventory_processing_documents where tenant_id=? and branch_id=? "
+                        + "and operation='SALE' and operation_key=? and reason='DONE'",
+                (r, n) -> r.getObject(1, UUID.class), w.tenantId(), w.branchId(), part);
+        if (sales.size() != 1) {
+            throw error(409, "Completed sale required for refund waste");
+        }
+        UUID doc = UUID.randomUUID();
+        insertDocument(w, doc, "WASTE", part, fingerprint,
+                encode(Map.of("refund", request, "saleDocuments", sales)), Instant.now(), BigDecimal.ZERO, "REFUND");
+        return documentRow(w, doc);
+    }
+
+    public Document cancellationWaste(InventoryIdentity w, ProductionModels.CancellationWaste request) {
+        if (w == null || !"ORDER".equals(w.role()) || w.branchId() == null || w.userId() == null
+                || w.userId().equals(request.reviewer())) {
+            throw error(403, "Approved Order change required");
+        }
+        repo.scope(w);
+        repo.lockBranch(w);
+        var part = request.sourcePartId();
+        key(w, "WASTE", part);
+        String fingerprint = hash(List.of(w.userId(), request));
+        var prior = existing(w, "WASTE", part, fingerprint);
+        if (prior != null) {
+            return prior;
+        }
+        var sales = repo.jdbc().query(
+                "select document_id from inventory_processing_documents where tenant_id=? and branch_id=? "
+                        + "and operation='SALE' and operation_key=?",
+                (r, n) -> r.getObject(1, UUID.class), w.tenantId(), w.branchId(), part);
+        if (request.referenceOnly() != !sales.isEmpty() || (request.referenceOnly() && !request.used().isEmpty())) {
+            throw error(409, "Consumption reference mismatch");
+        }
+        var ids = request.used().stream().map(ProductionModels.UsedIngredient::ingredientId).distinct().toList();
+        if (ids.size() != request.used().size()) {
+            throw error(400, "Duplicate ingredient");
+        }
+        UUID doc = UUID.randomUUID();
+        Instant at = Instant.now();
+        insertDocument(w, doc, "WASTE", part, fingerprint,
+                encode(Map.of("cancellation", request, "saleDocuments", sales)), at, BigDecimal.ZERO, request.reason());
+        if (!ids.isEmpty()) {
+            var materials = lock(w, ids);
+            for (var used : request.used()) {
+                quantity(used.quantity(), false);
+                var material = materials.get(used.ingredientId());
+                postLine(w, doc, material, used.quantity().negate(), cost(w, material), "WASTE", at, true);
+            }
+        }
+        return documentRow(w, doc);
     }
 
     public Document priorConsumption(InventoryIdentity w, Consumption request) {

@@ -157,6 +157,8 @@ public class BranchContextService {
         } catch (Exception e) {
             throw rejected(401, "BRANCH_IDENTITY_INVALID");
         }
+        accessStore.subject(userId);
+        accessStore.tenantScope(tenantId);
         User user =
                 TenantContextHolder.executeAsSystem(() -> users.findById(userId))
                         .orElseThrow(() -> rejected(401, "BRANCH_IDENTITY_INVALID"));

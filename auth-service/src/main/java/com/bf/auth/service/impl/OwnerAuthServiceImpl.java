@@ -1,5 +1,7 @@
 package com.bf.auth.service.impl;
 
+import com.bf.auth.service.AuthSqlScope;
+
 import com.bf.auth.dto.request.ForgotPasswordRequest;
 import com.bf.auth.dto.request.OwnerLoginRequest;
 import com.bf.auth.dto.request.ResetPasswordRequest;
@@ -27,6 +29,7 @@ import com.bf.auth.service.TokenRevocationService;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.exception.UnauthorizedException;
+import org.springframework.security.access.AccessDeniedException;
 import com.bf.common.multitenancy.TenantContextHolder;
 
 import lombok.RequiredArgsConstructor;
@@ -49,6 +52,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class OwnerAuthServiceImpl implements OwnerAuthService {
 
+    private final AuthSqlScope sqlScope;
     private final UserRepository userRepository;
     private final TenantRepository tenantRepository;
     private final PasswordEncoder passwordEncoder;
@@ -106,6 +110,7 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         }
 
         // 2. Tìm kiếm User theo email trong System Scope (Bypass tenant filter)
+        sqlScope.ownerLogin(normalizedEmail);
         User user =
                 TenantContextHolder.executeAsSystem(
                                 () -> userRepository.lockOwnerByEmail(normalizedEmail))
@@ -255,6 +260,7 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
                 userId,
                 request.tenantId());
 
+        sqlScope.subject(userId);
         User user =
                 TenantContextHolder.executeAsSystem(() -> userRepository.findById(userId))
                         .orElseThrow(
@@ -269,17 +275,11 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         Tenant targetTenant =
                 TenantContextHolder.executeAsSystem(
                                 () -> tenantRepository.findById(request.tenantId()))
-                        .orElseThrow(
-                                () ->
-                                        new ResourceNotFoundException(
-                                                "Store not found with ID: " + request.tenantId()));
-
-        if (!user.getId().equals(targetTenant.getOwnerId())) {
-            throw new BadRequestException(
-                    "You do not have permission to manage store '"
-                            + targetTenant.getTenantName()
-                            + "'.");
-        }
+                        .filter(tenant -> user.getId().equals(tenant.getOwnerId()))
+                        .orElseThrow(() -> {
+                            log.warn("Owner tenant switch denied for actor={}", userId);
+                            return new AccessDeniedException("Store access denied");
+                        });
 
         if (targetTenant.getStatus() != TenantStatus.ACTIVE) {
             throw new BadRequestException(
@@ -313,6 +313,7 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         String normalizedEmail = request.email().toLowerCase(Locale.ROOT).trim();
         log.info("Forgot password requested for email: '{}'", normalizedEmail);
 
+        sqlScope.ownerLogin(normalizedEmail);
         User user =
                 TenantContextHolder.executeAsSystem(
                                 () -> userRepository.findByEmail(normalizedEmail))
@@ -348,6 +349,7 @@ public class OwnerAuthServiceImpl implements OwnerAuthService {
         // Consume before any password mutation, in this same physical transaction.
         UUID userId = passwordResetTokenService.consumeToken(request.token());
 
+        sqlScope.subject(userId);
         // 2. Lấy thông tin User sở hữu token
         User user =
                 userRepository

@@ -141,7 +141,15 @@ public class InternalKitchenReceiverController {
         validateSecret(internalSecret);
         requireScope(tenantId, branchId);
 
-        updateService.cancelItem(tenantId, branchId, event);
+        try {
+            updateService.cancelItem(tenantId, branchId, event);
+        } catch (IllegalStateException failure) {
+            if (event.expectedPartStates() != null && "Kitchen preparation changed".equals(failure.getMessage())) {
+                return ResponseEntity.badRequest().header("X-Kitchen-Rejection", "PREPARATION_CHANGED")
+                        .body(ApiResponse.error(400, "PREPARATION_CHANGED"));
+            }
+            throw failure;
+        }
         return ResponseEntity.ok(ApiResponse.success(new KitchenDurableAck(event.eventId(), true)));
     }
 

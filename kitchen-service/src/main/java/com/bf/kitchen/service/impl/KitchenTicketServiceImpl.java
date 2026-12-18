@@ -800,7 +800,8 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
         scopeGuard.ticket(branchId, ticket);
 
         Instant now = Instant.now();
-        List<KitchenTicketItem> items = kitchenTicketItemRepository.findByTenantIdAndBranchIdAndTicketId(
+        List<KitchenTicketItem> items = kitchenTicketItemRepository
+                .findForServingByTenantIdAndBranchIdAndTicketIdOrderById(
                 TenantContextHolder.requireTenantId(), branchId, ticketId);
         for (KitchenTicketItem item : items) {
             if (item.getStatus() != KitchenItemStatus.SERVED && item.getStatus() != KitchenItemStatus.CANCELLED) {

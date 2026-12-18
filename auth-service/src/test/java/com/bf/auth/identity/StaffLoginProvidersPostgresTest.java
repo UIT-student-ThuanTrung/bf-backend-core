@@ -346,6 +346,16 @@ class StaffLoginProvidersPostgresTest {
         assertThat(defaults.data().path("keepKds").asBoolean(true)).isFalse();
         var settings = Map.of("idleMinutes", 12, "keepKds", true);
         assertThat(exchange("PUT", AUTH.getFirst(), policy, settings, bearer).status()).isEqualTo(200);
+        var secondManager = staffActor();
+        var other = login(secondManager).data().path("accessToken").asText();
+        var isolated = exchange("GET", AUTH.getLast(), policy, null, other);
+        assertThat(isolated.status()).isEqualTo(200);
+        assertThat(isolated.data().path("idleMinutes").asInt()).isEqualTo(15);
+        var foreignLocked = exchange("GET", AUTH.getLast(), locked, null, other);
+        assertThat(foreignLocked.status()).isEqualTo(200);
+        assertThat(foreignLocked.data().size()).isZero();
+        assertThat(post(AUTH.getLast(), "/api/v1/auth/staffs/" + target.user() + "/unlock-login",
+                Map.of(), other).status()).isIn(403, 404);
         var names = exchange("GET", AUTH.getLast(), locked, null, bearer);
         assertThat(names.status()).isEqualTo(200);
         assertThat(names.data().size()).isOne();

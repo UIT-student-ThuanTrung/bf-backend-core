@@ -2,6 +2,7 @@ package com.bf.catalog.exception;
 
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.BaseGlobalExceptionHandler;
+import com.bf.common.exception.ResourceNotFoundException;
 import com.bf.common.multitenancy.TenantContextHolder;
 
 import jakarta.persistence.EntityNotFoundException;
@@ -20,6 +21,13 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice
 @Slf4j
 public class GlobalExceptionHandler extends BaseGlobalExceptionHandler {
+    @Override
+    @ExceptionHandler(ResourceNotFoundException.class)
+    public ResponseEntity<ApiResponse<Void>> handleResourceNotFound(ResourceNotFoundException ex) {
+        log.warn("Catalog resource not visible for tenant {}", TenantContextHolder.getTenantId());
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(ApiResponse.error(404, "Resource not found"));
+    }
+
     @ExceptionHandler(EntityNotFoundException.class)
     public ResponseEntity<ApiResponse<Void>> missingTenantRelationship(
             EntityNotFoundException failure) {

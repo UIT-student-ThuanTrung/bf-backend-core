@@ -1,5 +1,7 @@
 package com.bf.auth.service.impl;
 
+import com.bf.auth.service.AuthSqlScope;
+
 import com.bf.auth.dto.request.Enable2FaRequest;
 import com.bf.auth.dto.request.PlatformLoginRequest;
 import com.bf.auth.dto.request.Setup2FaRequest;
@@ -36,6 +38,7 @@ import java.time.Instant;
 public class PlatformAuthServiceImpl implements PlatformAuthService {
     private static final String VERIFY = "MFA_VERIFY";
     private static final String INITIAL = "MFA_INITIAL_ENROLL";
+    private final AuthSqlScope sqlScope;
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final TotpService totpService;
@@ -48,24 +51,36 @@ public class PlatformAuthServiceImpl implements PlatformAuthService {
 
     private record Checked(User admin, IdentityChallengeStore.MfaChallenge challenge,
                            IdentityChallengeStore.Episode episode) {
-        @Override public String toString() { return "CheckedMfa[REDACTED]"; }
+
+        @Override
+        public String toString() {
+            return "CheckedMfa[REDACTED]";
+        }
     }
+
     private record Completion(PlatformAuthTokenResponse token, int errorStatus, String reason, long retryAfter) {
         private Completion(PlatformAuthTokenResponse token, int errorStatus, String reason) {
             this(token, errorStatus, reason, 0);
         }
-        @Override public String toString() { return "MfaCompletion[REDACTED]"; }
+
+        @Override
+        public String toString() {
+            return "MfaCompletion[REDACTED]";
+        }
     }
 
     @Override
     public PlatformLoginResponse login(PlatformLoginRequest request, String ipAddress, String userAgent) {
         return transactions.required(() -> TenantContextHolder.executeAsSystem(() -> {
             String identifier = request.usernameOrEmail().trim().toLowerCase(Locale.ROOT);
+            sqlScope.adminLogin(identifier);
             var emailAccount = userRepository.lockPlatformAccountByEmail(identifier);
             User admin = emailAccount.or(() -> userRepository.lockPlatformAccountByUsername(identifier))
                     .orElseThrow(() -> rejected(401, "INVALID_PLATFORM_CREDENTIALS"));
             String selectedIdentifier = emailAccount.isPresent() ? admin.getEmail() : admin.getUsername();
-            if (!identifier.equals(selectedIdentifier)) throw rejected(401, "INVALID_PLATFORM_CREDENTIALS");
+            if (!identifier.equals(selectedIdentifier)) {
+                throw rejected(401, "INVALID_PLATFORM_CREDENTIALS");
+            }
             if (admin.getPasswordHash() == null || !passwordEncoder.matches(request.password(), admin.getPasswordHash())) {
                 throw rejected(401, "INVALID_PLATFORM_CREDENTIALS");
             }
@@ -73,9 +88,13 @@ public class PlatformAuthServiceImpl implements PlatformAuthService {
             long revision = challenges.lockState(admin.getId());
             boolean existing = enrolled(admin);
             var bootstrap = existing ? null : challenges.bootstrap(admin.getId(), revision);
-            if (!existing && bootstrap == null) throw rejected(403, "MFA_BOOTSTRAP_AUTHORIZATION_REQUIRED");
+            if (!existing && bootstrap == null) {
+                throw rejected(403, "MFA_BOOTSTRAP_AUTHORIZATION_REQUIRED");
+            }
             var episode = challenges.episode(admin.getId(), true);
-            if (episode.failures() >= 5) throw exhausted(episode);
+            if (episode.failures() >= 5) {
+                throw exhausted(episode);
+            }
             String proof = proofs.issue();
             challenges.issueMfa(proofs.hash(proof), admin.getId(), existing ? VERIFY : INITIAL,
                     revision, episode, bootstrap);
@@ -90,7 +109,9 @@ public class PlatformAuthServiceImpl implements PlatformAuthService {
         String hash = proofs.hash(request.tempToken());
         return transactions.required(() -> TenantContextHolder.executeAsSystem(() -> {
             var checked = checked(hash, INITIAL);
-            if (enrolled(checked.admin())) throw rejected(403, "MFA_REPLACEMENT_NOT_AUTHORIZED");
+            if (enrolled(checked.admin())) {
+                throw rejected(403, "MFA_REPLACEMENT_NOT_AUTHORIZED");
+            }
             String pending = checked.challenge().pendingFactor();
             String secret;
             if (pending == null) {
@@ -111,10 +132,16 @@ public class PlatformAuthServiceImpl implements PlatformAuthService {
         Completion result = transactions.required(() -> TenantContextHolder.executeAsSystem(() -> {
             var checked = checked(hash, INITIAL);
             User admin = checked.admin();
-            if (enrolled(admin)) throw rejected(403, "MFA_REPLACEMENT_NOT_AUTHORIZED");
-            if (checked.challenge().pendingFactor() == null) throw rejected(400, "MFA_SETUP_REQUIRED");
+            if (enrolled(admin)) {
+                throw rejected(403, "MFA_REPLACEMENT_NOT_AUTHORIZED");
+            }
+            if (checked.challenge().pendingFactor() == null) {
+                throw rejected(400, "MFA_SETUP_REQUIRED");
+            }
             String secret = protection.decrypt(admin.getId(), "PENDING:" + hash, checked.challenge().pendingFactor());
-            if (!totpService.verifyCode(secret, request.code())) return failed(checked.challenge());
+            if (!totpService.verifyCode(secret, request.code())) {
+                return failed(checked.challenge());
+            }
             challenges.installFactor(admin.getId(), protection.encrypt(admin.getId(), "ACTIVE", secret));
             admin.setTwoFactorEnabled(true);
             // This operation only enrolls a factorless explicitly authorized account.
@@ -136,11 +163,15 @@ public class PlatformAuthServiceImpl implements PlatformAuthService {
         Completion result = transactions.required(() -> TenantContextHolder.executeAsSystem(() -> {
             var checked = checked(hash, VERIFY);
             User admin = checked.admin();
-            if (!enrolled(admin)) throw rejected(403, "MFA_EXISTING_FACTOR_REQUIRED");
+            if (!enrolled(admin)) {
+                throw rejected(403, "MFA_EXISTING_FACTOR_REQUIRED");
+            }
             String ciphertext = challenges.factor(admin.getId());
             String secret = ciphertext == null ? admin.getTwoFactorSecret()
                     : protection.decrypt(admin.getId(), "ACTIVE", ciphertext);
-            if (!totpService.verifyCode(secret, request.code())) return failed(checked.challenge());
+            if (!totpService.verifyCode(secret, request.code())) {
+                return failed(checked.challenge());
+            }
             challenges.consumeMfa(checked.challenge());
             var token = issueAuthToken(admin);
             audit(admin, AuditAction.SUPER_ADMIN_LOGIN, "Existing MFA factor verified", ipAddress, userAgent);
@@ -152,21 +183,28 @@ public class PlatformAuthServiceImpl implements PlatformAuthService {
 
     private Checked checked(String hash, String purpose) {
         var candidate = challenges.mfa(hash, false);
+        sqlScope.subject(candidate.userId());
         User admin = userRepository.lockById(candidate.userId())
                 .orElseThrow(() -> rejected(401, "INVALID_MFA_CHALLENGE"));
         requireActiveAdmin(admin);
         long revision = challenges.lockState(admin.getId());
         var challenge = challenges.mfa(hash, true);
-        if (!purpose.equals(challenge.purpose())) throw rejected(403, "IDENTITY_PURPOSE_MISMATCH");
+        if (!purpose.equals(challenge.purpose())) {
+            throw rejected(403, "IDENTITY_PURPOSE_MISMATCH");
+        }
         if (challenge.consumedAt() != null || !challenge.deadline().isAfter(challenges.now())) {
             throw rejected(401, "INVALID_MFA_CHALLENGE");
         }
-        if (revision != challenge.revision()) throw rejected(409, "IDENTITY_STATE_CHANGED");
+        if (revision != challenge.revision()) {
+            throw rejected(409, "IDENTITY_STATE_CHANGED");
+        }
         var episode = challenges.episode(admin.getId(), false);
         if (!episode.id().equals(challenge.episodeId()) || !episode.deadline().isAfter(challenges.now())) {
             throw rejected(401, "INVALID_MFA_CHALLENGE");
         }
-        if (episode.failures() >= 5 || challenge.failures() >= 5) throw exhausted(episode);
+        if (episode.failures() >= 5 || challenge.failures() >= 5) {
+            throw exhausted(episode);
+        }
         if (INITIAL.equals(purpose) && !challenges.bootstrapValid(challenge.bootstrapId(), admin.getId(), revision)) {
             throw rejected(403, "MFA_BOOTSTRAP_AUTHORIZATION_REQUIRED");
         }
@@ -187,10 +225,14 @@ public class PlatformAuthServiceImpl implements PlatformAuthService {
         boolean legacy = admin.getTwoFactorSecret() != null && !admin.getTwoFactorSecret().isBlank();
         boolean encrypted = challenges.factor(admin.getId()) != null;
         if (admin.isTwoFactorEnabled()) {
-            if (legacy == encrypted) throw rejected(409, "MFA_STATE_INCONSISTENT");
+            if (legacy == encrypted) {
+                throw rejected(409, "MFA_STATE_INCONSISTENT");
+            }
             return true;
         }
-        if (legacy || encrypted) throw rejected(409, "MFA_STATE_INCONSISTENT");
+        if (legacy || encrypted) {
+            throw rejected(409, "MFA_STATE_INCONSISTENT");
+        }
         return false;
     }
 
@@ -209,7 +251,9 @@ public class PlatformAuthServiceImpl implements PlatformAuthService {
     }
 
     private PlatformAuthTokenResponse completed(Completion result) {
-        if (result.errorStatus() != 0) throw new IdentityOperationException(result.errorStatus(), result.reason(), result.retryAfter());
+        if (result.errorStatus() != 0) {
+            throw new IdentityOperationException(result.errorStatus(), result.reason(), result.retryAfter());
+        }
         return result.token();
     }
 
@@ -217,7 +261,8 @@ public class PlatformAuthServiceImpl implements PlatformAuthService {
         try {
             String token = jwtTokenService.generatePlatformAdminToken(admin);
             return new PlatformAuthTokenResponse(token, "Bearer", jwtTokenService.getExpirationSeconds(),
-                    new AdminProfileResponse(admin.getId(), admin.getUsername(), admin.getEmail(), admin.getFullName(), admin.getRoleCode()));
+                    new AdminProfileResponse(admin.getId(), admin.getUsername(), admin.getEmail(), admin.getFullName(),
+                            admin.getRoleCode()));
         } catch (RuntimeException signingFailure) {
             throw rejected(503, "IDENTITY_SIGNING_UNAVAILABLE");
         }

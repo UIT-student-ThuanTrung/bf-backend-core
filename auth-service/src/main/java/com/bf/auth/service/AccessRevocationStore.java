@@ -4,8 +4,11 @@ import com.bf.auth.exception.RevocationOperationException;
 
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.SQLException;
 import java.sql.Timestamp;
@@ -57,8 +60,43 @@ public class AccessRevocationStore {
         }
     }
 
+    public void subject(UUID actor) {
+        AuthSqlScope.bind(jdbc, "bf.auth_subject", actor);
+    }
+
+    public void ownerDirectory() {
+        AuthSqlScope.bind(jdbc, "bf.owner_directory", "summary");
+    }
+
+    public void tenantScope(UUID tenant) {
+        AuthSqlScope.bind(jdbc, "app.tenant_id", tenant);
+    }
+
+    private void revisionScope(UUID tenant) {
+        jdbc.queryForObject("SELECT set_config('bf.revision_tenant',?,true)",
+                String.class, tenant == null ? "" : tenant.toString());
+    }
+
+    public void supportScope(UUID tenant, UUID session) {
+        jdbc.queryForObject("SELECT set_config('bf.support_tenant',?,true)",
+                String.class, tenant == null ? "" : tenant.toString());
+        jdbc.queryForObject("SELECT set_config('bf.support_session',?,true)",
+                String.class, session == null ? "" : session.toString());
+    }
+
     public Snapshot issuance(UUID user, UUID tenant) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()
+                && jdbc.getDataSource() != null) {
+            var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+            return tx.execute(status -> issuanceInTransaction(user, tenant));
+        }
+        return issuanceInTransaction(user, tenant);
+    }
+
+    private Snapshot issuanceInTransaction(UUID user, UUID tenant) {
         try {
+            subject(user);
+            revisionScope(tenant);
             var rows =
                     jdbc.query(
                             """
@@ -94,6 +132,13 @@ public class AccessRevocationStore {
 
     public State state(
             UUID user, UUID tenant, UUID session, String key, String role, boolean platform) {
+        String target = tenant == null ? "" : tenant.toString();
+        jdbc.queryForMap("""
+                SELECT set_config('bf.revision_tenant',?,true) AS revision,
+                       set_config('bf.auth_subject',?,true) AS subject,
+                       set_config('bf.support_tenant',?,true) AS tenant,
+                       set_config('bf.support_session',?,true) AS session_id
+                """, target, user.toString(), target, session == null ? "" : session.toString());
         var rows =
                 jdbc.query(
                         """
@@ -147,6 +192,7 @@ public class AccessRevocationStore {
 
     /** Optional server-side POS binding; absent bindings preserve existing credential behavior. */
     public void verifyPosBinding(String key, UUID user, UUID tenant, UUID branch) {
+        jdbc.queryForObject("SELECT set_config('bf.pos_key',?,true)", String.class, key);
         var rows =
                 jdbc.query(
                         """
@@ -201,6 +247,7 @@ public class AccessRevocationStore {
 
     public Instant supportDeadline(UUID id, UUID user, UUID tenant) {
         try {
+            supportScope(tenant, id);
             var rows =
                     jdbc.query(
                             """
@@ -221,6 +268,8 @@ public class AccessRevocationStore {
     }
 
     public void revokeToken(String key, UUID user, Instant expiry) {
+        jdbc.queryForObject("SELECT set_config('bf.revoke_user',?,true)", String.class, user.toString());
+        jdbc.queryForObject("SELECT set_config('bf.logout_key',?,true)", String.class, key);
         int inserted =
                 jdbc.update(
                         "insert into auth_access_token_revocations(token_key,user_id,expires_at)"
@@ -245,6 +294,8 @@ public class AccessRevocationStore {
     }
 
     public void revokeUser(UUID user) {
+        jdbc.queryForObject("SELECT set_config('bf.revoke_user',?,true)", String.class, user.toString());
+        subject(user);
         if (jdbc.queryForList("select id from users where id=? for update", UUID.class, user)
                 .isEmpty()) {
             throw new RevocationOperationException(401);
@@ -271,6 +322,8 @@ public class AccessRevocationStore {
     }
 
     public void revokeTenant(UUID tenant) {
+        revisionScope(tenant);
+        jdbc.queryForObject("SELECT set_config('bf.revoke_target',?,true)", String.class, tenant.toString());
         var status =
                 jdbc.queryForList(
                         "select status from tenants where id=? for update", String.class, tenant);

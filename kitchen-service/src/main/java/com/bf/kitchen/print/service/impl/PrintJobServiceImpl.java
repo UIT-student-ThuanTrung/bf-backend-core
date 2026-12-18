@@ -44,6 +44,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -275,7 +276,7 @@ public class PrintJobServiceImpl implements PrintJobService {
         if (job.getStatus() != PrintJobStatus.QUEUED && job.getStatus() != PrintJobStatus.DISPATCHING) {
             throw new ConflictException("Print job cannot be claimed in status: " + job.getStatus());
         }
-        if (!dispatchLockService.tryClaim(jobId, deviceId)) {
+        if (!dispatchLockService.tryClaim(job.getTenantId(), jobId, deviceId)) {
             throw new ConflictException("Print job is currently claimed by another POS/Bridge device");
         }
 
@@ -303,7 +304,7 @@ public class PrintJobServiceImpl implements PrintJobService {
         job.setErrorCode(null);
         job.setErrorMessage(null);
         PrintJob saved = printJobRepository.save(job);
-        dispatchLockService.release(jobId);
+        dispatchLockService.release(saved.getTenantId(), jobId);
 
         if (saved.getPrinterId() != null) {
             printerRepository.findByIdAndBranchId(saved.getPrinterId(), branchId).ifPresent(printer -> {
@@ -335,7 +336,7 @@ public class PrintJobServiceImpl implements PrintJobService {
         job.setErrorCode(errorCode);
         job.setErrorMessage(errorMessage);
         PrintJob saved = printJobRepository.save(job);
-        dispatchLockService.release(jobId);
+        dispatchLockService.release(saved.getTenantId(), jobId);
 
         BranchPrinter failedPrinter = saved.getPrinterId() != null
                 ? printerRepository.findByIdAndBranchId(saved.getPrinterId(), branchId).orElse(null)
@@ -441,7 +442,7 @@ public class PrintJobServiceImpl implements PrintJobService {
         // Đánh dấu job cũ đã REROUTED
         failedJob.setStatus(PrintJobStatus.REROUTED);
         printJobRepository.save(failedJob);
-        dispatchLockService.release(jobId);
+        dispatchLockService.release(failedJob.getTenantId(), jobId);
 
         // Re-render lại theo khổ giấy (58mm/80mm) & giao thức của máy in dự phòng!
         PrintRenderModel model = deserializeRenderModel(failedJob);
@@ -507,7 +508,7 @@ public class PrintJobServiceImpl implements PrintJobService {
         List<PrintJob> jobs = printJobRepository.findJobsWithFilter(branchId, statuses, printerId, documentType, orderId);
         Map<UUID, BranchPrinter> printerMap = printerRepository.findByBranchIdAndActiveTrueOrderByCreatedAtAsc(branchId)
                 .stream()
-                .collect(java.util.stream.Collectors.toMap(BranchPrinter::getId, p -> p, (a, b) -> a));
+                .collect(Collectors.toMap(BranchPrinter::getId, p -> p, (a, b) -> a));
 
         return jobs.stream()
                 .map(j -> PrintJobResponse.from(j, j.getPrinterId() != null ? printerMap.get(j.getPrinterId()) : null))
@@ -635,10 +636,16 @@ public class PrintJobServiceImpl implements PrintJobService {
     }
 
     private PrinterHealthStatus mapErrorCodeToHealth(String errorCode) {
-        if (errorCode == null) return PrinterHealthStatus.ERROR;
+        if (errorCode == null) {
+            return PrinterHealthStatus.ERROR;
+        }
         String upper = errorCode.toUpperCase(Locale.ROOT);
-        if (upper.contains("PAPER")) return PrinterHealthStatus.PAPER_OUT;
-        if (upper.contains("COVER")) return PrinterHealthStatus.COVER_OPEN;
+        if (upper.contains("PAPER")) {
+            return PrinterHealthStatus.PAPER_OUT;
+        }
+        if (upper.contains("COVER")) {
+            return PrinterHealthStatus.COVER_OPEN;
+        }
         if (upper.contains("OFFLINE") || upper.contains("TIMEOUT") || upper.contains("DISCONNECT")) {
             return PrinterHealthStatus.OFFLINE;
         }

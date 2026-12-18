@@ -1,5 +1,8 @@
 package com.bf.recipe.service.impl;
 
+import org.springframework.security.access.AccessDeniedException;
+import com.bf.common.exception.BadRequestException;
+
 import com.bf.recipe.client.CatalogIntegrationClient;
 import com.bf.recipe.client.InventoryIntegrationClient;
 import com.bf.recipe.client.dto.ProductDto;
@@ -31,12 +34,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import java.util.function.Function;
-import java.util.stream.Collectors;
 
 /**
  * Hiện thực nghiệp vụ quản lý công thức định lượng nguyên liệu thô (BOM).
@@ -74,7 +74,7 @@ public class RecipeServiceImpl implements RecipeService {
         for (RecipeItemCommand item : items) {
             RawMaterialDto rawMaterial = inventoryClient.getRawMaterialByIdOrThrow(item.rawMaterialId());
             if (!rawMaterial.isActive()) {
-                throw new com.bf.common.exception.BadRequestException("Nguyên liệu đã ẩn không được chọn cho công thức mới.");
+                throw new BadRequestException("Nguyên liệu đã ẩn không được chọn cho công thức mới.");
             }
 
             UnitConversionResult conversionResult = unitConversionEngine.calculateConversionFactor(
@@ -209,7 +209,9 @@ public class RecipeServiceImpl implements RecipeService {
             return;
         }
         log.info("Xóa toàn bộ định lượng công thức của món: {}", sellingProductId);
-        recipeRepository.deleteBySellingProductId(sellingProductId);
+        if (recipeRepository.deleteBySellingProductId(sellingProductId) == 0) {
+            throw unavailableRecipe();
+        }
     }
 
     @Override
@@ -219,8 +221,14 @@ public class RecipeServiceImpl implements RecipeService {
             return;
         }
         log.info("Xóa nguyên liệu {} khỏi công thức của món: {}", rawMaterialId, sellingProductId);
-        recipeRepository.findBySellingProductIdAndRawMaterialId(sellingProductId, rawMaterialId)
-                .ifPresent(recipeRepository::delete);
+        var item = recipeRepository.findBySellingProductIdAndRawMaterialId(sellingProductId, rawMaterialId)
+                .orElseThrow(this::unavailableRecipe);
+        recipeRepository.delete(item);
+    }
+
+    private AccessDeniedException unavailableRecipe() {
+        log.warn("Recipe deletion denied because no row is visible in this tenant");
+        return new AccessDeniedException("Recipe unavailable");
     }
 
     @Override
@@ -285,7 +293,8 @@ public class RecipeServiceImpl implements RecipeService {
                 throw new InvalidRecipeException("Đơn vị định lượng không được để trống (ID: " + item.rawMaterialId() + ").");
             }
             if (!uniqueMaterialIds.add(item.rawMaterialId())) {
-                throw new DuplicateRecipeItemException("Nguyên liệu bị khai báo trùng lặp trong cùng một công thức (ID: " + item.rawMaterialId() + ").");
+                throw new DuplicateRecipeItemException(
+                        "Nguyên liệu bị khai báo trùng lặp trong cùng một công thức (ID: " + item.rawMaterialId() + ").");
             }
         }
     }

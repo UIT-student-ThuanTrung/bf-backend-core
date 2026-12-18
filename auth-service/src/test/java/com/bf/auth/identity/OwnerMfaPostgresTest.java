@@ -41,7 +41,11 @@ class OwnerMfaPostgresTest {
         try (var fixture = new IdentityFixture()) {
             var db = fixture.runtime;
             UUID actor = fixture.pending();
-            db.update("update users set status='ACTIVE',role_code='OWNER' where id=?", actor);
+            fixture.transactions().executeWithoutResult(tx -> {
+                db.queryForObject("select set_config('bf.auth_subject',?,true)", String.class, actor.toString());
+                assertThat(db.update("update users set status='ACTIVE',role_code='OWNER' where id=?", actor))
+                        .isEqualTo(1);
+            });
             var passwords = new BCryptPasswordEncoder();
             User owner = User.builder().id(actor).email("owner@example.invalid").roleCode("OWNER")
                     .status(UserStatus.ACTIVE).passwordHash(passwords.encode("QA password")).build();

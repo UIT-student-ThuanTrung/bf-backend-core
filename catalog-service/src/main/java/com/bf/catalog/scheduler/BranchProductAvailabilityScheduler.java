@@ -2,6 +2,8 @@ package com.bf.catalog.scheduler;
 
 import com.bf.catalog.service.ProductService;
 import com.bf.common.multitenancy.TenantContextHolder;
+import java.util.UUID;
+import org.springframework.jdbc.core.JdbcTemplate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -14,15 +16,22 @@ public class BranchProductAvailabilityScheduler {
 
     private final ProductService productService;
 
+    private final JdbcTemplate jdbc;
+
     @Scheduled(cron = "${catalog.availability.auto-resume-cron:0 */5 * * * *}")
     public void scanAndAutoResumeExpiredDishes() {
-        try {
-            int resumedCount = TenantContextHolder.executeAsSystem(productService::autoResumeExpiredSettings);
-            if (resumedCount > 0) {
-                log.info("[AUTO-RESUME CRON] Successfully resumed {} dishes across branches", resumedCount);
+        if (TenantContextHolder.getTenantId() != null || TenantContextHolder.isSystemScope()) {
+            throw new IllegalStateException("Unexpected scheduler scope");
+        }
+        for (UUID tenant : jdbc.queryForList("select * from catalog_due_tenants()", UUID.class)) {
+            try {
+                TenantContextHolder.setTenantId(tenant);
+                productService.autoResumeExpiredSettings();
+            } catch (RuntimeException failure) {
+                log.error("Unable to resume expired settings for tenant={}", tenant, failure);
+            } finally {
+                TenantContextHolder.clear();
             }
-        } catch (Exception ex) {
-            log.error("[AUTO-RESUME CRON ERROR] Failed during scanning expired dishes: {}", ex.getMessage(), ex);
         }
     }
 }
