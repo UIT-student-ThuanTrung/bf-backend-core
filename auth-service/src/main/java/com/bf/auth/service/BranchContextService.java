@@ -76,11 +76,17 @@ public class BranchContextService {
             throw rejected(403, "BRANCH_CREATE_FORBIDDEN");
         }
         UUID tenantId = actor.tenant().getId();
-        String code = request.branchCode().toUpperCase(Locale.ROOT);
+        String requestedCode = optionalText(request.branchCode());
         return TenantContextHolder.executeForTenant(tenantId, () -> {
             // The tenant lock acquired by actor serializes code allocation for this tenant.
-            if (branches.existsByTenantIdAndBranchCodeIgnoreCase(tenantId, code)) {
-                throw rejected(409, "BRANCH_CODE_ALREADY_EXISTS");
+            String code;
+            if (requestedCode != null) {
+                code = requestedCode.toUpperCase(Locale.ROOT);
+                if (branches.existsByTenantIdAndBranchCodeIgnoreCase(tenantId, code)) {
+                    throw rejected(409, "BRANCH_CODE_ALREADY_EXISTS");
+                }
+            } else {
+                code = allocateBranchCode(tenantId);
             }
             if (planLimits.enabled()
                     && branches.countByTenantIdAndStatus(tenantId, "ACTIVE")
@@ -97,6 +103,16 @@ public class BranchContextService {
             log.info("Branch created: actor={}, tenant={}, branch={}", actor.user().getId(), tenantId, branch.getId());
             return summary(branch);
         });
+    }
+
+    private String allocateBranchCode(UUID tenantId) {
+        int sequence = branches.findByTenantId(tenantId).size() + 1;
+        String candidate = String.format("CN-%03d", sequence);
+        while (branches.existsByTenantIdAndBranchCodeIgnoreCase(tenantId, candidate)) {
+            sequence++;
+            candidate = String.format("CN-%03d", sequence);
+        }
+        return candidate;
     }
 
     @Transactional
