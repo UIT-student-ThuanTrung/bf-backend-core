@@ -7,6 +7,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 /** The attempt row serializes PIN decisions across Auth instances. */
@@ -66,6 +71,27 @@ public class StaffLoginAttemptService {
                 """,
                 tenantId,
                 username);
+    }
+
+    public Map<String, Instant> findActiveLocks(UUID tenantId) {
+        scope(tenantId);
+        Map<String, Instant> activeLocks = new HashMap<>();
+        jdbc.query(
+                """
+                SELECT username, locked_until
+                FROM staff_login_attempts
+                WHERE tenant_id = ? AND locked_until > clock_timestamp()
+                """,
+                rs -> {
+                    String username = rs.getString("username");
+                    Timestamp lockedUntil = rs.getTimestamp("locked_until");
+                    if (username != null && lockedUntil != null) {
+                        activeLocks.put(
+                                username.toLowerCase(Locale.ROOT).trim(), lockedUntil.toInstant());
+                    }
+                },
+                tenantId);
+        return activeLocks;
     }
 
     public void clear(UUID tenantId, String username) {

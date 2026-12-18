@@ -55,6 +55,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -439,15 +440,20 @@ class StaffServiceTest {
                         .status(UserStatus.ACTIVE)
                         .build();
 
+        Instant lockedUntil = Instant.now().plusSeconds(300);
         when(userRepository.findAllByTenantIdAndRoleCodeInOrderByCreatedAtDesc(
                         eq(sampleTenantId), any()))
                 .thenReturn(List.of(staff));
+        when(loginAttempts.findActiveLocks(sampleTenantId))
+                .thenReturn(Map.of("thuan_2006", lockedUntil));
 
         List<StaffResponse> results = staffService.listStaffs();
 
         assertThat(results).hasSize(1);
         assertThat(results.getFirst().username()).isEqualTo("thuan_2006");
         assertThat(results.getFirst().branchId()).isEqualTo(branchId);
+        assertThat(results.getFirst().pinLocked()).isTrue();
+        assertThat(results.getFirst().pinLockedUntil()).isEqualTo(lockedUntil);
     }
 
     @Test
@@ -471,11 +477,13 @@ class StaffServiceTest {
         when(userRepository.findAllByTenantIdAndBranchIdAndRoleCodeInOrderByCreatedAtDesc(
                         eq(sampleTenantId), eq(branchId), any()))
                 .thenReturn(List.of(staff));
+        when(loginAttempts.findActiveLocks(sampleTenantId)).thenReturn(Map.of());
 
         List<StaffResponse> results = staffService.listStaffs();
 
         assertThat(results).hasSize(1);
         assertThat(results.getFirst().username()).isEqualTo("kitchen_01");
+        assertThat(results.getFirst().pinLocked()).isFalse();
         verify(userRepository, never())
                 .findAllByTenantIdAndRoleCodeInOrderByCreatedAtDesc(any(), any());
     }

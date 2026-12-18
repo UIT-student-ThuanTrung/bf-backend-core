@@ -5,6 +5,7 @@ import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.request.StaffLoginRequest;
 import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
+import com.bf.auth.dto.response.StaffUnlockResponse;
 import com.bf.auth.service.StaffService;
 import com.bf.common.dto.ApiResponse;
 
@@ -112,8 +113,13 @@ public class StaffController {
                             + " OWNER is tenant-scoped; MANAGER is restricted to their branch.")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER')")
     @PostMapping("/{staffId}/unlock-login")
-    public ResponseEntity<ApiResponse<Void>> unlockLogin(@PathVariable UUID staffId) {
-        staffService.unlockLogin(staffId);
-        return ResponseEntity.ok(ApiResponse.success(null, "Staff login unlocked"));
+    public ResponseEntity<ApiResponse<StaffUnlockResponse>> unlockLogin(
+            @PathVariable UUID staffId) {
+        StaffUnlockResponse response = staffService.unlockLogin(staffId);
+        String message =
+                response.wasLocked()
+                        ? "Staff login unlocked"
+                        : "Staff login is not currently locked";
+        return ResponseEntity.ok(ApiResponse.success(response, message));
     }
 }

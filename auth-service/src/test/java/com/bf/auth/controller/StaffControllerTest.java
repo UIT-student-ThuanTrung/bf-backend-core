@@ -4,6 +4,7 @@ import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.request.StaffLoginRequest;
 import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
+import com.bf.auth.dto.response.StaffUnlockResponse;
 import com.bf.auth.entity.enums.StaffRole;
 import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.exception.GlobalExceptionHandler;
@@ -78,7 +79,23 @@ class StaffControllerTest {
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data[0].username").value("thuan_2006"))
                 .andExpect(jsonPath("$.data[0].roleCode").value("CASHIER"))
-                .andExpect(jsonPath("$.data[0].branchId").value(branchId.toString()));
+                .andExpect(jsonPath("$.data[0].branchId").value(branchId.toString()))
+                .andExpect(jsonPath("$.data[0].pinLocked").value(false));
+    }
+
+    @Test
+    @DisplayName("US-02: POST /api/v1/auth/staffs/{id}/unlock-login returns wasLocked flag")
+    void unlockLogin_ReturnsLockState() throws Exception {
+        UUID userId = UUID.randomUUID();
+        when(staffService.unlockLogin(userId))
+                .thenReturn(new StaffUnlockResponse(userId, false));
+
+        mockMvc.perform(post("/api/v1/auth/staffs/{staffId}/unlock-login", userId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.userId").value(userId.toString()))
+                .andExpect(jsonPath("$.data.wasLocked").value(false))
+                .andExpect(jsonPath("$.message").value("Staff login is not currently locked"));
     }
 
     @Test

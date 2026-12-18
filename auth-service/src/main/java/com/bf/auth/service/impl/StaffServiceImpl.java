@@ -6,6 +6,7 @@ import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.request.StaffLoginRequest;
 import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
+import com.bf.auth.dto.response.StaffUnlockResponse;
 import com.bf.auth.entity.Branch;
 import com.bf.auth.entity.Role;
 import com.bf.auth.entity.Tenant;
@@ -40,8 +41,10 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -94,7 +97,21 @@ public class StaffServiceImpl implements StaffService {
                             tenantId, STAFF_LOGIN_ROLES);
         }
 
-        return staffs.stream().map(staffMapper::toStaffResponse).toList();
+        Map<String, Instant> activeLocks =
+                loginAttempts != null ? loginAttempts.findActiveLocks(tenantId) : Map.of();
+
+        return staffs.stream()
+                .map(
+                        staff -> {
+                            StaffResponse base = staffMapper.toStaffResponse(staff);
+                            String normalized =
+                                    staff.getUsername() == null
+                                            ? ""
+                                            : staff.getUsername().toLowerCase(Locale.ROOT).trim();
+                            Instant lockedUntil = activeLocks.get(normalized);
+                            return lockedUntil != null ? base.applyPinLock(lockedUntil) : base;
+                        })
+                .toList();
     }
 
     @Override
@@ -367,7 +384,7 @@ public class StaffServiceImpl implements StaffService {
 
     @Override
     @Transactional
-    public void unlockLogin(UUID staffId) {
+    public StaffUnlockResponse unlockLogin(UUID staffId) {
         UUID tenantId = TenantContextHolder.requireTenantId();
         User staff =
                 userRepository
@@ -394,9 +411,10 @@ public class StaffServiceImpl implements StaffService {
             throw new AccessDeniedException("Cannot unlock staff outside your branch");
         }
         String username = staff.getUsername().toLowerCase(Locale.ROOT).trim();
-        loginAttempts.lockAndCheck(tenantId, username);
+        boolean wasLocked = loginAttempts.lockAndCheck(tenantId, username);
         loginAttempts.clear(tenantId, username);
         activity.staff(tenantId, staffId, OwnerActivity.Action.STAFF_UNLOCK, null, "UNLOCKED");
+        return new StaffUnlockResponse(staffId, wasLocked);
     }
 
     private boolean hasStaffLoginRole(User staff, String pin) {
