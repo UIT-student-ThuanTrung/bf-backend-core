@@ -423,6 +423,63 @@ class StaffServiceTest {
         assertThat(res.branchId()).isEqualTo(branchId);
     }
 
+    @Test
+    @DisplayName("US-02 [List Staffs]: Owner retrieves all staffs in current tenant")
+    void listStaffs_OwnerReturnsTenantStaffs() {
+        setAuthentication("ROLE_OWNER");
+        UUID branchId = UUID.randomUUID();
+        User staff =
+                User.builder()
+                        .id(sampleUserId)
+                        .tenantId(sampleTenantId)
+                        .branchId(branchId)
+                        .username("thuan_2006")
+                        .fullName("Nguyễn Văn Thuận")
+                        .roleCode("CASHIER")
+                        .status(UserStatus.ACTIVE)
+                        .build();
+
+        when(userRepository.findAllByTenantIdAndRoleCodeInOrderByCreatedAtDesc(
+                        eq(sampleTenantId), any()))
+                .thenReturn(List.of(staff));
+
+        List<StaffResponse> results = staffService.listStaffs();
+
+        assertThat(results).hasSize(1);
+        assertThat(results.getFirst().username()).isEqualTo("thuan_2006");
+        assertThat(results.getFirst().branchId()).isEqualTo(branchId);
+    }
+
+    @Test
+    @DisplayName("US-02 [List Staffs]: Manager retrieves only staffs in own branch")
+    void listStaffs_ManagerReturnsOwnBranchStaffs() {
+        UUID branchId = UUID.randomUUID();
+        setAuthentication("ROLE_MANAGER");
+        TenantContextHolder.setBranchId(branchId);
+
+        User staff =
+                User.builder()
+                        .id(sampleUserId)
+                        .tenantId(sampleTenantId)
+                        .branchId(branchId)
+                        .username("kitchen_01")
+                        .fullName("Đầu Bếp")
+                        .roleCode("KITCHEN")
+                        .status(UserStatus.ACTIVE)
+                        .build();
+
+        when(userRepository.findAllByTenantIdAndBranchIdAndRoleCodeInOrderByCreatedAtDesc(
+                        eq(sampleTenantId), eq(branchId), any()))
+                .thenReturn(List.of(staff));
+
+        List<StaffResponse> results = staffService.listStaffs();
+
+        assertThat(results).hasSize(1);
+        assertThat(results.getFirst().username()).isEqualTo("kitchen_01");
+        verify(userRepository, never())
+                .findAllByTenantIdAndRoleCodeInOrderByCreatedAtDesc(any(), any());
+    }
+
     private void setAuthentication(String role) {
         String authority = role.startsWith("ROLE_") ? role : "ROLE_" + role;
         SecurityContextHolder.getContext()

@@ -10,6 +10,8 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -56,4 +58,10 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     Optional<User> findByEmailAndRoleCode(String email, String roleCode);
 
     Optional<User> findByUsernameAndRoleCode(String username, String roleCode);
+
+    List<User> findAllByTenantIdAndRoleCodeInOrderByCreatedAtDesc(
+            UUID tenantId, Collection<String> roleCodes);
+
+    List<User> findAllByTenantIdAndBranchIdAndRoleCodeInOrderByCreatedAtDesc(
+            UUID tenantId, UUID branchId, Collection<String> roleCodes);
 }

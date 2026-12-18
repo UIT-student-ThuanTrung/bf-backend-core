@@ -66,6 +66,38 @@ public class StaffServiceImpl implements StaffService {
     private final StaffSessionService sessions;
 
     @Override
+    @Transactional(readOnly = true)
+    public List<StaffResponse> listStaffs() {
+        UUID tenantId = TenantContextHolder.requireTenantId();
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean isManager =
+                auth != null
+                        && auth.getAuthorities().stream()
+                                .anyMatch(
+                                        a ->
+                                                a.getAuthority().equals("ROLE_MANAGER")
+                                                        || a.getAuthority().equals("MANAGER"));
+
+        List<User> staffs;
+        if (isManager) {
+            UUID managerBranchId = resolveCallerBranchId(auth, tenantId);
+            if (managerBranchId == null) {
+                return List.of();
+            }
+            staffs =
+                    userRepository
+                            .findAllByTenantIdAndBranchIdAndRoleCodeInOrderByCreatedAtDesc(
+                                    tenantId, managerBranchId, STAFF_LOGIN_ROLES);
+        } else {
+            staffs =
+                    userRepository.findAllByTenantIdAndRoleCodeInOrderByCreatedAtDesc(
+                            tenantId, STAFF_LOGIN_ROLES);
+        }
+
+        return staffs.stream().map(staffMapper::toStaffResponse).toList();
+    }
+
+    @Override
     @Transactional
     public StaffResponse createStaff(CreateStaffRequest request) {
         UUID tenantId = TenantContextHolder.requireTenantId();

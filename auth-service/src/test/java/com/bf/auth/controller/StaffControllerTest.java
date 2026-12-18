@@ -22,10 +22,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -49,6 +51,34 @@ class StaffControllerTest {
         mockMvc = MockMvcBuilders.standaloneSetup(staffController)
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
+    }
+
+    @Test
+    @DisplayName("US-02: GET /api/v1/auth/staffs should return 200 OK with staff list")
+    void listStaffs_Success() throws Exception {
+        UUID tenantId = UUID.randomUUID();
+        UUID userId = UUID.randomUUID();
+        UUID branchId = UUID.randomUUID();
+
+        StaffResponse response = new StaffResponse(
+                userId,
+                tenantId,
+                "thuan_2006",
+                "Nguyễn Văn Thuận",
+                "CASHIER",
+                UserStatus.ACTIVE,
+                Instant.now(),
+                branchId
+        );
+
+        when(staffService.listStaffs()).thenReturn(List.of(response));
+
+        mockMvc.perform(get("/api/v1/auth/staffs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data[0].username").value("thuan_2006"))
+                .andExpect(jsonPath("$.data[0].roleCode").value("CASHIER"))
+                .andExpect(jsonPath("$.data[0].branchId").value(branchId.toString()));
     }
 
     @Test
