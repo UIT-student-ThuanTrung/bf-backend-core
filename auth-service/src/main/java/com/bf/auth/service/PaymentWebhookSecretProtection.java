@@ -26,6 +26,12 @@ public class PaymentWebhookSecretProtection {
         this.encodedKey = encodedKey;
     }
 
+    public String generateEncryptedSecret(UUID tenantId, UUID branchId) {
+        byte[] secret = new byte[32];
+        random.nextBytes(secret);
+        return encrypt(tenantId, branchId, Base64.getUrlEncoder().withoutPadding().encodeToString(secret));
+    }
+
     public String encrypt(UUID tenantId, UUID branchId, String secret) {
         try {
             byte[] key = Base64.getDecoder().decode(encodedKey);

@@ -55,6 +55,13 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
         callbackPasswords.require(tenant, branch);
         lockBranch(tenant, branch);
         BranchPaymentSettings settings = settings(tenant, branch);
+        if (settings.getBankBin() == null || settings.getAccountNumber() == null
+                || settings.getAccountName() == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Configure the VietQR receiving account");
+        }
+        if (settings.getWebhookSecretCiphertext() == null) {
+            settings.setWebhookSecretCiphertext(secrets.generateEncryptedSecret(tenant, branch));
+        }
         String reference = VietQrReference.newVerification();
         VietQrCode qr = generate(settings, new VietQrGenerationRequest(reference, VERIFY_AMOUNT));
         Instant start = Instant.now();
@@ -164,7 +171,7 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
     private VietQrCode generate(BranchPaymentSettings settings, VietQrGenerationRequest request) {
         if (settings.getBankBin() == null || settings.getAccountNumber() == null || settings.getAccountName() == null
                 || settings.getWebhookSecretCiphertext() == null) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Configure the VietQR account and webhook secret");
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "VietQR receiving account setup is incomplete");
         }
         return provider.generate(settings.getBankBin(), settings.getAccountNumber(), settings.getAccountName(), request);
     }
