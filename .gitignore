@@ -92,3 +92,5 @@ application-local.properties
 !.env.example
 !.env.*.example
 /infra/secrets/sepay.yml
+/infra/secrets/access-verify/
+/infra/secrets/access-verify-client/
