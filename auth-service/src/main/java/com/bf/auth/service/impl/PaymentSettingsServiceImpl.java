@@ -67,6 +67,7 @@ public class PaymentSettingsServiceImpl implements PaymentSettingsService {
             settings.setVietQrVerifiedAt(null);
             settings.setVietQrVerificationReference(null);
             settings.setVietQrVerificationStartedAt(null);
+            settings.setVietQrVerificationAmount(null);
             settings.setVietQrVerificationAccount(null);
             settings.setVietQrVerificationActor(null);
             settings.setVietQrVerificationTransaction(null);
