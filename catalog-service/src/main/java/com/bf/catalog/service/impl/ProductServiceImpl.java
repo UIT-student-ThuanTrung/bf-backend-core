@@ -239,6 +239,9 @@ public class ProductServiceImpl implements ProductService {
             updatedVariants = syncVariants(updatedProduct, request.variants());
         } else if (productVariantRepository != null) {
             updatedVariants = productVariantRepository.findByProductIdOrderBySortOrderAsc(productId);
+            updatedVariants.stream()
+                    .filter(variant -> "DEFAULT".equalsIgnoreCase(variant.getSizeCode()))
+                    .forEach(variant -> variant.setBasePrice(updatedProduct.getPrice()));
         } else {
             updatedVariants = Collections.emptyList();
         }
@@ -604,7 +607,7 @@ public class ProductServiceImpl implements ProductService {
                                 .build());
 
                 variant.setSizeName(req.sizeName() != null ? req.sizeName().trim() : sizeCode);
-                variant.setBasePrice(req.basePrice());
+                variant.setBasePrice("DEFAULT".equals(sizeCode) ? product.getPrice() : req.basePrice());
                 variant.setSortOrder(req.sortOrder() != null ? req.sortOrder() : order);
                 variant.setActive(true);
                 result.add(productVariantRepository.save(variant));

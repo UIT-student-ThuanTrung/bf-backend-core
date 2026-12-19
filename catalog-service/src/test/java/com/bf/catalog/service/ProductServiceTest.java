@@ -272,10 +272,19 @@ class ProductServiceTest {
         when(productRepository.save(any(Product.class)))
                 .thenReturn(product);
 
+        ProductVariant standard = ProductVariant.builder().sizeCode("DEFAULT")
+                .basePrice(new BigDecimal("35000")).build();
+        ProductVariant large = ProductVariant.builder().sizeCode("L")
+                .basePrice(new BigDecimal("52000")).build();
+        when(productVariantRepository.findByProductIdOrderBySortOrderAsc(productId))
+                .thenReturn(List.of(standard, large));
+
         ProductResponse response = productService.updateProduct(productId, request);
         verify(priceActivity).prepare();
 
         assertThat(response).isNotNull();
+        assertThat(standard.getBasePrice()).isEqualByComparingTo("45000");
+        assertThat(large.getBasePrice()).isEqualByComparingTo("52000");
         verify(productRepository).save(any(Product.class));
     }
 
