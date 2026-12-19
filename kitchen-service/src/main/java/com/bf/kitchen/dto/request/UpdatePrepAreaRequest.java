@@ -25,6 +25,16 @@ public record UpdatePrepAreaRequest(
 
         Boolean isActive,
 
-        Integer sortOrder
+        Integer sortOrder,
+
+        UUID printerId,
+
+        Boolean clearPrinter
 ) {
+    public UpdatePrepAreaRequest(String areaCode, String areaName, String printerName, String printerIp,
+                                 Integer printerPort, UUID kdsDeviceId, Boolean isDefault, Boolean isActive,
+                                 Integer sortOrder) {
+        this(areaCode, areaName, printerName, printerIp, printerPort, kdsDeviceId, isDefault, isActive,
+                sortOrder, null, null);
+    }
 }

@@ -43,6 +43,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -77,8 +78,13 @@ public class PrintJobServiceImpl implements PrintJobService {
         List<KitchenTicketItem> items = ticketItemRepository.findByBranchIdAndTicketId(branchId, ticketId);
 
         UUID prepAreaId = ticket.getPrepArea() != null ? ticket.getPrepArea().getId() : null;
+        UUID stationPrinterId = ticket.getPrepArea() == null ? null : ticket.getPrepArea().getPrinterId();
         BranchPrinter printer = branchPrinterService
-                .resolveTargetPrinter(branchId, explicitPrinterId, PrinterRole.KITCHEN, prepAreaId)
+                .resolveTargetPrinter(branchId, explicitPrinterId != null ? explicitPrinterId : stationPrinterId,
+                        PrinterRole.KITCHEN, prepAreaId)
+                .or(() -> explicitPrinterId == null && stationPrinterId != null
+                        ? branchPrinterService.resolveTargetPrinter(branchId, null, PrinterRole.KITCHEN, prepAreaId)
+                        : Optional.empty())
                 .or(() -> branchPrinterService.resolveTargetPrinter(branchId, null, PrinterRole.BAR, prepAreaId))
                 .orElse(null);
 
