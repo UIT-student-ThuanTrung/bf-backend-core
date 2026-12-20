@@ -63,6 +63,16 @@ public class OrderController {
         return result(201, service.create(key, input));
     }
 
+    @GetMapping("/lookup")
+    @io.swagger.v3.oas.annotations.Operation(summary = "Branch orders or pending VietQR credits for owner and manager",
+            description = "Search by order ID prefix, takeaway number or review reference. First 20 rows plus one lookahead.")
+    public ApiResponse<List<com.bf.order.persistence.OrderRepository.OrderLookup>> lookup(
+            @RequestParam(defaultValue = "false") boolean reviews,
+            @RequestParam(defaultValue = "") String search,
+            @RequestParam(defaultValue = "0") int page) {
+        return ApiResponse.success(service.lookup(reviews, search, page));
+    }
+
     @GetMapping("/takeaway-queue")
     public ApiResponse<List<TakeawayTicket>> takeawayQueue() {
         return ApiResponse.success(service.takeawayQueue());

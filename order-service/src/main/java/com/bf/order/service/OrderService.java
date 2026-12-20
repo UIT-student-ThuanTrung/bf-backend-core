@@ -162,6 +162,17 @@ public class OrderService {
         return paidAt.isEmpty() || !now().isBefore(paidAt.get().plus(refundWindowMinutes, ChronoUnit.MINUTES));
     }
 
+    public List<OrderRepository.OrderLookup> lookup(boolean reviews, String search, int page) {
+        var role = OrderScopeContext.require().role();
+        if (role != OrderScope.Role.OWNER && role != OrderScope.Role.MANAGER) {
+            throw new OrderFailure(403, "FORBIDDEN");
+        }
+        if (page < 0 || page > 100000 || !search.matches("[a-zA-Z0-9_-]{0,36}")) {
+            throw new OrderFailure(400, "INVALID_ORDER_SEARCH");
+        }
+        return repository.lookup(reviews, search.toLowerCase(java.util.Locale.ROOT), page);
+    }
+
     public View get(UUID id) {
         var stored = repository.get(id);
         return View.of(stored, needsOwner(stored.order()));

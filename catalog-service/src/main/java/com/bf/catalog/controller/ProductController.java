@@ -134,7 +134,7 @@ public class ProductController {
         return ResponseEntity.ok(ApiResponse.success(response));
     }
 
-    @Operation(summary = "Xóa món ăn", description = "Xóa món ăn khỏi thực đơn quán. Nếu món là Topping đang được gắn trong món chính khác, hệ thống sẽ chặn không cho xóa.")
+    @Operation(summary = "Xóa món ăn", description = "Ngừng kinh doanh món ăn và giữ lịch sử. Nếu món là Topping đang được gắn trong món chính khác, hệ thống sẽ chặn không cho xóa.")
     @PreAuthorize("hasRole('OWNER')")
     @DeleteMapping(value = "/{id:[0-9a-fA-F\\-]{36}}", produces = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ApiResponse<Void>> deleteProduct(
@@ -142,6 +142,6 @@ public class ProductController {
             @PathVariable("id") UUID id) {
 
         productService.deleteProduct(id);
-        return ResponseEntity.ok(ApiResponse.success(null, "Product deleted successfully"));
+        return ResponseEntity.ok(ApiResponse.success(null, "Đã ngừng kinh doanh món ăn"));
     }
 }

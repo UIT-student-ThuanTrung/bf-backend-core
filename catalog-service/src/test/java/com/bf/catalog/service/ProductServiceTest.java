@@ -395,7 +395,9 @@ class ProductServiceTest {
 
         productService.deleteProduct(productId);
 
-        verify(productRepository).delete(product);
+        verify(productRepository).save(product);
+        verify(productRepository, org.mockito.Mockito.never()).delete(product);
+        org.assertj.core.api.Assertions.assertThat(product.getStatus()).isEqualTo(ProductStatus.INACTIVE);
     }
 
     // ─── US-12 Specific Tests ───────────────────────────────────────────────

@@ -113,6 +113,22 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void lookupIsBranchScopedAndRejectsStaffAndInvalidFilters() {
+        var order = create(UUID.randomUUID()).order();
+        var owner = role(OrderScope.Role.OWNER);
+        var prefix = order.orderId().toString().substring(0, 8);
+        assertThat(as(owner, () -> service.lookup(false, prefix, 0))).singleElement()
+                .satisfies(row -> assertThat(row.orderId()).isEqualTo(order.orderId()));
+        assertThat(as(owner, () -> service.lookup(true, "", 0))).isEmpty();
+        assertThat(as(role(OrderScope.Role.MANAGER), () -> service.lookup(false, prefix, 1))).isEmpty();
+        var other = new OrderScope(tenant, UUID.randomUUID(), actor, owner.role());
+        assertThat(as(other, () -> service.lookup(false, prefix, 0))).isEmpty();
+        assertThatThrownBy(() -> as(scope, () -> service.lookup(false, "", 0))).isInstanceOf(OrderFailure.class);
+        assertThatThrownBy(() -> as(owner, () -> service.lookup(false, "%", 0))).isInstanceOf(OrderFailure.class);
+        assertThatThrownBy(() -> as(owner, () -> service.lookup(false, "", -1))).isInstanceOf(OrderFailure.class);
+    }
+
+    @Test
     void cancellationReportReadsCommittedScopeAndHidesLegacyReasons() throws Exception {
         var report = new CancellationReport(transactions);
         var owner = role(OrderScope.Role.OWNER);
