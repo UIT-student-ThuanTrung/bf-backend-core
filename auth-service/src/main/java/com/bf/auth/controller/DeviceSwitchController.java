@@ -1,5 +1,6 @@
 package com.bf.auth.controller;
 
+import com.bf.auth.dto.request.SwitchRequest;
 import com.bf.auth.exception.RevocationOperationException;
 import com.bf.auth.service.ShiftApprovalPinService;
 import com.bf.auth.service.ShiftApprovalPinService.Decision;
@@ -20,7 +21,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
-import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/auth/device-switch")
@@ -32,13 +32,6 @@ public class DeviceSwitchController {
     public DeviceSwitchController(ShiftApprovalPinService pins, TokenRevocationService revocations) {
         this.pins = pins;
         this.revocations = revocations;
-    }
-
-    public record SwitchRequest(UUID approverId, String pin) {
-        @Override
-        public String toString() {
-            return "SwitchRequest[redacted]";
-        }
     }
 
     @GetMapping("/approvers")

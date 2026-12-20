@@ -8,7 +8,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.bf.auth.controller.DeviceSwitchController;
-import com.bf.auth.controller.DeviceSwitchController.SwitchRequest;
+import com.bf.auth.dto.request.SwitchRequest;
 import com.bf.auth.exception.RevocationOperationException;
 import com.bf.auth.service.ShiftApprovalPinService;
 import com.bf.auth.service.ShiftApprovalPinService.Decision;

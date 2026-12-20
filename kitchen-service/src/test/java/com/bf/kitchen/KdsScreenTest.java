@@ -10,8 +10,8 @@ import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.kitchen.dto.request.CreatePrepAreaRequest;
 import com.bf.kitchen.repository.PrepAreaRepository;
 import com.bf.kitchen.service.impl.PrepAreaServiceImpl;
-import com.bf.kitchen.controller.KdsScreenController;
-import com.bf.kitchen.controller.KdsScreenController.RegisterScreen;
+import com.bf.kitchen.service.KdsScreenService;
+import com.bf.kitchen.dto.request.RegisterScreen;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -41,7 +41,7 @@ class KdsScreenTest {
     @Test
     void rejectsWrongBranchAndBlankNameBeforeWriting() {
         var jdbc = mock(JdbcTemplate.class);
-        var screens = new KdsScreenController(jdbc);
+        var screens = new KdsScreenService(jdbc);
         UUID branch = UUID.randomUUID();
         TenantContextHolder.setTenantId(UUID.randomUUID());
         TenantContextHolder.setBranchId(branch);
