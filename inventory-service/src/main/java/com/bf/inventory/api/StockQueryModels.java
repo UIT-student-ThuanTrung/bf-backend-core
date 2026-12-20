@@ -12,5 +12,6 @@ public final class StockQueryModels {
     public record Movement(String movementId, UUID tenantId, UUID branchId, UUID ingredientId,
             BigDecimal qtyChange, BigDecimal balanceAfter, String reason, String refType,
             UUID refId, @io.swagger.v3.oas.annotations.media.Schema(types={"number","null"},description="Immutable original cost; null when not known at posting") BigDecimal costAtMoment, Instant createdAt, UUID createdBy,
-            @io.swagger.v3.oas.annotations.media.Schema(types={"number","null"},description="Original cost or reconciled projection; null while pending") BigDecimal effectiveCostAtMoment,BigDecimal valuationAdjustment) {}
+            @io.swagger.v3.oas.annotations.media.Schema(types={"number","null"},description="Original cost or reconciled projection; null while pending") BigDecimal effectiveCostAtMoment,BigDecimal valuationAdjustment,
+            @io.swagger.v3.oas.annotations.media.Schema(description="Parent document in this branch, when available. Reversal of a receipt links to the original receipt.") UUID sourceDocumentId) {}
 }
