@@ -1,5 +1,6 @@
 package com.bf.order.persistence;
 
+import com.bf.order.domain.OrderLookup;
 import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.ManualDiscountCalculator;
 import com.bf.order.domain.Order;
@@ -136,6 +137,28 @@ public class OrderRepository {
     }
 
     public record QueueCandidate(UUID orderId, String queueNo, UUID shiftId, boolean paid) {}
+
+    public List<OrderLookup> lookup(boolean reviews, String search, int page) {
+        var scope = OrderScopeContext.require();
+        String query = reviews ? """
+                SELECT o.order_id, o.status, t.occurred_at, o.queue_no, s.reference, t.status, t.amount
+                FROM orders o JOIN order_vietqr_sessions s USING (tenant_id, branch_id, order_id)
+                JOIN order_vietqr_transfers t USING (tenant_id, branch_id, reference)
+                WHERE o.tenant_id=? AND o.branch_id=? AND starts_with(t.status,'REVIEW_')
+                  AND t.reviewed_at IS NULL AND (starts_with(o.order_id::text,?) OR starts_with(lower(s.reference),?))
+                ORDER BY t.occurred_at DESC, t.transaction_id LIMIT 21 OFFSET ?
+                """ : """
+                SELECT order_id, status, created_at, queue_no, NULL::text, NULL::text, NULL::bigint
+                FROM orders WHERE tenant_id=? AND branch_id=?
+                  AND (starts_with(order_id::text,?) OR queue_no=?)
+                ORDER BY created_at DESC, order_id DESC LIMIT 21 OFFSET ?
+                """;
+        return transactions.read(sql -> sql.query(query,
+                (rs, index) -> new OrderLookup(rs.getObject(1, UUID.class), rs.getString(2),
+                        rs.getTimestamp(3).toInstant(), rs.getString(4), rs.getString(5),
+                        rs.getString(6), rs.getObject(7, Long.class)),
+                scope.tenantId(), scope.branchId(), search, search, page * 20));
+    }
 
     public List<QueueCandidate> takeawayQueue() {
         var scope = OrderScopeContext.require();

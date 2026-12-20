@@ -1,5 +1,7 @@
 package com.bf.order.service;
 
+import java.util.Locale;
+import com.bf.order.domain.OrderLookup;
 import org.springframework.core.env.Profiles;
 import org.springframework.core.env.Environment;
 import com.bf.order.api.OrderApi.ApplyDiscountInput;
@@ -160,6 +162,17 @@ public class OrderService {
         var paidAt = order.payments().stream().filter(payment -> "COMPLETED".equals(payment.status()))
                 .map(Order.Payment::paidAt).max(Instant::compareTo);
         return paidAt.isEmpty() || !now().isBefore(paidAt.get().plus(refundWindowMinutes, ChronoUnit.MINUTES));
+    }
+
+    public List<OrderLookup> lookup(boolean reviews, String search, int page) {
+        var role = OrderScopeContext.require().role();
+        if (role != OrderScope.Role.OWNER && role != OrderScope.Role.MANAGER) {
+            throw new OrderFailure(403, "FORBIDDEN");
+        }
+        if (page < 0 || page > 100000 || !search.matches("[a-zA-Z0-9_-]{0,36}")) {
+            throw new OrderFailure(400, "INVALID_ORDER_SEARCH");
+        }
+        return repository.lookup(reviews, search.toLowerCase(Locale.ROOT), page);
     }
 
     public View get(UUID id) {

@@ -1,5 +1,6 @@
 package com.bf.order.api;
 
+import com.bf.order.domain.OrderLookup;
 import com.bf.common.dto.ApiResponse;
 import com.bf.order.api.OrderApi.ApplyDiscountInput;
 import com.bf.order.api.OrderApi.ApplyServiceFeeInput;
@@ -61,6 +62,16 @@ public class OrderController {
     public ResponseEntity<ApiResponse<Result>> create(
             @RequestHeader("Idempotency-Key") String key, @Valid @RequestBody Create input) {
         return result(201, service.create(key, input));
+    }
+
+    @GetMapping("/lookup")
+    @io.swagger.v3.oas.annotations.Operation(summary = "Branch orders or pending VietQR credits for owner and manager",
+            description = "Search by order ID prefix, takeaway number or review reference. First 20 rows plus one lookahead.")
+    public ApiResponse<List<OrderLookup>> lookup(
+            @RequestParam(defaultValue = "false") boolean reviews,
+            @RequestParam(defaultValue = "") String search,
+            @RequestParam(defaultValue = "0") int page) {
+        return ApiResponse.success(service.lookup(reviews, search, page));
     }
 
     @GetMapping("/takeaway-queue")
