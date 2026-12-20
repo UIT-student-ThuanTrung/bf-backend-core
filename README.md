@@ -236,3 +236,8 @@ Trong pipeline CI (ví dụ: `.github/workflows/ci.yml`), các bước kiểm th
 ./gradlew test
 ```
 Task `:api-gateway:test` đã được cấu hình tự động kích hoạt `:catalog-service:publishToMavenLocal`, đảm bảo luôn có stubs mới nhất mà không phụ thuộc vào trạng thái runtime của hệ thống.
+
+docker compose --env-file infra/.env.prod -f infra/docker-compose.prod.yml --profile tunnel --profile access-verify start
+
+docker restart bf-cloudflared
+docker logs --since 2m bf-cloudflared 2>&1 | Select-String 'https://[a-z0-9-]+\.trycloudflare\.com'
