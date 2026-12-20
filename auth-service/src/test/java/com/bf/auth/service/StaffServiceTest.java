@@ -1,5 +1,8 @@
 package com.bf.auth.service;
 
+import org.mockito.Mockito;
+import org.assertj.core.api.Assertions;
+import com.bf.auth.dto.request.StaffControl;
 import com.bf.auth.device.OwnerActivity;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -83,6 +86,7 @@ class StaffServiceTest {
     @Spy private StaffMapper staffMapper = Mappers.getMapper(StaffMapper.class);
 
     @Mock private OwnerActivity activity;
+    @Mock private AccessRevocationStore revocations;
     @InjectMocks private StaffServiceImpl staffService;
 
     private UUID sampleTenantId;
@@ -496,5 +500,58 @@ class StaffServiceTest {
                                 UUID.randomUUID().toString(),
                                 null,
                                 List.of(new SimpleGrantedAuthority(authority))));
+    }
+
+    @Test
+    void ownerCanLockAndRestoreStaffWithoutDeletingHistory() {
+        var staff = User.builder().id(sampleUserId).tenantId(sampleTenantId)
+                .roleCode("CASHIER").status(UserStatus.ACTIVE).build();
+        when(userRepository.lockById(sampleUserId)).thenReturn(Optional.of(staff));
+
+        staffService.control(sampleUserId, new StaffControl(
+                StaffControl.Action.LOCK, null));
+        assertThat(staff.getStatus()).isEqualTo(UserStatus.LOCKED);
+        Mockito.verify(revocations).revokeUser(sampleUserId);
+        staffService.control(sampleUserId, new StaffControl(
+                StaffControl.Action.RESTORE, null));
+        assertThat(staff.getStatus()).isEqualTo(UserStatus.ACTIVE);
+        Mockito.verify(revocations, Mockito.times(2)).revokeUser(sampleUserId);
+    }
+
+    @Test
+    void cannotLockOwnerOrForeignStaff() {
+        for (var staff : List.of(
+                User.builder().tenantId(sampleTenantId).roleCode("OWNER").build(),
+                User.builder().tenantId(UUID.randomUUID()).roleCode("CASHIER").build())) {
+            when(userRepository.lockById(sampleUserId)).thenReturn(Optional.of(staff));
+            Assertions.assertThatThrownBy(() -> staffService.control(
+                    sampleUserId, new StaffControl(
+                            StaffControl.Action.LOCK, null)))
+                    .isInstanceOf(ResourceNotFoundException.class);
+        }
+        Mockito.verifyNoInteractions(revocations);
+    }
+
+    @Test
+    void temporaryPinRequiresRotationBeforeIssuingASession() {
+        var staff = User.builder().id(sampleUserId).tenantId(sampleTenantId).username("thuong")
+                .passwordHash("previous").roleCode("CASHIER").status(UserStatus.ACTIVE).build();
+        when(userRepository.lockById(sampleUserId)).thenReturn(Optional.of(staff));
+        when(passwordEncoder.encode("8234")).thenReturn("temporary");
+        staffService.control(sampleUserId, new StaffControl(
+                StaffControl.Action.RESET_PIN, "8234"));
+        assertThat(staff.getPasswordHash()).isEqualTo("{staff-temporary}temporary");
+        when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
+        when(userRepository.lockStaffLogin(sampleTenantId, "thuong")).thenReturn(Optional.of(staff));
+        when(passwordEncoder.matches("8234", "temporary")).thenReturn(true);
+        Assertions.assertThatThrownBy(
+                () -> staffService.loginStaff(new StaffLoginRequest("thuong", "8234")))
+                .isInstanceOf(BadRequestException.class);
+        Mockito.verifyNoInteractions(sessions);
+        when(passwordEncoder.encode("7351")).thenReturn("rotated");
+        staffService.loginStaff(new StaffLoginRequest("thuong", "8234", "7351"));
+        assertThat(staff.getPasswordHash()).isEqualTo("rotated");
+        Mockito.verify(sessions).issue(staff, sampleTenantId);
+        Mockito.verify(sessions).recordPinChange(sampleTenantId, sampleUserId);
     }
 }
