@@ -1,5 +1,6 @@
 package com.bf.order.service;
 
+import java.util.Locale;
 import com.bf.order.domain.OrderLookup;
 import org.springframework.core.env.Profiles;
 import org.springframework.core.env.Environment;
@@ -171,7 +172,7 @@ public class OrderService {
         if (page < 0 || page > 100000 || !search.matches("[a-zA-Z0-9_-]{0,36}")) {
             throw new OrderFailure(400, "INVALID_ORDER_SEARCH");
         }
-        return repository.lookup(reviews, search.toLowerCase(java.util.Locale.ROOT), page);
+        return repository.lookup(reviews, search.toLowerCase(Locale.ROOT), page);
     }
 
     public View get(UUID id) {
