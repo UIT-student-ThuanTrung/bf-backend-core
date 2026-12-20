@@ -32,6 +32,10 @@ public class AuthSqlScope {
     }
 
     public void firstStore(UUID tenant) {
+        bindTenant(tenant);
+    }
+
+    public void bindTenant(UUID tenant) {
         bind(jdbc, "app.tenant_id", tenant);
     }
 

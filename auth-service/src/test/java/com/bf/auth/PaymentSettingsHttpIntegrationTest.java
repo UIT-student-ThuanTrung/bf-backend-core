@@ -2,6 +2,7 @@ package com.bf.auth;
 
 import com.bf.auth.client.VietQrClient;
 import com.bf.auth.config.VietQrCallbackPasswords;
+import com.bf.auth.service.AuthSqlScope;
 import com.bf.auth.service.VietQrMerchantService;
 import com.bf.common.dto.request.VietQrGenerationRequest;
 import com.bf.common.dto.request.VietQrTransfer;
@@ -36,6 +37,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
 import javax.sql.DataSource;
 import java.net.URI;
@@ -88,6 +90,9 @@ class PaymentSettingsHttpIntegrationTest {
 
     @MockitoBean
     private VietQrCallbackPasswords callbackPasswords;
+
+    @MockitoSpyBean
+    private AuthSqlScope sqlScope;
 
     @Autowired
     private VietQrMerchantService vietQr;
@@ -228,8 +233,10 @@ class PaymentSettingsHttpIntegrationTest {
                 new VietQrTransfer(session.reference(), ACCOUNT, 1_000L, "C", "VT1", "B1", now)))
                 .isInstanceOf(ResponseStatusException.class);
         var transfer = new VietQrTransfer(session.reference(), ACCOUNT, session.amount(), "C", "VT1", "B1", now);
+        org.mockito.Mockito.clearInvocations(sqlScope);
         vietQr.confirmVerification(tenant, branch, transfer);
         vietQr.confirmVerification(tenant, branch, transfer);
+        org.mockito.Mockito.verify(sqlScope, org.mockito.Mockito.times(2)).bindTenant(tenant);
         assertThat(call(branch, jwt, settings(ACCOUNT, true, null)).statusCode()).isEqualTo(200);
         assertThat(call(branch, jwt, settings(ACCOUNT, false, "rotated-for-test")).statusCode()).isEqualTo(200);
         assertThatThrownBy(() -> vietQr.verifyToken(tenant, branch, bearer)).isInstanceOf(ResponseStatusException.class);
