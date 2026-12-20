@@ -1601,7 +1601,8 @@ class OrderBusinessPostgresTest {
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_item_approvals,"
                 + schema + ".order_item_approval_uses TO " + role);
         root.execute("GRANT SELECT,INSERT ON " + schema + ".order_refunds TO " + role);
-        root.execute("GRANT SELECT ON " + schema + ".order_vietqr_sessions,"
+        root.execute("GRANT SELECT ON " + schema + ".order_vietqr_transfers,"
+                + schema + ".order_vietqr_sessions,"
                 + schema + ".order_vietqr_requests TO " + role);
         root.execute(
                 "GRANT SELECT,INSERT,UPDATE,DELETE ON "

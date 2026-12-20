@@ -1,5 +1,6 @@
 package com.bf.order.service;
 
+import com.bf.order.domain.OrderLookup;
 import org.springframework.core.env.Profiles;
 import org.springframework.core.env.Environment;
 import com.bf.order.api.OrderApi.ApplyDiscountInput;
@@ -162,7 +163,7 @@ public class OrderService {
         return paidAt.isEmpty() || !now().isBefore(paidAt.get().plus(refundWindowMinutes, ChronoUnit.MINUTES));
     }
 
-    public List<OrderRepository.OrderLookup> lookup(boolean reviews, String search, int page) {
+    public List<OrderLookup> lookup(boolean reviews, String search, int page) {
         var role = OrderScopeContext.require().role();
         if (role != OrderScope.Role.OWNER && role != OrderScope.Role.MANAGER) {
             throw new OrderFailure(403, "FORBIDDEN");

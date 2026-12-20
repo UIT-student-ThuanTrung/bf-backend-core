@@ -1,5 +1,6 @@
 package com.bf.order.persistence;
 
+import com.bf.order.domain.OrderLookup;
 import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.ManualDiscountCalculator;
 import com.bf.order.domain.Order;
@@ -136,9 +137,6 @@ public class OrderRepository {
     }
 
     public record QueueCandidate(UUID orderId, String queueNo, UUID shiftId, boolean paid) {}
-
-    public record OrderLookup(UUID orderId, String status, Instant createdAt, String queueNo,
-                              String reference, String reviewStatus, Long amount) {}
 
     public List<OrderLookup> lookup(boolean reviews, String search, int page) {
         var scope = OrderScopeContext.require();
