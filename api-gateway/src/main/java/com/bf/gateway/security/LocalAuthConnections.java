@@ -1,5 +1,9 @@
 package com.bf.gateway.security;
 
+import com.nimbusds.jose.crypto.RSASSAVerifier;
+import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.RSAKey;
+
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Profile;
@@ -51,19 +55,52 @@ final class LocalAuthConnections implements SmartLifecycle {
         if (isRunning()) {
             return;
         }
-        URI keys = URI.create(jwks);
-        if (!allowed(keys, URI.create(authority))) {
+        URI keys;
+        URI endpoint;
+        try {
+            keys = URI.create(jwks);
+            endpoint = URI.create(authority);
+        } catch (IllegalArgumentException ignored) {
+            return;
+        }
+        if (!allowed(keys, endpoint)) {
             return;
         }
         // The decoder uses shared Reactor connections. Access verification has its own bounded
         // pool.
-        Mono<Void> shared = WebClient.create().get().uri(keys).retrieve().toBodilessEntity().then();
-        Mono<Void> dedicated = Mono.defer(() -> verification.warmConnection(keys));
-        task =
-                Mono.whenDelayError(shared, dedicated)
+        Mono<Void> shared =
+                WebClient.create()
+                        .get()
+                        .uri(keys)
+                        .retrieve()
+                        .bodyToMono(String.class)
+                        .flatMap(
+                                body ->
+                                        Mono.fromCallable(
+                                                () -> {
+                                                    // Load the same Nimbus key parsing and RSA
+                                                    // provider classes as the first JWT.
+                                                    // The decoder still owns key selection,
+                                                    // rotation and signature validation.
+                                                    for (var key : JWKSet.parse(body).getKeys()) {
+                                                        if (key instanceof RSAKey rsa) {
+                                                            new RSASSAVerifier(rsa.toRSAPublicKey())
+                                                                    .getJCAContext();
+                                                        }
+                                                    }
+                                                    return true;
+                                                }))
+                        .then();
+        Mono<Void> dedicated =
+                Mono.defer(() -> verification.warmConnection(keys))
                         .timeout(Duration.ofSeconds(4))
-                        .onErrorResume(error -> Mono.empty())
-                        .repeatWhen(done -> done.delayElements(Duration.ofSeconds(12)))
+                        .onErrorResume(error -> Mono.empty());
+        task =
+                Mono.when(
+                                shared.timeout(Duration.ofSeconds(4))
+                                        .onErrorResume(error -> Mono.empty()),
+                                dedicated.repeatWhen(
+                                        done -> done.delayElements(Duration.ofSeconds(12))))
                         .subscribe();
     }
 

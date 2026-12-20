@@ -33,5 +33,8 @@ class LocalAuthConnectionsTest {
         warmup.start();
         assertThat(warmup.isRunning()).isFalse();
         warmup.stop();
+        var malformed = new LocalAuthConnections(null, "not a URI", KEYS.toString());
+        malformed.start();
+        assertThat(malformed.isRunning()).isFalse();
     }
 }
