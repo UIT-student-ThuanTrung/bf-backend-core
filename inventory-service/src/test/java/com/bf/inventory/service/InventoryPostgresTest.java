@@ -2766,6 +2766,20 @@ class InventoryPostgresTest {
                     lookup.barcode(owner, i.ingredientId(), "0123456789");
                     return null;
                 });
+        for (String roleName : List.of("CASHIER", "WAITER")) {
+            var staff = new InventoryIdentity(owner.tenantId(), owner.branchId(), UUID.randomUUID(), roleName);
+            var found = tx.execute(s -> lookup.usage(staff, i.ingredientCode()));
+            assertThat(found).hasSize(1);
+            assertThat(found.getFirst().ingredientId()).isEqualTo(i.ingredientId());
+            assertThat(found.getFirst().baseUnit()).isEqualTo(i.baseUnit());
+            assertThatThrownBy(() -> tx.execute(s -> lookup.lookup(staff, i.name())))
+                    .isInstanceOf(InventoryException.class);
+        }
+        var foreignWaiter = new InventoryIdentity(UUID.randomUUID(), owner.branchId(), UUID.randomUUID(), "WAITER");
+        assertThat(tx.execute(s -> lookup.usage(foreignWaiter, i.ingredientCode())).size()).isZero();
+        var kitchen = new InventoryIdentity(owner.tenantId(), owner.branchId(), UUID.randomUUID(), "KITCHEN");
+        assertThatThrownBy(() -> tx.execute(s -> lookup.usage(kitchen, i.name())))
+                .isInstanceOf(InventoryException.class);
         var matches = tx.execute(s -> lookup.lookup(owner, "0123456789"));
         assertThat(matches).hasSize(1);
         var files =

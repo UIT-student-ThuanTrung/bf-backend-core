@@ -58,7 +58,7 @@ class GatewayTenantContractTest {
                 getClass().getResourceAsStream("/us19-gateway-routes.txt")), StandardCharsets.UTF_8))) {
             routes = input.lines().toList();
         }
-        assertThat(routes).hasSize(225).doesNotHaveDuplicates();
+        assertThat(routes).hasSize(226).doesNotHaveDuplicates();
         for (int pass = 0; pass < 2; pass++) {
             String tenant = UUID.randomUUID().toString();
             String branch = UUID.randomUUID().toString();
