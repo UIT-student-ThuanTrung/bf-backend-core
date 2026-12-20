@@ -231,6 +231,14 @@ public class StaffSessionService {
                 .withRefresh(refresh, expiry);
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordPinChange(UUID tenant, UUID actor) {
+        jdbc.update("""
+                INSERT INTO staff_activity(event_id, tenant_id, branch_id, actor_id, staff_id, action)
+                VALUES (?, ?, current_setting('app.branch_id')::uuid, ?, ?, 'STAFF_PIN')
+                """, UUID.randomUUID(), tenant, actor, actor);
+    }
+
     private void bindSession(UUID tenant, UUID branch) {
         jdbc.queryForObject("SELECT set_config('app.tenant_id',?,true)", String.class, tenant.toString());
         jdbc.queryForObject("SELECT set_config('app.branch_id',?,true)", String.class, branch.toString());

@@ -16,7 +16,7 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class OwnerActivity {
     public enum Action {
-        STAFF_CREATE, STAFF_BRANCH, STAFF_UNLOCK, ROLE_CHANGE, DEVICE_REGISTER, DEVICE_BIND, DEVICE_REVOKE
+        STAFF_CREATE, STAFF_BRANCH, STAFF_UNLOCK, STAFF_LOCK, STAFF_RESTORE, STAFF_RESET, STAFF_PIN, ROLE_CHANGE, DEVICE_REGISTER, DEVICE_BIND, DEVICE_REVOKE
     }
 
     public record OwnerActivityEntry(String eventKey, Instant occurredAt, UUID actorId, Action action,

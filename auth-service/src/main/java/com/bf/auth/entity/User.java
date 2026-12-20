@@ -52,6 +52,9 @@ public class User extends BaseTenantEntity {
     @Column(name = "password_hash", length = 255)
     private String passwordHash;
 
+    @Column(name = "staff_pin_change_required", nullable = false)
+    private boolean staffPinChangeRequired;
+
     @Column(name = "full_name", nullable = false, length = 100)
     private String fullName;
 

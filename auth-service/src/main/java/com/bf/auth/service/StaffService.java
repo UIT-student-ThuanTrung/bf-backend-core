@@ -2,6 +2,7 @@ package com.bf.auth.service;
 
 import com.bf.auth.dto.request.AssignStaffBranchRequest;
 import com.bf.auth.dto.request.CreateStaffRequest;
+import com.bf.auth.dto.request.StaffControl;
 import com.bf.auth.dto.request.StaffLoginRequest;
 import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
@@ -19,6 +20,8 @@ public interface StaffService {
     StaffResponse assignBranch(UUID staffId, AssignStaffBranchRequest request);
 
     StaffLoginResponse loginStaff(StaffLoginRequest request);
+
+    void control(UUID staffId, StaffControl input);
 
     StaffUnlockResponse unlockLogin(UUID staffId);
 }

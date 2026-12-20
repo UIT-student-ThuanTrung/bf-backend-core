@@ -1,8 +1,10 @@
 package com.bf.auth.service.impl;
 
+import com.bf.auth.service.AccessRevocationStore;
 import com.bf.auth.device.OwnerActivity;
 import com.bf.auth.dto.request.AssignStaffBranchRequest;
 import com.bf.auth.dto.request.CreateStaffRequest;
+import com.bf.auth.dto.request.StaffControl;
 import com.bf.auth.dto.request.StaffLoginRequest;
 import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
@@ -67,6 +69,7 @@ public class StaffServiceImpl implements StaffService {
     private final JwtTokenService jwtTokenService;
     private final StaffLoginAttemptService loginAttempts;
     private final StaffSessionService sessions;
+    private final AccessRevocationStore revocations;
 
     @Override
     @Transactional(readOnly = true)
@@ -376,10 +379,65 @@ public class StaffServiceImpl implements StaffService {
                 staff.getId(),
                 tenantId);
 
+        if (staff.isStaffPinChangeRequired() && request.newPin() == null) {
+            throw new BadRequestException("Hãy chọn Đổi PIN và đặt PIN mới trước khi đăng nhập.");
+        }
+        if (request.newPin() != null) {
+            validateNewPin(staff, request.newPin());
+            staff.setPasswordHash(passwordEncoder.encode(request.newPin()));
+            staff.setStaffPinChangeRequired(false);
+            userRepository.saveAndFlush(staff);
+            revocations.revokeUser(staff.getId());
+        }
         StaffLoginResponse response = sessions.issue(staff, tenantId);
+        if (request.newPin() != null) {
+            sessions.recordPinChange(tenantId, staff.getId());
+        }
         loginAttempts.clear(tenantId, normalizedUsername);
 
         return response;
+    }
+
+    private void validateNewPin(User staff, String pin) {
+        boolean manager = "MANAGER".equals(staff.getRoleCode())
+                || userRoleRepository.findRoleCodesByUserId(staff.getId()).contains("MANAGER");
+        if (pin == null || !pin.matches(manager ? "[0-9]{6}" : "[0-9]{4}")
+                || passwordEncoder.matches(pin, staff.getPasswordHash())) {
+            throw new BadRequestException("PIN mới phải khác PIN cũ, gồm 6 số cho quản lý, 4 số cho nhân viên.");
+        }
+    }
+
+    @Override
+    @Transactional
+    public void control(UUID staffId, StaffControl input) {
+        UUID tenant = TenantContextHolder.requireTenantId();
+        User staff = userRepository.lockById(staffId)
+                .filter(user -> tenant.equals(user.getTenantId()))
+                .filter(user -> user.getRoleCode() != null && STAFF_LOGIN_ROLES.contains(user.getRoleCode()))
+                .orElseThrow(() -> new ResourceNotFoundException("Staff not found"));
+        if (userRoleRepository.findRoleCodesByUserId(staffId).stream()
+                .anyMatch(role -> !STAFF_LOGIN_ROLES.contains(role))) {
+            throw new AccessDeniedException("Staff account required");
+        }
+        UserStatus before = staff.getStatus();
+        OwnerActivity.Action event;
+        if (input.action() == StaffControl.Action.RESET_PIN && before == UserStatus.ACTIVE) {
+            validateNewPin(staff, input.temporaryPin());
+            staff.setPasswordHash(passwordEncoder.encode(input.temporaryPin()));
+            staff.setStaffPinChangeRequired(true);
+            event = OwnerActivity.Action.STAFF_RESET;
+        } else if (input.action() == StaffControl.Action.LOCK && before == UserStatus.ACTIVE) {
+            staff.setStatus(UserStatus.LOCKED);
+            event = OwnerActivity.Action.STAFF_LOCK;
+        } else if (input.action() == StaffControl.Action.RESTORE && before == UserStatus.LOCKED) {
+            staff.setStatus(UserStatus.ACTIVE);
+            event = OwnerActivity.Action.STAFF_RESTORE;
+        } else {
+            throw new BadRequestException("Trạng thái tài khoản đã thay đổi. Hãy tải lại danh sách.");
+        }
+        userRepository.saveAndFlush(staff);
+        revocations.revokeUser(staffId);
+        activity.staff(tenant, staffId, event, before.name(), staff.getStatus().name());
     }
 
     @Override
