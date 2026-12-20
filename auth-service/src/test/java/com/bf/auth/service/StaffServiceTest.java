@@ -537,7 +537,7 @@ class StaffServiceTest {
         when(passwordEncoder.encode("8234")).thenReturn("temporary");
         staffService.control(sampleUserId, new com.bf.auth.dto.request.StaffControl(
                 com.bf.auth.dto.request.StaffControl.Action.RESET_PIN, "8234"));
-        assertThat(staff.isStaffPinChangeRequired()).isTrue();
+        assertThat(staff.getPasswordHash()).isEqualTo("{staff-temporary}temporary");
         when(tenantRepository.findById(sampleTenantId)).thenReturn(Optional.of(activeTenant));
         when(userRepository.lockStaffLogin(sampleTenantId, "thuong")).thenReturn(Optional.of(staff));
         when(passwordEncoder.matches("8234", "temporary")).thenReturn(true);
@@ -547,7 +547,6 @@ class StaffServiceTest {
         org.mockito.Mockito.verifyNoInteractions(sessions);
         when(passwordEncoder.encode("7351")).thenReturn("rotated");
         staffService.loginStaff(new StaffLoginRequest("thuong", "8234", "7351"));
-        assertThat(staff.isStaffPinChangeRequired()).isFalse();
         assertThat(staff.getPasswordHash()).isEqualTo("rotated");
         org.mockito.Mockito.verify(sessions).issue(staff, sampleTenantId);
         org.mockito.Mockito.verify(sessions).recordPinChange(sampleTenantId, sampleUserId);

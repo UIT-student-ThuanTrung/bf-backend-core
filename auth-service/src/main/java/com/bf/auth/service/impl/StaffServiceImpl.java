@@ -55,6 +55,16 @@ import java.util.UUID;
 @Slf4j
 public class StaffServiceImpl implements StaffService {
 
+    // A temporary credential must never authorize an ordinary PIN check or a privileged action.
+    // Only the login flow strips this marker, and it requires rotation before issuing a session.
+    private static final String TEMPORARY = "{staff-temporary}";
+
+    private static String loginHash(User staff) {
+        String encoded = staff.getPasswordHash();
+        return encoded != null && encoded.startsWith(TEMPORARY)
+                ? encoded.substring(TEMPORARY.length()) : encoded;
+    }
+
     private static final Set<String> STAFF_LOGIN_ROLES =
             Set.of("CASHIER", "WAITER", "KITCHEN", "STOREKEEPER", "MANAGER");
 
@@ -348,7 +358,7 @@ public class StaffServiceImpl implements StaffService {
         if (staff == null
                 || staff.getStatus() != UserStatus.ACTIVE
                 || !hasStaffLoginRole(staff, request.pin())
-                || !passwordEncoder.matches(request.pin(), staff.getPasswordHash())) {
+                || !passwordEncoder.matches(request.pin(), loginHash(staff))) {
             loginAttempts.failure(tenantId, normalizedUsername);
             log.warn(
                     "Failed staff login attempt for username '{}' in tenant '{}'",
@@ -379,13 +389,12 @@ public class StaffServiceImpl implements StaffService {
                 staff.getId(),
                 tenantId);
 
-        if (staff.isStaffPinChangeRequired() && request.newPin() == null) {
+        if (staff.getPasswordHash().startsWith(TEMPORARY) && request.newPin() == null) {
             throw new BadRequestException("Hãy chọn Đổi PIN và đặt PIN mới trước khi đăng nhập.");
         }
         if (request.newPin() != null) {
             validateNewPin(staff, request.newPin());
             staff.setPasswordHash(passwordEncoder.encode(request.newPin()));
-            staff.setStaffPinChangeRequired(false);
             userRepository.saveAndFlush(staff);
             revocations.revokeUser(staff.getId());
         }
@@ -402,7 +411,7 @@ public class StaffServiceImpl implements StaffService {
         boolean manager = "MANAGER".equals(staff.getRoleCode())
                 || userRoleRepository.findRoleCodesByUserId(staff.getId()).contains("MANAGER");
         if (pin == null || !pin.matches(manager ? "[0-9]{6}" : "[0-9]{4}")
-                || passwordEncoder.matches(pin, staff.getPasswordHash())) {
+                || passwordEncoder.matches(pin, loginHash(staff))) {
             throw new BadRequestException("PIN mới phải khác PIN cũ, gồm 6 số cho quản lý, 4 số cho nhân viên.");
         }
     }
@@ -423,8 +432,7 @@ public class StaffServiceImpl implements StaffService {
         OwnerActivity.Action event;
         if (input.action() == StaffControl.Action.RESET_PIN && before == UserStatus.ACTIVE) {
             validateNewPin(staff, input.temporaryPin());
-            staff.setPasswordHash(passwordEncoder.encode(input.temporaryPin()));
-            staff.setStaffPinChangeRequired(true);
+            staff.setPasswordHash(TEMPORARY + passwordEncoder.encode(input.temporaryPin()));
             event = OwnerActivity.Action.STAFF_RESET;
         } else if (input.action() == StaffControl.Action.LOCK && before == UserStatus.ACTIVE) {
             staff.setStatus(UserStatus.LOCKED);
