@@ -9,6 +9,7 @@ import com.bf.auth.service.BranchPaymentReader;
 import com.bf.auth.repository.BranchRepository;
 import com.bf.auth.service.PaymentWebhookSecretProtection;
 import com.bf.auth.service.SepayService;
+import com.bf.auth.service.AuthSqlScope;
 import com.bf.auth.service.VietQrMerchantService;
 import com.bf.common.dto.request.VietQrGenerationRequest;
 import com.bf.common.dto.request.VietQrLookupRequest;
@@ -40,6 +41,8 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
     private static final long VERIFY_SECONDS = 600;
 
     private static final int TOKEN_SECONDS = 300;
+
+    private final AuthSqlScope sqlScope;
 
     private final BranchRepository branches;
 
@@ -163,6 +166,8 @@ public class VietQrMerchantServiceImpl implements VietQrMerchantService {
     @Override
     @Transactional
     public void confirmVerification(UUID tenant, UUID branch, VietQrTransfer transfer) {
+        // Provider callbacks have no owner login to establish the transaction-local branch RLS scope.
+        sqlScope.bindTenant(tenant);
         lockBranch(tenant, branch);
         var settings = settings(tenant, branch);
         Instant start = settings.getVietQrVerificationStartedAt();

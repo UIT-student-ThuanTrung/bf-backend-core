@@ -4,6 +4,7 @@ import com.bf.auth.exception.IdentityOperationException;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -20,6 +21,8 @@ public class PosDeviceStore {
         this.jdbc = jdbc;
     }
 
+    // Approval callers may enter without a transaction. Keep the RLS settings through actor validation.
+    @Transactional(readOnly = true)
     public void prepare(PosDeviceApi.Scope scope) {
         prepareBranch(scope.tenant(), scope.branch());
         jdbc.queryForObject("SELECT set_config('bf.pos_key',?,true)", String.class, scope.key());
