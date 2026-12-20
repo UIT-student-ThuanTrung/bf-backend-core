@@ -18,6 +18,7 @@ public record PrepAreaResponse(
         Integer sortOrder,
         Long mappingCount,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        UUID printerId
 ) {
 }

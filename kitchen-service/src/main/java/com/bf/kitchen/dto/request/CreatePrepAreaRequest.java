@@ -25,6 +25,12 @@ public record CreatePrepAreaRequest(
 
         Boolean isDefault,
 
-        Integer sortOrder
+        Integer sortOrder,
+
+        UUID printerId
 ) {
+    public CreatePrepAreaRequest(String areaCode, String areaName, String printerName, String printerIp,
+                                 Integer printerPort, UUID kdsDeviceId, Boolean isDefault, Integer sortOrder) {
+        this(areaCode, areaName, printerName, printerIp, printerPort, kdsDeviceId, isDefault, sortOrder, null);
+    }
 }

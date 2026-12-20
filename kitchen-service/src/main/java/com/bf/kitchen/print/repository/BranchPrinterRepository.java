@@ -20,6 +20,8 @@ public interface BranchPrinterRepository extends JpaRepository<BranchPrinter, UU
 
     Optional<BranchPrinter> findByIdAndBranchIdAndActiveTrue(UUID id, UUID branchId);
 
+    Optional<BranchPrinter> findByIdAndTenantIdAndBranchIdAndActiveTrue(UUID id, UUID tenantId, UUID branchId);
+
     List<BranchPrinter> findByBranchIdAndRoleAndActiveTrueOrderByCreatedAtAsc(UUID branchId, PrinterRole role);
 
     List<BranchPrinter> findByBranchIdAndPrepAreaIdAndActiveTrueOrderByCreatedAtAsc(UUID branchId, UUID prepAreaId);

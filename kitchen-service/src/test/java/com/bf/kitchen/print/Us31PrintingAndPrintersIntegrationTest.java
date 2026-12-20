@@ -4,6 +4,7 @@ import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.ConflictException;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.kitchen.dto.request.CreatePrepAreaRequest;
+import com.bf.kitchen.dto.request.UpdatePrepAreaRequest;
 import com.bf.kitchen.dto.response.PrepAreaResponse;
 import com.bf.kitchen.entity.KitchenTicket;
 import com.bf.kitchen.entity.KitchenTicketItem;
@@ -134,6 +135,24 @@ class Us31PrintingAndPrintersIntegrationTest {
         // Deleting a printer referenced as fallback is blocked
         assertThatThrownBy(() -> branchPrinterService.deletePrinter(branchId, fallback58.getId()))
                 .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void sendsKitchenTicketToSelectedStationPrinter() {
+        branchPrinterService.createPrinter(branchId, new CreateBranchPrinterRequest(
+                "Máy in mặc định", PrinterRole.KITCHEN, null, PrinterConnectionType.LAN,
+                "192.168.1.110", 9100, null, PaperWidth.MM_80, PrinterProtocol.ESC_POS, false, 1, null, false));
+        var selected = branchPrinterService.createPrinter(branchId, new CreateBranchPrinterRequest(
+                "Máy in quầy bar", PrinterRole.BAR, null, PrinterConnectionType.LAN,
+                "192.168.1.111", 9100, null, PaperWidth.MM_80, PrinterProtocol.ESC_POS, false, 1, null, false));
+        var request = new UpdatePrepAreaRequest(null, null, null, null, null, null, null, null, null,
+                selected.getId(), false);
+
+        assertThat(prepAreaService.updatePrepArea(barArea.getId(), request, branchId).printerId())
+                .isEqualTo(selected.getId());
+        KitchenTicket ticket = saveBarTicketWithDrinks();
+        var job = printJobService.createKitchenTicketPrintJob(branchId, ticket.getId(), null, null, actorId, "Cashier");
+        assertThat(job.getPrinterId()).isEqualTo(selected.getId());
     }
 
     @Test
@@ -336,10 +355,14 @@ class Us31PrintingAndPrintersIntegrationTest {
     }
 
     private boolean endsWith(byte[] data, byte[] suffix) {
-        if (data.length < suffix.length) return false;
+        if (data.length < suffix.length) {
+            return false;
+        }
         int offset = data.length - suffix.length;
         for (int i = 0; i < suffix.length; i++) {
-            if (data[offset + i] != suffix[i]) return false;
+            if (data[offset + i] != suffix[i]) {
+                return false;
+            }
         }
         return true;
     }

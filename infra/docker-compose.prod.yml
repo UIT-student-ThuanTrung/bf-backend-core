@@ -27,6 +27,7 @@ volumes:
   postgres_prod_data:
   redis_prod_data:
   rabbitmq_prod_data:
+  access_verify_registry:
 
 services:
   # ============================================================================
@@ -67,6 +68,11 @@ services:
       SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
       VIETQR_AUTH_INTERNAL_SECRET: ${VIETQR_AUTH_INTERNAL_SECRET:-}
       VIETQR_CALLBACK_FORWARD_SECRET: ${VIETQR_CALLBACK_FORWARD_SECRET:-}
+      ACCESS_VERIFY_URI: ${ACCESS_VERIFY_URI:-}
+      ACCESS_VERIFY_CREDENTIAL: ${GATEWAY_ACCESS_VERIFY_CREDENTIAL:-}
+      JAVA_TOOL_OPTIONS: ${ACCESS_VERIFY_JAVA_TOOL_OPTIONS:-}
+    volumes:
+      - ./secrets/access-verify-client:/app/access-verify-client:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/actuator/health | grep -q UP"]
       interval: 15s
@@ -132,8 +138,14 @@ services:
       AUTH_VIETQR_USERNAME: ${AUTH_VIETQR_USERNAME:-}
       AUTH_VIETQR_PASSWORD: ${AUTH_VIETQR_PASSWORD:-}
       SPRING_CONFIG_IMPORT: optional:file:/app/keys/sepay.yml
+      ACCESS_VERIFY_GRANTS_FILE: /app/access-verify/grants.json
+      ACCESS_VERIFY_ENVIRONMENT: prod
+      ACCESS_VERIFY_TLS_ENABLED: ${ACCESS_VERIFY_TLS_ENABLED:-false}
+      ACCESS_VERIFY_TLS_CERTIFICATE: /app/keys/access-verify/auth-service.pem
+      ACCESS_VERIFY_TLS_PRIVATE_KEY: /app/keys/access-verify/auth-service.key
     volumes:
       - ./secrets:/app/keys:ro
+      - access_verify_registry:/app/access-verify:ro
     healthcheck:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 8083"]
       interval: 15s
@@ -147,6 +159,18 @@ services:
         condition: service_healthy
     networks:
       - bf-prod-internal
+
+  access-verify-registry:
+    image: alpine:3.20
+    profiles: ["access-verify"]
+    restart: unless-stopped
+    network_mode: none
+    logging: *default-logging
+    entrypoint: ["/bin/sh", "/app/publish-grants.sh"]
+    volumes:
+      - ./publish-access-verify-grants.sh:/app/publish-grants.sh:ro
+      - ./secrets/access-verify/grants-source.json:/app/grants-source.json:ro
+      - access_verify_registry:/app/access-verify
 
   catalog-service:
     image: ${IMAGE_REGISTRY:-ghcr.io}/${IMAGE_NAMESPACE:-bf-core}/bf-catalog-service:${IMAGE_TAG:-latest}

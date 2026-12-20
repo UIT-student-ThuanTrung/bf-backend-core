@@ -111,7 +111,8 @@ class PaymentSettingsHttpIntegrationTest {
         jdbc.execute("DROP TABLE branch_payment_settings");
         new ResourceDatabasePopulator(
                 new ClassPathResource("db/migration/V18__branch_payment_settings.sql"),
-                new ClassPathResource("db/migration/V19__vietqr_verification.sql"))
+                new ClassPathResource("db/migration/V19__vietqr_verification.sql"),
+                new ClassPathResource("db/migration/V31__vietqr_verification_amount.sql"))
                 .execute(dataSource);
     }
 
@@ -201,9 +202,16 @@ class PaymentSettingsHttpIntegrationTest {
         when(callbackPasswords.require(tenant, branch)).thenReturn(callbackPassword);
 
         var firstSession = vietQr.startVerification(tenant, branch, owner);
-        assertThat(firstSession.amount()).isEqualTo(1000);
+        assertThat(firstSession.amount()).isEqualTo(2_000);
         String generatedSecret = ciphertext(tenant, branch);
         assertThat(generatedSecret).startsWith("v1.");
+        jdbc.update("""
+                UPDATE branch_payment_settings SET viet_qr_verification_amount = NULL
+                WHERE tenant_id = ? AND branch_id = ?
+                """, tenant, branch);
+        vietQr.confirmVerification(tenant, branch, new VietQrTransfer(
+                firstSession.reference(), ACCOUNT, 1_000L, "C", "legacy-1", "legacy-bank-1",
+                Instant.now().toEpochMilli()));
 
         var session = vietQr.startVerification(tenant, branch, owner);
         assertThat(ciphertext(tenant, branch)).isEqualTo(generatedSecret);
@@ -222,7 +230,7 @@ class PaymentSettingsHttpIntegrationTest {
                 .isInstanceOf(ResponseStatusException.class);
         long now = Instant.now().toEpochMilli();
         assertThatThrownBy(() -> vietQr.confirmVerification(tenant, branch,
-                new VietQrTransfer(session.reference(), ACCOUNT, session.amount() - 1, "C", "VT1", "B1", now)))
+                new VietQrTransfer(session.reference(), ACCOUNT, 1_000L, "C", "VT1", "B1", now)))
                 .isInstanceOf(ResponseStatusException.class);
         var transfer = new VietQrTransfer(session.reference(), ACCOUNT, session.amount(), "C", "VT1", "B1", now);
         org.mockito.Mockito.clearInvocations(sqlScope);

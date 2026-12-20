@@ -3,12 +3,15 @@ package com.bf.kitchen.service.impl;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
+import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.common.security.BranchSecurityResolver;
 import com.bf.kitchen.dto.request.CreatePrepAreaRequest;
 import com.bf.kitchen.dto.request.UpdatePrepAreaRequest;
 import com.bf.kitchen.dto.response.PrepAreaResponse;
 import com.bf.kitchen.entity.PrepArea;
 import com.bf.kitchen.mapper.PrepAreaMapper;
+import com.bf.kitchen.print.enums.PrinterRole;
+import com.bf.kitchen.print.repository.BranchPrinterRepository;
 import com.bf.kitchen.repository.PrepAreaRepository;
 import com.bf.kitchen.service.PrepAreaService;
 import lombok.RequiredArgsConstructor;
@@ -27,6 +30,8 @@ public class PrepAreaServiceImpl implements PrepAreaService {
 
     private final PrepAreaRepository prepAreaRepository;
     private final PrepAreaMapper prepAreaMapper;
+
+    private final BranchPrinterRepository printerRepository;
 
     @Autowired(required = false)
     private KitchenCodeGenerator codeGenerator;
@@ -84,6 +89,9 @@ public class PrepAreaServiceImpl implements PrepAreaService {
                 .isActive(true)
                 .sortOrder(request.sortOrder() != null ? request.sortOrder() : 0)
                 .build();
+        if (request.printerId() != null) {
+            assignPrinter(prepArea, request.printerId(), effectiveBranchId);
+        }
 
         PrepArea saved = prepAreaRepository.save(prepArea);
         log.info("Created prep area '{}' ({}) in branch {}, isDefault: {}",
@@ -110,14 +118,26 @@ public class PrepAreaServiceImpl implements PrepAreaService {
         if (request.areaName() != null && !request.areaName().isBlank()) {
             area.setAreaName(request.areaName().trim());
         }
-        if (request.printerName() != null) {
-            area.setPrinterName(request.printerName().trim());
-        }
-        if (request.printerIp() != null) {
-            area.setPrinterIp(request.printerIp().trim());
-        }
-        if (request.printerPort() != null) {
-            area.setPrinterPort(request.printerPort());
+        if (Boolean.TRUE.equals(request.clearPrinter())) {
+            if (request.printerId() != null) {
+                throw new BadRequestException("Choose a printer or clear the assignment");
+            }
+            area.setPrinterId(null);
+            area.setPrinterName(null);
+            area.setPrinterIp(null);
+            area.setPrinterPort(null);
+        } else if (request.printerId() != null) {
+            assignPrinter(area, request.printerId(), effectiveBranchId);
+        } else if (area.getPrinterId() == null) {
+            if (request.printerName() != null) {
+                area.setPrinterName(request.printerName().trim());
+            }
+            if (request.printerIp() != null) {
+                area.setPrinterIp(request.printerIp().trim());
+            }
+            if (request.printerPort() != null) {
+                area.setPrinterPort(request.printerPort());
+            }
         }
         if (request.kdsDeviceId() != null) {
             area.setKdsDeviceId(request.kdsDeviceId());
@@ -145,6 +165,19 @@ public class PrepAreaServiceImpl implements PrepAreaService {
         log.info("Updated prep area '{}' ({}) in branch {}", updated.getAreaName(), updated.getAreaCode(), effectiveBranchId);
 
         return prepAreaMapper.toResponse(updated);
+    }
+
+    private void assignPrinter(PrepArea area, UUID printerId, UUID branchId) {
+        var printer = printerRepository.findByIdAndTenantIdAndBranchIdAndActiveTrue(
+                        printerId, TenantContextHolder.requireTenantId(), branchId)
+                .orElseThrow(() -> new BadRequestException("Máy in chưa hoạt động trong chi nhánh này"));
+        if (printer.getRole() != PrinterRole.KITCHEN && printer.getRole() != PrinterRole.BAR) {
+            throw new BadRequestException("Chỉ có thể gán máy in Bếp hoặc Bar cho trạm chế biến");
+        }
+        area.setPrinterId(printer.getId());
+        area.setPrinterName(printer.getName());
+        area.setPrinterIp(printer.getIpAddress());
+        area.setPrinterPort(printer.getPort());
     }
 
     @Override

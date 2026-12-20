@@ -82,3 +82,7 @@ bf:
     grants-file: ${ACCESS_VERIFY_GRANTS_FILE:}
     environment: ${ACCESS_VERIFY_ENVIRONMENT:}
     allow-loopback-http: false
+    tls:
+      enabled: ${ACCESS_VERIFY_TLS_ENABLED:false}
+      certificate: ${ACCESS_VERIFY_TLS_CERTIFICATE:}
+      private-key: ${ACCESS_VERIFY_TLS_PRIVATE_KEY:}

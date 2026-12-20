@@ -1,8 +1,23 @@
 package com.bf.kitchen.entity;
 
 import com.bf.common.multitenancy.BaseBranchEntity;
-import jakarta.persistence.*;
-import lombok.*;
+import jakarta.persistence.CascadeType;
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.OneToMany;
+import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.EqualsAndHashCode;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 import org.hibernate.annotations.CreationTimestamp;
 import org.hibernate.annotations.UpdateTimestamp;
@@ -16,7 +31,8 @@ import java.util.UUID;
 @Table(
         name = "prep_areas",
         uniqueConstraints = {
-                @UniqueConstraint(name = "uk_prep_area_tenant_branch_code", columnNames = {"tenant_id", "branch_id", "area_code"})
+                @UniqueConstraint(name = "uk_prep_area_tenant_branch_code",
+                        columnNames = {"tenant_id", "branch_id", "area_code"})
         }
 )
 @Getter
@@ -40,6 +56,9 @@ public class PrepArea extends BaseBranchEntity {
 
     @Column(name = "printer_name", length = 60)
     private String printerName;
+
+    @Column(name = "printer_id")
+    private UUID printerId;
 
     @Column(name = "printer_ip", length = 45)
     private String printerIp;
