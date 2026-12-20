@@ -16,3 +16,15 @@ spring:
 cashflow:
   inventory-secret: ${CASHFLOW_INVENTORY_SECRET:}
   order-secret: ${CASHFLOW_ORDER_SECRET:cashflow-internal-secret}
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+services:
+  auth:
+    url: https://localhost:28083
+  order:
+    url: https://localhost:28082
+  inventory:
+    url: https://localhost:28089
