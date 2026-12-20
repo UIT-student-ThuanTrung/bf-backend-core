@@ -11,10 +11,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.bf.auth.controller.ReceiptApprovalController;
+import com.bf.auth.device.PosDeviceApi;
+import com.bf.auth.device.PosDeviceStore;
 import com.bf.auth.dto.response.ReceiptApproverPage.ReceiptApprover;
 import com.bf.auth.entity.User;
 import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.exception.GlobalExceptionHandler;
+import com.bf.auth.exception.IdentityOperationException;
 import com.bf.auth.exception.ReceiptApprovalUnavailableException;
 import com.bf.auth.repository.ReceiptApproverRepository;
 import com.bf.auth.repository.UserRepository;
@@ -690,6 +693,29 @@ class ReceiptApprovalPostgresTest {
                         + ".branches(id,tenant_id,branch_code,name) values (?,?,'A','Review')",
                 branch,
                 tenant);
+    }
+
+    @Test
+    void standaloneApprovalScopeValidatesActorWithTransactionLocalIsolation() {
+        shiftActor("MANAGER");
+        adminJdbc.update("update " + schema + ".users set branch_id=? where id=?", branch, manager);
+        var proxy = new ProxyFactory(new PosDeviceStore(jdbc));
+        proxy.setProxyTargetClass(true);
+        proxy.addAdvice(
+                new TransactionInterceptor(
+                        new DataSourceTransactionManager(runtime),
+                        new AnnotationTransactionAttributeSource()));
+        var store = (PosDeviceStore) proxy.getProxy();
+        var valid = new PosDeviceApi.Scope(
+                manager, tenant, branch, "MANAGER", "a".repeat(64), Instant.now().plusSeconds(60), "");
+        store.prepare(valid);
+        assertThat(jdbc.queryForObject(
+                "select count(*) from branches where id=?", Integer.class, branch)).isZero();
+        var foreign = new PosDeviceApi.Scope(
+                manager, UUID.randomUUID(), branch, "MANAGER", valid.key(), valid.expiry(), "");
+        assertThatThrownBy(() -> store.prepare(foreign))
+                .isInstanceOfSatisfying(IdentityOperationException.class,
+                        error -> assertThat(error.reason()).isEqualTo("POS_DEVICE_SCOPE_FORBIDDEN"));
     }
 
     private Decision verifyItem(UUID caller, String pin) {
