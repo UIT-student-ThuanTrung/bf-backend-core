@@ -11,6 +11,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
+import java.util.UUID;
+
 /** At-least-once HTTP transport. Never runs while a stock transaction is holding locks. */
 @Service
 public class ReceiptOutboxDispatcher {
@@ -31,11 +33,21 @@ public class ReceiptOutboxDispatcher {
     }
 
     public int dispatch(InventoryIdentity who) {
+        return dispatch(who, null);
+    }
+
+    public void sendPayment(InventoryIdentity who, UUID payment) {
+        if (payment != null && !secret.isBlank()) {
+            dispatch(new InventoryIdentity(who.tenantId(), who.branchId(), null, "INVENTORY_RELAY"), payment);
+        }
+    }
+
+    private int dispatch(InventoryIdentity who, UUID payment) {
         if (secret.isBlank()) {
             throw new InventoryException(503, "Cashflow transport credential is not configured");
         }
         int delivered = 0;
-        for (var event : outbox.pending(who)) {
+        for (var event : outbox.pending(who, payment)) {
             boolean success;
             try {
                 var response =

@@ -132,4 +132,10 @@ public class StaffController {
         staffService.control(staffId, input);
         return ResponseEntity.ok(ApiResponse.success(null, "Đã cập nhật tài khoản nhân viên."));
     }
+
+    @PreAuthorize("hasAnyRole('CASHIER', 'WAITER', 'STOREKEEPER')")
+    @GetMapping("/branch-names")
+    public ResponseEntity<ApiResponse<List<StaffService.StaffDisplay>>> branchNames() {
+        return ResponseEntity.ok(ApiResponse.success(staffService.branchNames()));
+    }
 }
