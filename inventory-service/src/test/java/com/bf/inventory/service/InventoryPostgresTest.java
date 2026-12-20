@@ -2170,6 +2170,7 @@ class InventoryPostgresTest {
         assertThat(listed.branchId()).isEqualTo(owner.branchId());
         assertThat(card.totalElements()).isEqualTo(1);
         assertThat(card.content().getFirst().refId()).isEqualTo(receipt.receiptId());
+        assertThat(card.content().getFirst().sourceDocumentId()).isEqualTo(receipt.receiptId());
         assertThat(card.content().getFirst().balanceAfter()).isEqualByComparingTo("3");
         var otherBranch =
                 new InventoryIdentity(owner.tenantId(), UUID.randomUUID(), owner.userId(), "OWNER");
