@@ -4,6 +4,7 @@ import com.bf.common.dto.ApiResponse;
 import com.bf.inventory.api.InventoryModels.Ingredient;
 import com.bf.inventory.security.InventoryIdentity;
 import com.bf.inventory.service.IngredientLookupService;
+import com.bf.inventory.service.IngredientLookupService.UsageIngredient;
 import com.bf.inventory.service.ReceiptAttachmentService;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -88,6 +89,13 @@ public class ReceiptAttachmentController {
             @Valid @RequestBody Barcode input) {
         lookup.barcode(who, id, input.barcode());
         return ApiResponse.success(null);
+    }
+
+    @GetMapping("/ingredients/pos-usage")
+    @Operation(summary = "US-29 Active ingredient codes, names and units for recording actual usage")
+    public ApiResponse<List<UsageIngredient>> usage(
+            @AuthenticationPrincipal InventoryIdentity who, @RequestParam String q) {
+        return ApiResponse.success(lookup.usage(who, q));
     }
 
     @GetMapping("/ingredients/lookup")
