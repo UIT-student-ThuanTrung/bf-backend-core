@@ -57,11 +57,17 @@ public class ReceiptOutbox {
     }
 
     public List<Expense> pending(InventoryIdentity who) {
+        return pending(who, null);
+    }
+
+    public List<Expense> pending(InventoryIdentity who, UUID payment) {
         scope(who);
         return repository
                 .jdbc()
                 .query(
-                        "select * from inventory_receipt_outbox where tenant_id=? and branch_id=?"
+                        "select *,coalesce(receipt_id,payment_id) document_id from inventory_receipt_outbox"
+                            + " where tenant_id=? and branch_id=?"
+                            + " and (cast(? as uuid) is null or payment_id=?)"
                             + " and status='PENDING' and next_attempt_at<=CURRENT_TIMESTAMP order"
                             + " by created_at,event_id limit 100",
                         (r, n) ->
@@ -70,12 +76,12 @@ public class ReceiptOutbox {
                                         r.getObject("event_id", UUID.class),
                                         who.tenantId(),
                                         who.branchId(),
-                                        r.getObject("receipt_id", UUID.class),
+                                        r.getObject("document_id", UUID.class),
                                         r.getString("fund"),
                                         r.getBigDecimal("amount"),
                                         r.getObject("shift_id", UUID.class)),
                         who.tenantId(),
-                        who.branchId());
+                        who.branchId(), payment, payment);
     }
 
     public List<EventStatus> events(InventoryIdentity who, String status) {
@@ -86,12 +92,13 @@ public class ReceiptOutbox {
         return repository
                 .jdbc()
                 .query(
-                        "select * from inventory_receipt_outbox where tenant_id=? and branch_id=?"
+                        "select *,coalesce(receipt_id,payment_id) document_id from inventory_receipt_outbox"
+                            + " where tenant_id=? and branch_id=?"
                             + " and status=? order by created_at,event_id limit 100",
                         (r, n) ->
                                 new EventStatus(
                                         r.getObject("event_id", UUID.class),
-                                        r.getObject("receipt_id", UUID.class),
+                                        r.getObject("document_id", UUID.class),
                                         r.getString("status"),
                                         r.getInt("attempts"),
                                         r.getTimestamp("next_attempt_at").toInstant()),

@@ -65,6 +65,24 @@ public class StaffServiceImpl implements StaffService {
                 ? encoded.substring(TEMPORARY.length()) : encoded;
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public List<StaffDisplay> branchNames() {
+        UUID tenant = TenantContextHolder.requireTenantId();
+        UUID branch = TenantContextHolder.getBranchId();
+        if (branch == null) {
+            throw new AccessDeniedException("Branch required");
+        }
+        return userRepository
+                .findAllByTenantIdAndBranchIdAndRoleCodeInOrderByCreatedAtDesc(
+                        tenant, branch, STAFF_LOGIN_ROLES)
+                .stream()
+                .filter(user -> tenant.equals(user.getTenantId()) && branch.equals(user.getBranchId()))
+                .filter(user -> user.getFullName() != null && !user.getFullName().isBlank())
+                .map(user -> new StaffDisplay(user.getId(), user.getFullName()))
+                .toList();
+    }
+
     private static final Set<String> STAFF_LOGIN_ROLES =
             Set.of("CASHIER", "WAITER", "KITCHEN", "STOREKEEPER", "MANAGER");
 

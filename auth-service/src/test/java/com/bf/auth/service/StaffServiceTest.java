@@ -554,4 +554,18 @@ class StaffServiceTest {
         Mockito.verify(sessions).issue(staff, sampleTenantId);
         Mockito.verify(sessions).recordPinChange(sampleTenantId, sampleUserId);
     }
+
+    @Test
+    void displayNamesRequireBranchAndOnlyExposeLocalEmployees() {
+        assertThatThrownBy(staffService::branchNames).isInstanceOf(AccessDeniedException.class);
+        UUID branch = UUID.randomUUID();
+        TenantContextHolder.setBranchId(branch);
+        var local = User.builder().tenantId(sampleTenantId).branchId(branch)
+                .id(sampleUserId).fullName("An").build();
+        var other = User.builder().tenantId(sampleTenantId).branchId(UUID.randomUUID())
+                .id(UUID.randomUUID()).fullName("Other").build();
+        when(userRepository.findAllByTenantIdAndBranchIdAndRoleCodeInOrderByCreatedAtDesc(
+                eq(sampleTenantId), eq(branch), any())).thenReturn(List.of(local, other));
+        assertThat(staffService.branchNames()).extracting("fullName").containsExactly("An");
+    }
 }

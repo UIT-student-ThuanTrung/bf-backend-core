@@ -13,6 +13,10 @@ import java.util.UUID;
 
 public interface StaffService {
 
+    record StaffDisplay(UUID userId, String fullName) {}
+
+    List<StaffDisplay> branchNames();
+
     List<StaffResponse> listStaffs();
 
     StaffResponse createStaff(CreateStaffRequest request);

@@ -35,6 +35,7 @@ import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -215,6 +216,118 @@ public class PurchaseService {
                                 size,
                                 (long) page * size);
         return new Page<>(rows, page, size, count, (count + size - 1) / size);
+    }
+
+    public record Settlement(UUID requestId, BigDecimal amount, String fund, UUID shiftId) {}
+
+    public record SupplierPayment(
+            UUID paymentId, UUID requestId, UUID supplierId, UUID actorId, BigDecimal amount,
+            String fund, UUID shiftId, String status, Instant createdAt) {}
+
+    private void paymentScope(InventoryIdentity who) {
+        scope(who);
+        if (who.userId() == null || !Set.of("OWNER", "STOREKEEPER").contains(who.role())) {
+            throw new InventoryException(403, "Supplier payment permission required");
+        }
+    }
+
+    public List<SupplierPayment> payments(InventoryIdentity who, UUID supplierId) {
+        paymentScope(who);
+        return findPayments(who, supplierId, null);
+    }
+
+    private List<SupplierPayment> findPayments(InventoryIdentity who, UUID supplier, UUID request) {
+        return purchases.jdbc().query(
+                """
+                SELECT p.*,o.amount,o.fund,o.shift_id,o.status,o.created_at
+                FROM inventory_supplier_payments p JOIN inventory_receipt_outbox o
+                  USING (tenant_id,branch_id,payment_id)
+                WHERE p.tenant_id=? AND p.branch_id=?
+                """ + (request == null ? " AND p.supplier_id=? ORDER BY o.created_at DESC LIMIT 50"
+                        : " AND p.request_id=?"),
+                (r, n) -> new SupplierPayment(
+                        r.getObject("payment_id", UUID.class), r.getObject("request_id", UUID.class),
+                        r.getObject("supplier_id", UUID.class), r.getObject("actor_id", UUID.class),
+                        r.getBigDecimal("amount"), r.getString("fund"), r.getObject("shift_id", UUID.class),
+                        r.getString("status"), r.getTimestamp("created_at").toInstant()),
+                who.tenantId(), who.branchId(), request == null ? supplier : request);
+    }
+
+    public SupplierPayment settle(InventoryIdentity who, UUID supplier, Settlement input) {
+        paymentScope(who);
+        if (input == null || input.requestId() == null || input.amount() == null
+                || input.amount().signum() <= 0 || input.amount().stripTrailingZeros().scale() > 0
+                || input.amount().compareTo(BigDecimal.TEN.pow(14)) >= 0
+                || input.fund() == null || !Set.of("BANK", "CASH").contains(input.fund())) {
+            throw new InventoryException(400, "Invalid payment");
+        }
+        inventory.lockBranch(who);
+        var prior = findPayments(who, null, input.requestId());
+        if (!prior.isEmpty()) {
+            var old = prior.getFirst();
+            if (!old.supplierId().equals(supplier) || !old.actorId().equals(who.userId())
+                    || !old.fund().equals(input.fund()) || old.amount().compareTo(input.amount()) != 0
+                    || !Objects.equals(old.shiftId(), input.shiftId())) {
+                throw new InventoryException(409, "Payment differs from original request");
+            }
+            return old;
+        }
+        if (debt(who, supplier).payableBalance().compareTo(input.amount()) < 0) {
+            throw new InventoryException(409, "Số tiền vượt dư nợ hiện tại. Hãy tải lại công nợ.");
+        }
+        var sql = purchases.jdbc();
+        ReceiptDrawers.requireSelection(sql, who, input.shiftId(), "CASH".equals(input.fund()));
+        UUID payment = UUID.randomUUID();
+        sql.update(
+                """
+                INSERT INTO inventory_supplier_payments
+                (payment_id,tenant_id,branch_id,supplier_id,actor_id,request_id) VALUES (?,?,?,?,?,?)
+                """, payment, who.tenantId(), who.branchId(), supplier, who.userId(), input.requestId());
+        allocate(who, supplier, payment, input.amount());
+        sql.update(
+                """
+                INSERT INTO inventory_receipt_outbox
+                (event_id,tenant_id,branch_id,payment_id,fund,amount,shift_id) VALUES (?,?,?,?,?,?,?)
+                """, UUID.randomUUID(), who.tenantId(), who.branchId(), payment,
+                input.fund(), input.amount(), input.shiftId());
+        return findPayments(who, null, input.requestId()).getFirst();
+    }
+
+    private record Due(UUID receipt, BigDecimal amount) {}
+
+    private void allocate(InventoryIdentity who, UUID supplier, UUID payment, BigDecimal amount) {
+        var sql = purchases.jdbc();
+        var rows = sql.query(
+                """
+                SELECT receipt_id,amount-settled_amount FROM inventory_supplier_debts d
+                WHERE tenant_id=? AND branch_id=? AND supplier_id=? AND amount>settled_amount
+                AND NOT EXISTS (SELECT 1 FROM inventory_debt_adjustments a
+                    WHERE a.tenant_id=d.tenant_id AND a.branch_id=d.branch_id AND a.receipt_id=d.receipt_id)
+                ORDER BY created_at,receipt_id FOR UPDATE
+                """, (r, n) -> new Due(r.getObject(1, UUID.class), r.getBigDecimal(2)),
+                who.tenantId(), who.branchId(), supplier);
+        BigDecimal remaining = amount;
+        for (var row : rows) {
+            BigDecimal applied = remaining.min(row.amount());
+            int changed = sql.update(
+                    """
+                    UPDATE inventory_supplier_debts SET settled_amount=settled_amount+?
+                    WHERE tenant_id=? AND branch_id=? AND supplier_id=? AND receipt_id=?
+                    """, applied, who.tenantId(), who.branchId(), supplier, row.receipt());
+            if (changed != 1) {
+                throw new InventoryException(409, "Debt changed");
+            }
+            sql.update(
+                    """
+                    INSERT INTO inventory_payment_allocations
+                    (tenant_id,branch_id,payment_id,receipt_id,amount) VALUES (?,?,?,?,?)
+                    """, who.tenantId(), who.branchId(), payment, row.receipt(), applied);
+            remaining = remaining.subtract(applied);
+            if (remaining.signum() == 0) {
+                return;
+            }
+        }
+        throw new InventoryException(409, "Debt reconciliation required");
     }
 
     public record SupplierDebt(UUID supplierId, UUID branchId, BigDecimal payableBalance) {}
