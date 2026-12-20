@@ -11,6 +11,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
@@ -31,7 +33,7 @@ class KdsScreenOpenApiTest {
                             HttpResponse.BodyHandlers.ofString());
             assertThat(response.statusCode()).isEqualTo(200);
             assertThat(response.body()).contains("/api/v1/kitchen/kds-screens");
-            java.nio.file.Files.writeString(java.nio.file.Path.of("build/device-openapi.json"), response.body());
+            Files.writeString(Path.of("build/device-openapi.json"), response.body());
         }
     }
 }

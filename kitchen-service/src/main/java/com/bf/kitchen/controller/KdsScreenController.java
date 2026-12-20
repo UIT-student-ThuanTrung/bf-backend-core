@@ -30,6 +30,7 @@ public class KdsScreenController {
     }
 
     public record RegisterScreen(String displayName, UUID branchId) {}
+
     public record KdsScreen(UUID id, UUID tenantId, UUID branchId, String displayName) {}
 
     @GetMapping
