@@ -32,6 +32,8 @@ public class AccessRevocationFilter extends OncePerRequestFilter {
     private static final PathPatternParser ROUTES = PathPatternParser.defaultInstance;
     private static final PathPattern API = ROUTES.parse("/api/**");
     private static final PathPattern LOGOUT = ROUTES.parse("/api/v1/auth/logout");
+    private static final PathPattern REFRESH = ROUTES.parse("/api/v1/auth/refresh");
+    private static final PathPattern STAFF_REFRESH = ROUTES.parse("/api/v1/auth/staffs/refresh");
     private static final PathPattern RECEIPT_LOOKUP =
             ROUTES.parse("/api/v1/auth/receipt-approvals/{id:[a-fA-F0-9-]{36}}");
     private static final List<PathPattern> PUBLIC_PATHS =
@@ -40,7 +42,6 @@ public class AccessRevocationFilter extends OncePerRequestFilter {
                             "/api/v1/platform/auth/**",
                             "/api/v1/auth/login",
                             "/api/v1/auth/staffs/login",
-                            "/api/v1/auth/staffs/refresh",
                             "/api/v1/auth/tenants/resolve",
                             "/api/v1/auth/reset-password",
                             "/api/v1/auth/reset-password/validate",
@@ -87,6 +88,7 @@ public class AccessRevocationFilter extends OncePerRequestFilter {
         return API.matches(path)
                 && !"OPTIONS".equals(method)
                 && !("POST".equals(method) && (LOGOUT.matches(path)
+                        || REFRESH.matches(path) || STAFF_REFRESH.matches(path)
                         || PUBLIC_OWNER_MFA_POSTS.stream().anyMatch(pattern -> pattern.matches(path))))
                 && PUBLIC_PATHS.stream().noneMatch(pattern -> pattern.matches(path));
     }
