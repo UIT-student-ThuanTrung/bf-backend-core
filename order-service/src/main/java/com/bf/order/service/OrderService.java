@@ -1584,6 +1584,9 @@ public class OrderService {
     private Result commit(
             Stored prepared, int expectedVersion, String key, String hash, Order.Batch batch,
             DiscountApprovals.Grant approval) {
+        // Resolve once before the write transaction. A replay uses the stored event.
+        String tableName = batch != null && prepared.order().tableId() != null
+                ? dependencies.kitchenTableName(prepared.order().tableId()) : null;
         return transactions.write(
                 sql -> {
                     lockKey(sql, key);
@@ -1632,7 +1635,7 @@ public class OrderService {
                                                                                             .orderItemId()))
                                                             .toList(),
                                                     prepared.order().tableId(),
-                                                    orderCode);
+                                                    orderCode, tableName);
                                     Object payload =
                                             prepared.order().orderType() == Order.Type.DINE_IN
                                                     ? legacy
@@ -1724,7 +1727,8 @@ public class OrderService {
             List<Order.Part> parts,
             List<Order.Item> items,
             UUID tableId,
-            String orderCode) {
+            String orderCode,
+            String tableName) {
         public KitchenEvent(
                 UUID eventId,
                 UUID orderId,
@@ -1734,7 +1738,7 @@ public class OrderService {
                 Instant committedAt,
                 List<Order.Part> parts,
                 List<Order.Item> items) {
-            this(eventId, orderId, batchId, ticketId, prepAreaId, committedAt, parts, items, null, null);
+            this(eventId, orderId, batchId, ticketId, prepAreaId, committedAt, parts, items, null, null, null);
         }
     }
 

@@ -51,7 +51,14 @@ public class SalesQuoteSelectionService {
             BigDecimal vatRate,
             UUID prepAreaId,
             Instant productUpdatedAt,
-            List<Option> options) {
+            List<Option> options,
+            String productName,
+            String variantName) {
+        public Selection(UUID variantId, UUID productId, UUID categoryId, BigDecimal basePrice,
+                         BigDecimal vatRate, UUID prepAreaId, Instant productUpdatedAt, List<Option> options) {
+            this(variantId, productId, categoryId, basePrice, vatRate, prepAreaId, productUpdatedAt, options, null, null);
+        }
+
         public Selection {
             options = List.copyOf(options);
         }
@@ -161,7 +168,7 @@ public class SalesQuoteSelectionService {
                 product.getVatRate(),
                 product.getPrepAreaId(),
                 product.getUpdatedAt(),
-                options);
+                options, product.getProductName(), variant.getSizeName());
     }
 
     Map<UUID, OptionGroup> activeGroups(UUID tenant, UUID product) {

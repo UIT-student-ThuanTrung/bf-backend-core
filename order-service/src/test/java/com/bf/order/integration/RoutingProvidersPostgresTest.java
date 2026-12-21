@@ -609,6 +609,8 @@ class RoutingProvidersPostgresTest {
                     } else if (exchange.getRequestURI().getPath().endsWith("table")) {
                         data =
                                 Map.of(
+                                        "tableName",
+                                        "Bàn 07",
                                         "tableId",
                                         body.path("tableId").asText(),
                                         "tenantId",
@@ -1674,7 +1676,9 @@ class RoutingProvidersPostgresTest {
             assertThat(view.path("items").get(0).path("orderItemId").asText()).isEqualTo(line);
         }
         assertThat(ticket.path("items").get(0).path("status").asText()).isEqualTo("DONE");
-        assertThat(ticket.path("items").get(0).path("productName").asText()).isNotBlank();
+        assertThat(ticket.path("items").get(0).path("productName").asText()).isEqualTo("Routing QA");
+        assertThat(ticket.path("items").get(0).path("variantName").asText()).isEqualTo("M");
+        assertThat(ticket.path("tableName").asText()).isEqualTo("Bàn 07");
         var configuration = kitchenCall("/waiter-push", null, "WAITER");
         assertThat(configuration.has("enabled")).isTrue();
         assertThat(configuration.has("privateKey")).isFalse();

@@ -29,6 +29,10 @@ public interface OrderDependencies {
 
     void verifyTable(UUID tableId);
 
+    default String kitchenTableName(UUID id) {
+        return null; // Older Table providers have no display name.
+    }
+
     default String transferTableName(UUID tableId, boolean vacant) {
         throw new OrderFailure(503, "TABLE_NAME_UNAVAILABLE");
     }

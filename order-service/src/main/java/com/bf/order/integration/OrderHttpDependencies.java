@@ -200,6 +200,11 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
         return table.tableName();
     }
 
+    @Override
+    public String kitchenTableName(UUID id) {
+        return tableAuthority(id).tableName();
+    }
+
     private TableAuthority tableAuthority(UUID id) {
         var table = call("table", "verify-table", Map.of("tableId", id), TableAuthority.class);
         var scope = OrderScopeContext.require();
@@ -287,7 +292,8 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                     route.prepAreaId(),
                     facts.revision(),
                     facts.verifiedAt(),
-                    facts.options());
+                    facts.options(),
+                    facts.productId(), facts.categoryId(), facts.productName(), facts.variantName());
         } catch (OrderFailure | IllegalArgumentException failure) {
             throw new OrderFailure(503, "INVALID_CATALOG_QUOTE");
         }
@@ -316,7 +322,9 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
             BigDecimal vatRate,
             String revision,
             Instant verifiedAt,
-            List<Order.Option> options) {
+            List<Order.Option> options,
+            String productName,
+            String variantName) {
     }
 
     private record RouteItem(UUID itemKey, UUID productId, UUID categoryId) {
