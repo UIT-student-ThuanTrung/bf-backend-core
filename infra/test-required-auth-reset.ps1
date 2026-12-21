@@ -89,10 +89,21 @@ function Invoke-AuthReset {
             GRADLE_OPTS=('-Dmaven.repo.local='+ (Join-Path $script:QaRepository 'build/qip-d02/m2'))}
         $tasks=@('auth-service:passwordResetProvidersPostgresTest')
         foreach($task in $tasks){
-            $result=Invoke-QaGradle $task $envs (Join-Path $output ($task.Replace(':','-')+'.log')) ([bool]$Online)
+            $taskLog = Join-Path $output ($task.Replace(':','-')+'.log')
+            $result=Invoke-QaGradle $task $envs $taskLog ([bool]$Online)
             $result.reports=@(Export-QaReports $task $result.startUtc $output $password)
             $ledger.tasks+= $result
-            if($result.exitCode -ne 0){throw ('Required reset task failed: '+$task)}
+            if ($result.exitCode -ne 0) {
+                # Report Gradle task and test names without printing exception messages or process output.
+                $failurePatterns = @(
+                    '^> Task :[\w-]+(?::[\w-]+)* FAILED\s*$',
+                    '^PasswordResetProvidersPostgresTest > [\w]+\(\) FAILED\s*$'
+                )
+                $failures = @(Select-String -LiteralPath $taskLog -Pattern $failurePatterns |
+                    Select-Object -First 12 -ExpandProperty Line)
+                $summary = if ($failures.Count) { $failures -join '; ' } else { 'No failed task or test name reported.' }
+                throw ('Required reset task failed (Gradle exit {0}): {1}; {2}' -f $result.exitCode, $task, $summary)
+            }
             & $PythonPath -B (Join-Path $script:QaRepository '.github/scripts/verify_auth_reset_results.py') --root $script:QaRepository --task $task --started $result.startUtc --run-id $run
             if($LASTEXITCODE -ne 0){throw 'Required reset XML manifest failed.'}
         }
