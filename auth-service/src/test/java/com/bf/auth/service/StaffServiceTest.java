@@ -28,6 +28,7 @@ import com.bf.auth.entity.enums.StaffRole;
 import com.bf.auth.entity.enums.TenantStatus;
 import com.bf.auth.entity.enums.UserStatus;
 import com.bf.auth.mapper.StaffMapper;
+import com.bf.auth.entity.Branch;
 import com.bf.auth.repository.BranchRepository;
 import com.bf.auth.repository.RoleRepository;
 import com.bf.auth.repository.TenantRepository;
@@ -94,6 +95,19 @@ class StaffServiceTest {
     private UUID sampleRoleId;
     private CreateStaffRequest createStaffRequest;
     private Tenant activeTenant;
+
+    @Test
+    void currentBranchUsesOnlyAuthenticatedScope() {
+        UUID id = UUID.randomUUID();
+        TenantContextHolder.setBranchId(id);
+        Branch branch = new Branch();
+        branch.setName("Bình Thạnh");
+        branch.setStatus("ACTIVE");
+        when(branchRepository.findByIdAndTenantId(id, sampleTenantId)).thenReturn(Optional.of(branch));
+        assertThat(staffService.currentBranch().name()).isEqualTo("Bình Thạnh");
+        TenantContextHolder.setTenantId(UUID.randomUUID());
+        assertThatThrownBy(() -> staffService.currentBranch()).isInstanceOf(AccessDeniedException.class);
+    }
 
     @BeforeEach
     void setUp() {

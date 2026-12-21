@@ -15,6 +15,10 @@ public interface StaffService {
 
     record StaffDisplay(UUID userId, String fullName) {}
 
+    record CurrentBranch(UUID branchId, String name) {}
+
+    CurrentBranch currentBranch();
+
     List<StaffDisplay> branchNames();
 
     List<StaffResponse> listStaffs();
