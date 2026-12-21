@@ -18,6 +18,10 @@ import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import com.bf.catalog.scheduler.BranchProductAvailabilityScheduler;
+import com.bf.catalog.service.MenuOptionsService;
+import com.bf.catalog.service.MenuOptionsService.Assignment;
+import com.bf.catalog.service.MenuOptionsService.Definition;
+import com.bf.catalog.service.MenuOptionsService.Item;
 import com.bf.common.multitenancy.TenantContextHolder;
 import com.bf.common.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
@@ -396,6 +400,51 @@ class EvidencePostgresTest {
                         ? HttpRequest.BodyPublishers.noBody()
                         : HttpRequest.BodyPublishers.ofString(body));
         return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void manageMenuOptions() throws Exception {
+        var options = app.getBean(MenuOptionsService.class);
+        var path = "/api/v1/products/option-groups";
+        var actor = UUID.randomUUID().toString();
+        for (String role : List.of("OWNER", "MANAGER", "CASHIER")) {
+            var response = call("GET", path, gatewaySecret, BRANCH, null,
+                    "X-User-Role", role, "X-User-Id", actor);
+            assertThat(response.statusCode()).as(role).isEqualTo(role.equals("CASHIER") ? 403 : 200);
+        }
+        // Grant only the menu writer privileges for this case, keeping the evidence fixture restricted.
+        String groups = schema + ".option_groups, " + schema + ".option_items";
+        root.execute("grant insert, update on " + groups + " to " + role);
+        root.execute("grant insert, delete on " + schema + ".product_option_groups to " + role);
+        root.execute("grant update (product_name) on " + schema + ".products to " + role);
+        try {
+            TenantContextHolder.setTenantId(TENANT);
+            var original = options.list().stream().filter(g -> g.products().contains(product))
+                    .map(MenuOptionsService.Group::id).toList();
+            var first = new Item(null, "Cream", 5000L, true);
+            UUID id = options.save(null, new Definition("Extra", 0, 1, List.of(first)));
+            var saved = options.list().stream().filter(g -> g.id().equals(id)).findFirst().orElseThrow();
+            var item = saved.items().get(0).id();
+            options.save(id, new Definition("Extra", 1, 1, List.of(new Item(item, "Cream", 7000L, true))));
+            options.assign(product, new Assignment(original, List.of(id)));
+            var updated = options.list().stream().filter(g -> g.id().equals(id)).findFirst().orElseThrow();
+            assertThat(updated.products()).containsExactly(product);
+            assertThat(updated.items().get(0).id()).isEqualTo(item);
+            assertThat(updated.items().get(0).price()).isEqualTo(7000L);
+            assertThatThrownBy(() -> options.assign(product, new Assignment(List.of(id), List.of(UUID.randomUUID()))))
+                    .isInstanceOf(RuntimeException.class);
+            TenantContextHolder.setTenantId(UUID.randomUUID());
+            assertThat(options.list()).isEmpty();
+            assertThatThrownBy(() -> options.assign(product, new Assignment(List.of(id), List.of())))
+                    .isInstanceOf(RuntimeException.class);
+            TenantContextHolder.setTenantId(TENANT);
+            options.assign(product, new Assignment(List.of(id), original));
+        } finally {
+            TenantContextHolder.clear();
+            root.execute("revoke insert, update on " + groups + " from " + role);
+            root.execute("revoke insert, delete on " + schema + ".product_option_groups from " + role);
+            root.execute("revoke update (product_name) on " + schema + ".products from " + role);
+        }
     }
 
     @Test
