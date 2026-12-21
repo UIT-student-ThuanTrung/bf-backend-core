@@ -71,6 +71,7 @@ TENANT PUT /api/v1/categories/{id}
 TENANT GET /api/v1/ingredients
 TENANT POST /api/v1/ingredients
 TENANT GET /api/v1/ingredients/lookup
+TENANT GET /api/v1/ingredients/pos-usage
 TENANT GET /api/v1/ingredients/{id}
 TENANT PATCH /api/v1/ingredients/{id}
 TENANT PUT /api/v1/ingredients/{id}/barcode

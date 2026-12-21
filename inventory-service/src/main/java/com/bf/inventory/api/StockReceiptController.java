@@ -14,6 +14,7 @@ import com.bf.inventory.api.PurchaseModels.SupplierInput;
 import com.bf.inventory.security.InventoryIdentity;
 import com.bf.inventory.service.PurchaseConfirmation;
 import com.bf.inventory.service.PurchaseService;
+import com.bf.inventory.service.ReceiptOutboxDispatcher;
 
 import io.swagger.v3.oas.annotations.headers.Header;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -42,7 +43,11 @@ public class StockReceiptController {
     private final PurchaseService service;
     private final PurchaseConfirmation confirmation;
 
-    public StockReceiptController(PurchaseService service, PurchaseConfirmation confirmation) {
+    private final ReceiptOutboxDispatcher dispatcher;
+
+    public StockReceiptController(
+            PurchaseService service, PurchaseConfirmation confirmation, ReceiptOutboxDispatcher dispatcher) {
+        this.dispatcher = dispatcher;
         this.service = service;
         this.confirmation = confirmation;
     }
@@ -60,6 +65,23 @@ public class StockReceiptController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "20") int size) {
         return ApiResponse.success(service.suppliers(who, page, size));
+    }
+
+    @GetMapping("/suppliers/{id}/payments")
+    public ApiResponse<List<PurchaseService.SupplierPayment>> supplierPayments(
+            @AuthenticationPrincipal InventoryIdentity who, @PathVariable UUID id) {
+        return ApiResponse.success(service.payments(who, id));
+    }
+
+    @PostMapping("/suppliers/{id}/payments")
+    public ApiResponse<PurchaseService.SupplierPayment> settleSupplier(
+            @AuthenticationPrincipal InventoryIdentity who,
+            @PathVariable UUID id,
+            @RequestBody PurchaseService.Settlement input) {
+        var payment = service.settle(who, id, input);
+        // The payment has committed. Only send its own durable event, never other branch work.
+        dispatcher.sendPayment(who, payment.paymentId());
+        return ApiResponse.success(payment);
     }
 
     @GetMapping("/suppliers/{id}/debt")

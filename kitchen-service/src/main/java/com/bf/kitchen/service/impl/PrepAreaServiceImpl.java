@@ -57,6 +57,7 @@ public class PrepAreaServiceImpl implements PrepAreaService {
     @Transactional
     public PrepAreaResponse createPrepArea(CreatePrepAreaRequest request, UUID branchId) {
         UUID effectiveBranchId = BranchSecurityResolver.resolveBranchId(branchId);
+        checkScreen(request.kdsDeviceId(), effectiveBranchId);
         String normalizedCode;
         if (request.areaCode() == null || request.areaCode().isBlank()) {
             normalizedCode = codeGenerator != null
@@ -140,6 +141,7 @@ public class PrepAreaServiceImpl implements PrepAreaService {
             }
         }
         if (request.kdsDeviceId() != null) {
+            checkScreen(request.kdsDeviceId(), effectiveBranchId);
             area.setKdsDeviceId(request.kdsDeviceId());
         }
         if (request.sortOrder() != null) {
@@ -165,6 +167,12 @@ public class PrepAreaServiceImpl implements PrepAreaService {
         log.info("Updated prep area '{}' ({}) in branch {}", updated.getAreaName(), updated.getAreaCode(), effectiveBranchId);
 
         return prepAreaMapper.toResponse(updated);
+    }
+
+    private void checkScreen(UUID id, UUID branch) {
+        if (id != null && id.version() == 8 && !prepAreaRepository.hasLocalScreen(TenantContextHolder.requireTenantId(), branch, id)) {
+            throw new BadRequestException("Unknown screen in this branch");
+        }
     }
 
     private void assignPrinter(PrepArea area, UUID printerId, UUID branchId) {

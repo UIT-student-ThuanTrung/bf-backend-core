@@ -2,6 +2,7 @@ package com.bf.auth.controller;
 
 import com.bf.auth.dto.request.AssignStaffBranchRequest;
 import com.bf.auth.dto.request.CreateStaffRequest;
+import com.bf.auth.dto.request.StaffControl;
 import com.bf.auth.dto.request.StaffLoginRequest;
 import com.bf.auth.dto.response.StaffLoginResponse;
 import com.bf.auth.dto.response.StaffResponse;
@@ -121,5 +122,20 @@ public class StaffController {
                         ? "Staff login unlocked"
                         : "Staff login is not currently locked";
         return ResponseEntity.ok(ApiResponse.success(response, message));
+    }
+
+    @Operation(summary = "Lock, restore or require PIN rotation for a staff account")
+    @PreAuthorize("hasRole('OWNER')")
+    @PostMapping("/{staffId}/control")
+    public ResponseEntity<ApiResponse<Void>> control(
+            @PathVariable UUID staffId, @Valid @RequestBody StaffControl input) {
+        staffService.control(staffId, input);
+        return ResponseEntity.ok(ApiResponse.success(null, "Đã cập nhật tài khoản nhân viên."));
+    }
+
+    @PreAuthorize("hasAnyRole('CASHIER', 'WAITER', 'STOREKEEPER')")
+    @GetMapping("/branch-names")
+    public ResponseEntity<ApiResponse<List<StaffService.StaffDisplay>>> branchNames() {
+        return ResponseEntity.ok(ApiResponse.success(staffService.branchNames()));
     }
 }

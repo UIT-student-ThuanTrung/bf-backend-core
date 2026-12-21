@@ -142,6 +142,10 @@ class InventoryOpenApiTest {
                             .isEqualTo("uuid");
                 }
             }
+            assertThat(doc.at("/components/schemas/Movement/properties/sourceDocumentId/format").asText())
+                    .isEqualTo("uuid");
+            assertThat(doc.at("/paths/~1api~1v1~1ingredients~1pos-usage/get").isMissingNode()).isFalse();
+            assertThat(doc.at("/components/schemas/UsageIngredient/properties").size()).isEqualTo(4);
             String output = System.getProperty("inventory.openapi.output");
             if (output != null) {
                 Files.writeString(Path.of(output), response.body());

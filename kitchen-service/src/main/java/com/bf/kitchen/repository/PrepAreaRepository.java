@@ -2,6 +2,7 @@ package com.bf.kitchen.repository;
 
 import com.bf.kitchen.entity.PrepArea;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.stereotype.Repository;
 
@@ -13,6 +14,11 @@ import java.util.UUID;
 @Repository
 @Transactional
 public interface PrepAreaRepository extends JpaRepository<PrepArea, UUID> {
+    @Query(value = """
+            select exists(select 1 from kds_screens where tenant_id=?1 and branch_id=?2 and id=?3)
+            """, nativeQuery = true)
+    boolean hasLocalScreen(UUID tenant, UUID branch, UUID screen);
+
     List<PrepArea> findByTenantIdAndBranchIdAndIsActiveTrue(UUID tenantId, UUID branchId);
 
     List<PrepArea> findByBranchIdAndIsActiveTrueOrderBySortOrderAsc(UUID branchId);

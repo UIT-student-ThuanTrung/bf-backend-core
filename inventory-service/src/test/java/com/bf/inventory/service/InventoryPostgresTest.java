@@ -2170,6 +2170,7 @@ class InventoryPostgresTest {
         assertThat(listed.branchId()).isEqualTo(owner.branchId());
         assertThat(card.totalElements()).isEqualTo(1);
         assertThat(card.content().getFirst().refId()).isEqualTo(receipt.receiptId());
+        assertThat(card.content().getFirst().sourceDocumentId()).isEqualTo(receipt.receiptId());
         assertThat(card.content().getFirst().balanceAfter()).isEqualByComparingTo("3");
         var otherBranch =
                 new InventoryIdentity(owner.tenantId(), UUID.randomUUID(), owner.userId(), "OWNER");
@@ -2765,6 +2766,20 @@ class InventoryPostgresTest {
                     lookup.barcode(owner, i.ingredientId(), "0123456789");
                     return null;
                 });
+        for (String roleName : List.of("CASHIER", "WAITER")) {
+            var staff = new InventoryIdentity(owner.tenantId(), owner.branchId(), UUID.randomUUID(), roleName);
+            var found = tx.execute(s -> lookup.usage(staff, i.ingredientCode()));
+            assertThat(found).hasSize(1);
+            assertThat(found.getFirst().ingredientId()).isEqualTo(i.ingredientId());
+            assertThat(found.getFirst().baseUnit()).isEqualTo(i.baseUnit());
+            assertThatThrownBy(() -> tx.execute(s -> lookup.lookup(staff, i.name())))
+                    .isInstanceOf(InventoryException.class);
+        }
+        var foreignWaiter = new InventoryIdentity(UUID.randomUUID(), owner.branchId(), UUID.randomUUID(), "WAITER");
+        assertThat(tx.execute(s -> lookup.usage(foreignWaiter, i.ingredientCode())).size()).isZero();
+        var kitchen = new InventoryIdentity(owner.tenantId(), owner.branchId(), UUID.randomUUID(), "KITCHEN");
+        assertThatThrownBy(() -> tx.execute(s -> lookup.usage(kitchen, i.name())))
+                .isInstanceOf(InventoryException.class);
         var matches = tx.execute(s -> lookup.lookup(owner, "0123456789"));
         assertThat(matches).hasSize(1);
         var files =
@@ -3984,5 +3999,44 @@ class InventoryPostgresTest {
                             .isEqualTo(9);
                     return null;
                 });
+    }
+
+    @Test
+    void supplierPaymentsSerializeAndReplayWithinBranch() {
+        var i = create();
+        var p = purchases();
+        var supplier = tx.execute(s -> p.supplier(
+                owner, new PurchaseModels.SupplierInput("Debt test", null, null))).supplierId();
+        confirm(p, tx.execute(s -> p.create(owner, UUID.randomUUID(),
+                input(i.ingredientId(), "10", "10", "DEBT", supplier))), false);
+        var staff = new InventoryIdentity(owner.tenantId(), owner.branchId(), UUID.randomUUID(), "STOREKEEPER");
+        var first = new PurchaseService.Settlement(UUID.randomUUID(), BigDecimal.valueOf(60), "BANK", null);
+        var payment = tx.execute(s -> p.settle(staff, supplier, first));
+        assertThat(tx.execute(s -> p.settle(staff, supplier, first)).paymentId()).isEqualTo(payment.paymentId());
+        assertThat(tx.execute(s -> p.debt(owner, supplier)).payableBalance()).isEqualByComparingTo("40");
+        for (var bad : List.of(
+                new PurchaseService.Settlement(first.requestId(), BigDecimal.ONE, "BANK", null),
+                new PurchaseService.Settlement(UUID.randomUUID(), BigDecimal.valueOf(41), "BANK", null),
+                new PurchaseService.Settlement(UUID.randomUUID(), BigDecimal.ONE, "CASH", UUID.randomUUID()))) {
+            assertThatThrownBy(() -> tx.execute(s -> p.settle(staff, supplier, bad)))
+                    .isInstanceOf(InventoryException.class);
+        }
+        var manager = new InventoryIdentity(owner.tenantId(), owner.branchId(), owner.userId(), "MANAGER");
+        var other = new InventoryIdentity(owner.tenantId(), UUID.randomUUID(), owner.userId(), "OWNER");
+        for (var denied : List.of(manager, other)) {
+            assertThatThrownBy(() -> tx.execute(s -> p.settle(denied, supplier, first)))
+                    .isInstanceOf(InventoryException.class);
+        }
+        tx.execute(s -> p.settle(owner, supplier,
+                new PurchaseService.Settlement(UUID.randomUUID(), BigDecimal.valueOf(40), "CASH", null)));
+        assertThat(tx.execute(s -> p.debt(owner, supplier)).payableBalance()).isZero();
+        assertThat(tx.execute(s -> p.payments(owner, supplier)).size()).isEqualTo(2);
+        var queue = new ReceiptOutbox(new InventoryRepository(jdbc));
+        var events = tx.execute(s -> queue.pending(owner));
+        assertThat(events).hasSize(2).extracting("receiptId").contains(payment.paymentId());
+        assertThat(tx.execute(s -> queue.pending(owner, payment.paymentId())).size()).isOne();
+        tx.executeWithoutResult(s -> queue.result(owner, payment.paymentId().equals(events.getFirst().receiptId())
+                ? events.getFirst().eventId() : events.getLast().eventId(), true));
+        assertThat(tx.execute(s -> p.settle(staff, supplier, first)).status()).isEqualTo("DELIVERED");
     }
 }

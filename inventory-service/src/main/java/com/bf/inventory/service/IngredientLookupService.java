@@ -19,6 +19,29 @@ public class IngredientLookupService {
         this.repository = repository;
     }
 
+    public record UsageIngredient(UUID ingredientId, String ingredientCode, String name, String baseUnit) {}
+
+    @Transactional(readOnly = true)
+    public List<UsageIngredient> usage(InventoryIdentity who, String q) {
+        if (who == null || who.tenantId() == null || who.branchId() == null || who.userId() == null
+                || who.role() == null || !Set.of("CASHIER", "WAITER", "MANAGER", "OWNER").contains(who.role())) {
+            throw new InventoryException(403, "Branch POS identity required");
+        }
+        if (q == null || q.isBlank() || q.length() > 120) {
+            throw new InventoryException(400, "Invalid search text");
+        }
+        repository.scope(who);
+        String term = q.strip();
+        return repository.jdbc().query("""
+                select ingredient_id, ingredient_code, name, base_unit
+                from ingredients
+                where tenant_id=? and is_active
+                  and (position(lower(?) in lower(ingredient_code))>0 or position(lower(?) in lower(name))>0)
+                order by (lower(ingredient_code)=lower(?)) desc, name, ingredient_id limit 20
+                """, (r, n) -> new UsageIngredient(r.getObject(1, UUID.class),
+                r.getString(2), r.getString(3), r.getString(4)), who.tenantId(), term, term, term);
+    }
+
     public void barcode(InventoryIdentity who, UUID id, String value) {
         if (who == null || !Set.of("OWNER", "MANAGER").contains(who.role())) {
             throw new InventoryException(403, "Manager permission required");

@@ -24,6 +24,7 @@ public class ShiftApprovalPinService {
     }
 
     public enum Decision {
+        DEVICE_SWITCH_VERIFIED,
         ITEM_CHANGE_VERIFIED,
         DISCOUNT_VERIFIED,
         REFUND_VERIFIED,
@@ -84,6 +85,20 @@ public class ShiftApprovalPinService {
         if (requester == null || (!"CASHIER".equals(requesterRole) && !"MANAGER".equals(requesterRole))) {
             return List.of();
         }
+        return eligible(requester, "MANAGER".equals(requesterRole));
+    }
+
+    @Transactional(readOnly = true)
+    public List<DiscountApprover> deviceApprovers() {
+        return eligible(null, false);
+    }
+
+    @Transactional
+    public Decision verifyDeviceSwitch(UUID approver, String pin) {
+        return registeredPin(approver, pin, Decision.DEVICE_SWITCH_VERIFIED);
+    }
+
+    private List<DiscountApprover> eligible(UUID excluded, boolean ownerOnly) {
         attempts.scope();
         UUID tenant = TenantContextHolder.requireTenantId();
         UUID branch = TenantContextHolder.requireBranchId();
@@ -93,14 +108,14 @@ public class ShiftApprovalPinService {
                 join users u on u.id=p.user_id and u.status='ACTIVE'
                 join tenants t on t.id=p.tenant_id and t.status='ACTIVE'
                 join branches b on b.tenant_id=t.id and b.id=? and b.status='ACTIVE'
-                where p.tenant_id=? and u.id<>? and
+                where p.tenant_id=? and u.id is distinct from ?::uuid and
                   ((u.role_code='OWNER' and t.owner_id=u.id) or
                    (not ? and u.role_code='MANAGER' and u.tenant_id=t.id and u.branch_id=b.id))
                 order by lower(u.full_name),u.id
                 limit 100
                 """,
                 (row, index) -> new DiscountApprover(row.getObject(1, UUID.class), row.getString(2)),
-                branch, tenant, requester, "MANAGER".equals(requesterRole));
+                branch, tenant, excluded, ownerOnly);
     }
 
     private Decision registeredPin(UUID actor, String pin, Decision success) {
@@ -139,7 +154,8 @@ public class ShiftApprovalPinService {
         }
         if (!encoder.matches(pin, hashes.getFirst())) {
             boolean locked = attempts.recordFailure(tenant, actor);
-            if (locked && (success == Decision.DISCOUNT_VERIFIED || success == Decision.REFUND_VERIFIED)) {
+            if (locked && (success == Decision.DISCOUNT_VERIFIED || success == Decision.REFUND_VERIFIED
+                    || success == Decision.DEVICE_SWITCH_VERIFIED)) {
                 return Decision.LOCKED;
             }
             return Decision.DENIED;

@@ -288,8 +288,10 @@ public class ProductServiceImpl implements ProductService {
             }
         }
 
-        productRepository.delete(product);
-        log.info("Successfully deleted product '{}' for tenant '{}'", productId, tenantId);
+        // Historical orders and recipes must retain their product references.
+        product.setStatus(ProductStatus.INACTIVE);
+        productRepository.save(product);
+        log.info("Deactivated product '{}' for tenant '{}'", productId, tenantId);
     }
 
     @Override
