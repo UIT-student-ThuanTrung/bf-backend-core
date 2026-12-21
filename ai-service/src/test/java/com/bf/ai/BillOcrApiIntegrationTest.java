@@ -307,4 +307,16 @@ class BillOcrApiIntegrationTest {
 
     private record StubResponse(int status, String body, long delayMs) {
     }
+
+    @Test
+    void rejectsUntrustedGatewayWrongRoleAndMissingBranchBeforeSalesLookup() throws Exception {
+        String path = "/api/v1/ai/sales/questions";
+        for (String role : List.of("OWNER", "MANAGER", "CASHIER")) {
+            var request = request(path).header("Authorization", "Bearer " + token(role, TENANT_A))
+                    .header("X-Internal-Secret", SECRET).GET().build();
+            assertThat(http.send(request, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(403);
+        }
+        var direct = request(path).header("Authorization", "Bearer " + token("OWNER", TENANT_A)).GET().build();
+        assertThat(http.send(direct, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(403);
+    }
 }

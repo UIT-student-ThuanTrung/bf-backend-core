@@ -9,7 +9,7 @@ METHODS = {'get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'trace'}
 ROUTES = {
     'inventory': ('/api/v1/ingredients', '/api/v1/stock-balances', '/api/v1/stock-movements',
                   '/api/v1/stock-receipts', '/api/v1/suppliers', '/api/v1/inventory'),
-    'ai': ('/api/v1/ai/bill-ocr',),
+    'ai': ('/api/v1/ai/bill-ocr', '/api/v1/ai/sales/questions'),
     'auth': ('/api/v1/auth', '/api/v1/platform'),
     'catalog': ('/api/v1/products', '/api/v1/categories'),
     'recipe': ('/api/v1/recipes',),
