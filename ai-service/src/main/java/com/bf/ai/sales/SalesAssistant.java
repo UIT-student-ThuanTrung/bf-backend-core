@@ -63,9 +63,49 @@ public class SalesAssistant {
         return entries == null ? List.of() : entries.stream().map(s -> json.readValue(s, Answer.class)).toList();
     }
 
+    private static String normalize(String text) {
+        return Normalizer.normalize(text.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
+                .replaceAll("\\p{M}", "").replace('đ', 'd').replaceAll(" +", " ").trim();
+    }
+
+    // A model may silently supply TODAY or ignore a product filter. Fail closed on
+    // missing, conflicting or unrecognised scope, even with a valid JSON plan.
+    private static final Pattern WINDOW = Pattern.compile(
+            "\\b(?:(ngay hom nay|hom nay|ngay nay)|(hom qua|ngay hom qua)|(7 ngay|bay ngay|mot tuan qua|1 tuan qua)"
+            + "|(30 ngay|ba muoi ngay)|(thang nay|thang hien tai)|(thang truoc|thang vua roi))\\b");
+    private static final Pattern TERMS = Pattern.compile(
+            "\\b(?:doanh thu|doanh so|tien mat|thu tien|tien thu|hoan tien|tien hoan|giam gia|chiet khau|"
+            + "so luong|san pham|mat hang|xep hang|danh sach|ban chay|ban duoc|ban nhieu|ban ra|"
+            + "chi nhanh hien tai|cua hang nay|quan toi|gan day|gan nhat|vua roi|"
+            + "cho|toi|minh|xin|hay|muon|xem|biet|giup|hoi|bao cao|thong ke|vui long|co the|"
+            + "duoc|co|ban|nao|la|gi|bao nhieu|may|het|tong|cong|tat ca|"
+            + "thu|da|trong|khoang|nhat|qua|roi|cua|tai|theo|va|voi|con|nhung|cac|"
+            + "thi|ra sao|nhe|khong|thuan|so|tien|dong|vnd|sau|hoan|giam|"
+            + "mon|chay|nhieu|luong|top|cao|dung dau|tinh|tim|lay|o)\\b");
+    static boolean supported(String question, SalesQuestions.Plan plan) {
+        String text = normalize(question);
+        var matcher = WINDOW.matcher(text);
+        if (!matcher.find()) {
+            return false;
+        }
+        Period matched = matcher.group(1) != null ? Period.TODAY
+                : matcher.group(2) != null ? Period.YESTERDAY
+                : matcher.group(3) != null ? Period.LAST_7
+                : matcher.group(4) != null ? Period.LAST_30
+                : matcher.group(5) != null ? Period.THIS_MONTH : Period.LAST_MONTH;
+        if (matched != plan.period() || matcher.find()) {
+            return false;
+        }
+        String rest = matcher.replaceAll(" ");
+        if (plan.metrics().contains(SalesQuestions.Metric.TOP)) {
+            rest = rest.replaceAll("\\btop " + plan.top() + "\\b", "top")
+                    .replaceAll("\\b" + plan.top() + " mon\\b", "mon");
+        }
+        return TERMS.matcher(rest).replaceAll("").matches("[ ,.!?-]*");
+    }
+
     static boolean blocked(String text) {
-        var ascii = Normalizer.normalize(text.toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
-                .replaceAll("\\p{M}", "").replace('đ', 'd').replace("chi nhanh hien tai", "")
+        var ascii = normalize(text).replace("chi nhanh hien tai", "")
                 .replace("cua hang nay", "").replace("quan toi", "");
         return BLOCKED.matcher(ascii).find();
     }
@@ -87,9 +127,10 @@ public class SalesAssistant {
         if ("REFUSE".equals(plan.status())) {
             return refuse(who);
         }
-        if ("CLARIFY".equals(plan.status())) {
+        if ("CLARIFY".equals(plan.status()) || !supported(question, plan)) {
             return save(who, new Answer(question, Instant.now(), "CLARIFY", null, null,
-                    "Bạn muốn xem chỉ tiêu nào, trong hôm nay, hôm qua, 7 ngày, 30 ngày, tháng này hay tháng trước?", List.of()));
+                    "Hãy chọn một kỳ (hôm nay, hôm qua, 7 ngày, 30 ngày, tháng này hoặc tháng trước)"
+                            + " và hỏi tổng của chi nhánh hoặc món bán chạy.", List.of()));
         }
         LocalDate today = LocalDate.now(ZONE);
         LocalDate from = switch (plan.period()) {
