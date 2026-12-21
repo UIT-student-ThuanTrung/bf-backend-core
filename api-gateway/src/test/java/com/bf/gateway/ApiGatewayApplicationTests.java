@@ -67,8 +67,8 @@ class ApiGatewayApplicationTests {
         var routes = routeLocator.getRoutes().collectList().block(Duration.ofSeconds(10));
         assertThat(routes).isNotNull();
         assertThat(routes).extracting(route -> route.getId()).doesNotHaveDuplicates();
-        assertThat(routes).hasSize(19);
-        assertThat(routes.stream().map(route -> route.getId()).distinct().toList()).hasSize(19);
+        assertThat(routes).hasSize(20);
+        assertThat(routes.stream().map(route -> route.getId()).distinct().toList()).hasSize(20);
         for (var route : routes) {
             String owner = route.getId().substring(0, route.getId().indexOf('-'));
             assertThat(route.getUri().getHost()).isEqualTo("localhost");

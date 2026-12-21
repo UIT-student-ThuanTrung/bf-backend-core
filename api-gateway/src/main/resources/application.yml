@@ -28,6 +28,12 @@ spring:
               predicates:
                 - Path=/api/v1/ingredients,/api/v1/ingredients/**,/api/v1/stock-balances,/api/v1/stock-balances/**,/api/v1/stock-movements,/api/v1/stock-movements/**,/api/v1/stock-receipts,/api/v1/stock-receipts/**,/api/v1/suppliers,/api/v1/suppliers/**,/api/v1/inventory/**
 
+            - id: ai-service-sales
+              uri: ${AI_SERVICE_URL:http://localhost:8093}
+              predicates:
+                - Path=/api/v1/ai/sales/questions
+                - Method=GET,POST
+
             - id: ai-service-bill-ocr
               uri: ${AI_SERVICE_URL:http://localhost:8093}
               predicates:

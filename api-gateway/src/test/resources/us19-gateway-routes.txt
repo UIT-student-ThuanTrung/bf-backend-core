@@ -1,3 +1,5 @@
+TENANT GET /api/v1/ai/sales/questions
+TENANT POST /api/v1/ai/sales/questions
 TENANT POST /api/v1/ai/bill-ocr
 TENANT POST /api/v1/ai/bill-ocr/review
 TENANT GET /api/v1/areas
