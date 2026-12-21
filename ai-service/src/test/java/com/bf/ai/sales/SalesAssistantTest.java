@@ -106,4 +106,21 @@ class SalesAssistantTest {
                 .isInstanceOf(ResponseStatusException.class);
         verifyNoInteractions(provider, facts);
     }
+
+    @Test
+    void modelCannotInventPeriodOrDiscardUnsupportedFilters() {
+        var today = new SalesQuestions.Plan("OK", List.of(Metric.REVENUE), SalesQuestions.Period.TODAY, 1);
+        for (var question : List.of("Doanh thu bao nhiêu?", "Doanh thu hôm qua?",
+                "Doanh thu hôm nay và hôm qua", "Doanh thu bánh chuối hôm nay",
+                "Doanh thu hôm nay lúc 15 giờ", "Lợi nhuận hôm nay")) {
+            assertThat(SalesAssistant.supported(question, today)).as(question).isFalse();
+        }
+        assertThat(SalesAssistant.supported("Cho tôi biết tổng doanh thu hôm nay?", today)).isTrue();
+        var week = new SalesQuestions.Plan("OK", List.of(Metric.TOP, Metric.CASH), SalesQuestions.Period.LAST_7, 5);
+        assertThat(SalesAssistant.supported("7 ngày qua món nào bán chạy nhất và tổng doanh thu tiền mặt là bao nhiêu?",
+                week)).isTrue();
+        assertThat(SalesAssistant.supported("7 ngày qua bán được bao nhiêu món? Top 5 món bán chạy?", week)).isTrue();
+        assertThat(SalesAssistant.supported("7 ngày qua doanh thu, giảm giá và hoàn tiền là bao nhiêu?", week)).isTrue();
+        assertThat(SalesAssistant.supported("Top 6 món bán chạy 7 ngày qua", week)).isFalse();
+    }
 }

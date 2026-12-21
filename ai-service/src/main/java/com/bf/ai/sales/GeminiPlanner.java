@@ -108,11 +108,16 @@ public class GeminiPlanner {
                     throw new IllegalArgumentException();
                 }
             }
+            // A non-query decision cannot select any metric or date, even if the model fills defaults.
+            String decision = node.path("status").asText();
+            if ("REFUSE".equals(decision) || "CLARIFY".equals(decision)) {
+                return new Plan(decision, List.of(), SalesQuestions.Period.TODAY, 1);
+            }
             var plan = json.treeToValue(node, Plan.class);
-            if (!Set.of("OK", "CLARIFY", "REFUSE").contains(plan.status())
+            if (!"OK".equals(plan.status())
                     || plan.period() == null || plan.top() < 1 || plan.top() > 10
                     || plan.metrics().size() != new HashSet<>(plan.metrics()).size()
-                    || "OK".equals(plan.status()) == plan.metrics().isEmpty()) {
+                    || plan.metrics().isEmpty()) {
                 throw new IllegalArgumentException();
             }
             return plan;
