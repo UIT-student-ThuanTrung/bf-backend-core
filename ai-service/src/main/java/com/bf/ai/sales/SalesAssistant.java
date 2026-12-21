@@ -82,6 +82,7 @@ public class SalesAssistant {
             + "thu|da|trong|khoang|nhat|qua|roi|cua|tai|theo|va|voi|con|nhung|cac|"
             + "thi|ra sao|nhe|khong|thuan|so|tien|dong|vnd|sau|hoan|giam|"
             + "mon|chay|nhieu|luong|top|cao|dung dau|tinh|tim|lay|o)\\b");
+
     static boolean supported(String question, SalesQuestions.Plan plan) {
         String text = normalize(question);
         var matcher = WINDOW.matcher(text);
