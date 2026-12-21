@@ -19,4 +19,9 @@ public record KitchenEventDto(
         @NotNull List<ItemDto> items,
         UUID tableId,
         String tableName,
-        String orderCode) {}
+        String orderCode, String serviceMode) {
+    public KitchenEventDto(UUID eventId, UUID orderId, UUID batchId, UUID ticketId, UUID prepAreaId,
+            Instant committedAt, List<PartDto> parts, List<ItemDto> items, UUID tableId, String tableName, String orderCode) {
+        this(eventId, orderId, batchId, ticketId, prepAreaId, committedAt, parts, items, tableId, tableName, orderCode, null);
+    }
+}

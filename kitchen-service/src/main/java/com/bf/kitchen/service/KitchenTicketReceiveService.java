@@ -149,6 +149,15 @@ public class KitchenTicketReceiveService {
 
     @Transactional
     public Receipt receive(ReceiveCommand command) {
+        return receive(command, "KDS");
+    }
+
+    @Transactional
+    public Receipt receive(ReceiveCommand command, String serviceMode) {
+        if (!List.of("KDS", "MANUAL", "PRINTER").contains(serviceMode)
+                || (!"KDS".equals(serviceMode) && command.admission() != Admission.SERVICE)) {
+            throw new IllegalArgumentException("Invalid kitchen service mode");
+        }
         UUID eventId = command.eventId();
         long lockKey = eventId.getMostSignificantBits() ^ eventId.getLeastSignificantBits();
         // The inbox row might not exist yet when two deliveries arrive together.
@@ -354,6 +363,7 @@ public class KitchenTicketReceiveService {
                         .orderId(orderId)
                         .orderCode(resolvedOrderCode)
                         .batchId(batchId)
+                        .serviceMode(serviceMode)
                         .prepArea(prepArea)
                         .eventId(eventId)
                         .ticketNumber(ticketNumber)
@@ -473,7 +483,7 @@ public class KitchenTicketReceiveService {
 
         inboxRepository.save(inbox);
 
-        if (printing != null && TransactionSynchronizationManager.isActualTransactionActive()) {
+        if (!"MANUAL".equals(serviceMode) && printing != null && TransactionSynchronizationManager.isActualTransactionActive()) {
             UUID areaId = prepArea.getId();
             KitchenEventPublisher.afterCommit(
                     () -> printing.enqueue(tenantId, branchId, areaId, ticketId));

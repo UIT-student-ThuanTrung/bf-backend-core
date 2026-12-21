@@ -46,7 +46,8 @@ public class KitchenRoutingServiceImpl implements KitchenRoutingService {
             }
             var route = prepAreaMappingService.resolveRoute(branchId, item.productId(), item.categoryId());
             results.add(new RouteResultV2(
-                    item.itemKey(), item.productId(), item.categoryId(), route.area().getId(), route.matchedBy()));
+                    item.itemKey(), item.productId(), item.categoryId(), route.area().getId(), route.matchedBy(),
+                    route.area().getServiceMode()));
         }
         return new RouteResponseV2(2, request.requestId(), request.tenantId(), request.branchId(), List.copyOf(results));
     }

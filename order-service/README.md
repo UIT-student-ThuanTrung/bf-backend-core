@@ -322,4 +322,5 @@ After its receipt, `POST /internal/inventory/consumptions/refund-waste`
 accepts sourcePartId, orderId, orderItemId and refundOperationId from Order
 only. It requires a DONE sale in the same branch. It writes a reference
 without stock lines or costs. Payment settlement does not wait for it.
-NO_KDS is excluded pending an explicit stock rule.
+
+In local/demo/test only an OWNER can opt a station into MANUAL or PRINTER. New sends snapshot the mode per part. Non-KDS parts use CHECK_PART after ticket receipt even if no fixture override is set. Confirmation and serving do not deduct again. Refunds do not restore stock automatically. For cancellation, NO_KDS is excluded pending an explicit stock rule.

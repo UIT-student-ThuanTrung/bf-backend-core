@@ -19,6 +19,7 @@ public record PrepAreaResponse(
         Long mappingCount,
         Instant createdAt,
         Instant updatedAt,
-        UUID printerId
+        UUID printerId,
+        String serviceMode
 ) {
 }

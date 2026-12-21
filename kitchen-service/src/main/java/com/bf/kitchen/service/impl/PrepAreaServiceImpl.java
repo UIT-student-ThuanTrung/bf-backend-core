@@ -1,5 +1,9 @@
 package com.bf.kitchen.service.impl;
 
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.core.env.Profiles;
+import org.springframework.core.env.Environment;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.DuplicateResourceException;
 import com.bf.common.exception.ResourceNotFoundException;
@@ -35,6 +39,32 @@ public class PrepAreaServiceImpl implements PrepAreaService {
 
     @Autowired(required = false)
     private KitchenCodeGenerator codeGenerator;
+
+    @Autowired
+    private Environment environment;
+
+    private void configureMode(PrepArea area, String requested) {
+        if (requested != null) {
+            var auth = SecurityContextHolder.getContext().getAuthentication();
+            boolean owner = auth != null && auth.isAuthenticated()
+                    && auth.getAuthorities().stream().anyMatch(a -> "ROLE_OWNER".equals(a.getAuthority()));
+            if (!owner) {
+                throw new AccessDeniedException("Chỉ chủ quán được chọn chế độ");
+            }
+            if (!List.of("KDS", "MANUAL", "PRINTER").contains(requested)
+                    || (!"KDS".equals(requested) && !environment.acceptsProfiles(
+                            Profiles.of("local", "demo", "test")))) {
+                throw new BadRequestException("Chế độ phục vụ chưa được bật");
+            }
+            area.setServiceMode(requested);
+        }
+        if ("PRINTER".equals(area.getServiceMode())) {
+            if (area.getPrinterId() == null) {
+                throw new BadRequestException("Cần gán máy in cho trạm");
+            }
+            assignPrinter(area, area.getPrinterId(), area.getBranchId());
+        }
+    }
 
     @Override
     @Transactional(readOnly = true)
@@ -94,6 +124,7 @@ public class PrepAreaServiceImpl implements PrepAreaService {
             assignPrinter(prepArea, request.printerId(), effectiveBranchId);
         }
 
+        configureMode(prepArea, request.serviceMode());
         PrepArea saved = prepAreaRepository.save(prepArea);
         log.info("Created prep area '{}' ({}) in branch {}, isDefault: {}",
                 saved.getAreaName(), saved.getAreaCode(), effectiveBranchId, saved.isDefault());
@@ -163,6 +194,7 @@ public class PrepAreaServiceImpl implements PrepAreaService {
             }
         }
 
+        configureMode(area, request.serviceMode());
         PrepArea updated = prepAreaRepository.save(area);
         log.info("Updated prep area '{}' ({}) in branch {}", updated.getAreaName(), updated.getAreaCode(), effectiveBranchId);
 

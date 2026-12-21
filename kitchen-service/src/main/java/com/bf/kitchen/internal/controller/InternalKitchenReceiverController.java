@@ -102,7 +102,8 @@ public class InternalKitchenReceiverController {
         requireScope(tenantId, branchId);
 
         ReceiveCommand command = KitchenReceiveCommandMapper.toDineInCommand(event, tenantId, branchId, admission);
-        Receipt receipt = receiveService.receive(command);
+        Receipt receipt = event.serviceMode() == null ? receiveService.receive(command)
+                : receiveService.receive(command, event.serviceMode());
         KitchenDurableAck response = new KitchenDurableAck(receipt.eventId(), receipt.durable());
         return ResponseEntity.ok(ApiResponse.success(response));
     }
@@ -122,7 +123,8 @@ public class InternalKitchenReceiverController {
         requireScope(tenantId, branchId);
 
         ReceiveCommand command = KitchenReceiveCommandMapper.toTakeawayCommand(event, tenantId, branchId, admission);
-        Receipt receipt = receiveService.receive(command);
+        Receipt receipt = event.serviceMode() == null ? receiveService.receive(command)
+                : receiveService.receive(command, event.serviceMode());
         KitchenDurableAck response = new KitchenDurableAck(receipt.eventId(), receipt.durable());
         return ResponseEntity.ok(ApiResponse.success(response));
     }

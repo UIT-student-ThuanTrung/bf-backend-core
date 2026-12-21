@@ -116,6 +116,7 @@ public class KitchenTicketMapper {
 
         return KitchenTicketItemResponse.builder()
                 .id(item.getId())
+                .serviceMode(item.getTicket() == null ? "KDS" : item.getTicket().getServiceMode())
                 .ticketId(item.getTicket() != null ? item.getTicket().getId() : null)
                 .orderId(item.getOrderId())
                 .orderItemId(item.getOrderItemId())

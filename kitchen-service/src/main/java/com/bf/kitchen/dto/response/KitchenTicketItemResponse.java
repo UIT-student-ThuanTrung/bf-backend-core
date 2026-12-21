@@ -17,6 +17,7 @@ public class KitchenTicketItemResponse {
 
     private UUID id;
     private UUID ticketId;
+    private String serviceMode;
     private UUID orderId;
     private UUID orderItemId;
     private String servingTableName;

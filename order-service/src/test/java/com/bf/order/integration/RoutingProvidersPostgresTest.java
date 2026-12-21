@@ -171,6 +171,7 @@ class RoutingProvidersPostgresTest {
             }
             root.execute("grant select on all tables in schema " + schema + " to " + role);
             if (module.equals("kitchen-service")) {
+                root.execute("grant update on " + schema + ".prep_areas to " + role);
                 root.execute("grant insert on " + schema + ".kitchen_status_history to " + role);
                 root.execute(
                         "grant insert,update on "
@@ -575,6 +576,7 @@ class RoutingProvidersPostgresTest {
         assertDistinctProviderPorts();
         refreshRegistry();
         catalog.start();
+        kitchen.extra.put("SPRING_PROFILES_ACTIVE", "local");
         kitchen.start();
         kitchenReplica = new Provider(kitchen);
         assertDistinctProviderPorts();
@@ -621,6 +623,9 @@ class RoutingProvidersPostgresTest {
                                         true,
                                         "status",
                                         "AVAILABLE");
+                    } else if (exchange.getRequestURI().getPath().endsWith("consume")) {
+                        // Fixture Inventory ingress. Actual movement deduplication is checked in Inventory.
+                        data = Map.of("documentId", body.path("sourcePartId").asText());
                     } else if (exchange.getRequestURI().getPath().endsWith("recipe")) {
                         data =
                                 Map.of(
@@ -728,6 +733,9 @@ class RoutingProvidersPostgresTest {
         forwarding.start();
         String qa =
                 "http://127.0.0.1:" + prerequisites.getAddress().getPort() + "/qa-prerequisite/";
+        order.extra.put("SPRING_PROFILES_ACTIVE", "local");
+        order.extra.put("ORDER_DEP_INVENTORY_CONSUME_URL", qa + "consume");
+        order.extra.put("ORDER_DEP_INVENTORY_SECRET", token());
         order.extra.put("ORDER_GATEWAY_SECRET", GATEWAY);
         order.extra.put("ORDER_JOB_SCOPES", TENANT + ":" + BRANCH);
         order.extra.put(
@@ -1637,6 +1645,53 @@ class RoutingProvidersPostgresTest {
 
     private static final UUID PREP_ACTOR = UUID.randomUUID();
 
+    private int configureStation(String mode, String actor) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create(kitchen.base() + "/api/v1/kitchen/prep-areas/" + productArea))
+                .header("Content-Type", "application/json").header("X-Internal-Secret", GATEWAY)
+                .header("X-Tenant-Id", TENANT.toString()).header("X-Branch-Id", BRANCH.toString())
+                .header("X-User-Id", ACTOR.toString()).header("X-User-Role", actor)
+                .PUT(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(Map.of("serviceMode", mode))))
+                .build();
+        return HTTP.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+    }
+
+    @Test
+    void manualDiningLineKeepsModeAndConsumesOnceOnReceipt() throws Exception {
+        assertThat(configureStation("MANUAL", "MANAGER")).isEqualTo(403);
+        assertThat(configureStation("PRINTER", "OWNER")).isEqualTo(400);
+        assertThat(configureStation("MANUAL", "OWNER")).isEqualTo(200);
+        UUID id = UUID.randomUUID();
+        UUID table = UUID.randomUUID();
+        String path = "/" + id;
+        data(orderCall("POST", "", Map.of("orderId", id, "shiftId", SHIFT,
+                "tableId", table, "source", "WAITER_TABLET"), 0, UUID.randomUUID().toString(), "WAITER"), 201);
+        var added = data(orderCall("POST", path + "/items", item(), 0,
+                UUID.randomUUID().toString(), "WAITER"), 200).path("order");
+        String line = added.path("items").get(0).path("orderItemId").asText();
+        String key = UUID.randomUUID().toString();
+        for (int attempt = 0; attempt < 2; attempt++) {
+            data(orderCall("POST", path + "/send-to-kitchen", Map.of("orderItemIds", List.of(line)),
+                    added.path("version").asInt(), key, "WAITER"), 202);
+        }
+        await(() -> kitchen.root.queryForObject("select count(*) from " + kitchen.schema
+                + ".kitchen_tickets where order_id=?", Integer.class, id) == 1, 20, "waiter dining ticket");
+        String tickets = "/orders/" + id + "/tickets";
+        var first = kitchenCall(tickets, null, "WAITER").get(0);
+        assertThat(configureStation("KDS", "OWNER")).isEqualTo(200);
+        var row = first.path("items").get(0);
+        assertThat(row.path("serviceMode").asText()).isEqualTo("MANUAL");
+        String count = "select count(*) from " + order.schema
+                + ".order_outbox where order_id=? and target='INVENTORY' and payload->>'trigger'='SENT_WITHOUT_KDS'";
+        await(() -> order.root.queryForObject(count + " and acknowledged_at is not null", Integer.class, id) == 1,
+                20, "inventory receipt before manual completion");
+        String update = "/items/" + row.path("id").asText() + "/manual-status?target=";
+        assertThat(kitchenCall(update + "DONE", null, "WAITER").path("status").asText()).isEqualTo("DONE");
+        for (int n = 0; n < 2; n++) {
+            assertThat(kitchenCall(update + "SERVED", null, "CASHIER").path("status").asText()).isEqualTo("SERVED");
+        }
+        assertThat(order.root.queryForObject(count, Integer.class, id)).isOne();
+    }
+
     @Test
     void waiterSeesOnlyConfirmedReadyLineForDiningTable() throws Exception {
         UUID id = UUID.randomUUID();
@@ -1656,6 +1711,12 @@ class RoutingProvidersPostgresTest {
                 + ".kitchen_tickets where order_id=?", Integer.class, id) == 1, 20, "waiter dining ticket");
         String tickets = "/orders/" + id + "/tickets";
         var first = kitchenCall(tickets, null, "WAITER").get(0);
+        var manual = HttpRequest.newBuilder(URI.create(kitchen.base() + "/api/v1/kitchen/items/"
+                + first.path("items").get(0).path("id").asText() + "/manual-status?target=SERVED"))
+                .header("X-Internal-Secret", GATEWAY).header("X-Tenant-Id", TENANT.toString())
+                .header("X-Branch-Id", BRANCH.toString()).header("X-User-Id", ACTOR.toString())
+                .header("X-User-Role", "WAITER").POST(HttpRequest.BodyPublishers.noBody()).build();
+        assertThat(HTTP.send(manual, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(400);
         String update = "/items/" + first.path("items").get(0).path("id").asText() + "/status";
         kitchen.root.update("insert into " + kitchen.schema
                 + ".staff_prep_area_assignments(tenant_id,branch_id,user_id,prep_area_id) values(?,?,?,?)",
@@ -1711,7 +1772,9 @@ class RoutingProvidersPostgresTest {
                 .header("X-Branch-Id", BRANCH.toString())
                 .header("X-User-Id", (status == null ? ACTOR : PREP_ACTOR).toString())
                 .header("X-User-Role", status == null ? reader : "KITCHEN");
-        if (status != null) {
+        if (path.contains("manual-status")) {
+            request.POST(HttpRequest.BodyPublishers.noBody());
+        } else if (status != null) {
             request.method("PATCH", HttpRequest.BodyPublishers.ofString(
                     JSON.writeValueAsString(Map.of("targetStatus", status))));
         }

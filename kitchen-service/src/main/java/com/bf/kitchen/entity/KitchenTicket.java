@@ -1,11 +1,12 @@
 package com.bf.kitchen.entity;
 
+import jakarta.persistence.Column;
 import com.bf.common.multitenancy.BaseBranchEntity;
 import com.bf.kitchen.entity.enums.KitchenItemStatus;
 import com.bf.kitchen.entity.enums.KitchenOrderType;
 import com.bf.kitchen.entity.enums.KitchenTicketStatus;
 import jakarta.persistence.CascadeType;
-import jakarta.persistence.Column;
+
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -56,6 +57,10 @@ public class KitchenTicket extends BaseBranchEntity implements Persistable<UUID>
 
     @Id
     private UUID id;
+
+    @Builder.Default
+    @Column(name = "service_mode", nullable = false, length = 12)
+    private String serviceMode = "KDS";
 
     @Transient
     @Builder.Default

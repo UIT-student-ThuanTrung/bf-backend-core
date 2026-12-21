@@ -22,4 +22,5 @@ public record TakeawayKitchenEventDto(
         String orderType,
         String queueNo,
         LocalDate businessDate,
-        String orderCode) {}
+        String orderCode, String serviceMode) {
+}

@@ -27,8 +27,16 @@ public record CreatePrepAreaRequest(
 
         Integer sortOrder,
 
-        UUID printerId
+        UUID printerId,
+
+        String serviceMode
 ) {
+    public CreatePrepAreaRequest(String areaCode, String areaName, String printerName, String printerIp,
+                                 Integer printerPort, UUID kdsDeviceId, Boolean isDefault, Integer sortOrder, UUID printerId) {
+        this(areaCode, areaName, printerName, printerIp, printerPort, kdsDeviceId, isDefault, sortOrder,
+                printerId, null);
+    }
+
     public CreatePrepAreaRequest(String areaCode, String areaName, String printerName, String printerIp,
                                  Integer printerPort, UUID kdsDeviceId, Boolean isDefault, Integer sortOrder) {
         this(areaCode, areaName, printerName, printerIp, printerPort, kdsDeviceId, isDefault, sortOrder, null);

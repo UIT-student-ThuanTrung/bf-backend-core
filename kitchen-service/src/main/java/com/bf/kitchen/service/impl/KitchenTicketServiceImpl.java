@@ -456,6 +456,34 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
 
     @Override
     @Transactional
+    public KitchenTicketItemResponse confirmManual(
+            UUID branchId, UUID itemId, KitchenItemStatus target, String actorName) {
+        UUID actor = scopeGuard.actor(branchId, "CASHIER", "WAITER");
+        if (target != KitchenItemStatus.DONE && target != KitchenItemStatus.SERVED) {
+            throw new BadRequestException("Chỉ được xác nhận đã xong hoặc đã phục vụ");
+        }
+        var item = kitchenTicketItemRepository.findByIdAndTenantIdAndBranchId(
+                        itemId, TenantContextHolder.requireTenantId(), branchId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy món"));
+        scopeGuard.item(branchId, item);
+        if (!List.of("MANUAL", "PRINTER").contains(item.getTicket().getServiceMode())) {
+            throw new BadRequestException("Phiếu này do màn hình bếp xử lý");
+        }
+        if (item.getStatus() == target) {
+            return kitchenTicketMapper.toItemResponse(item);
+        }
+        if (item.getStatus() != KitchenItemStatus.QUEUED && item.getStatus() != KitchenItemStatus.IN_PROGRESS
+                && item.getStatus() != KitchenItemStatus.DONE) {
+            throw new BadRequestException("Món đã phục vụ hoặc đã hủy");
+        }
+        if (target == KitchenItemStatus.SERVED) {
+            return serve(branchId, item, actor, actorName);
+        }
+        return transition(branchId, item, target, actor, actorName);
+    }
+
+    @Override
+    @Transactional
     public KitchenTicketItemResponse transitionItemStatus(
             UUID branchId, UUID ticketItemId, KitchenItemStatus targetStatus, UUID actorId, String actorName) {
         actorId = scopeGuard.actor(branchId, "OWNER", "MANAGER", "KITCHEN");
@@ -465,6 +493,14 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
                 .orElseThrow(() -> new ResourceNotFoundException("Kitchen ticket item not found: " + ticketItemId));
         scopeGuard.item(branchId, item);
 
+        if (!"KDS".equals(item.getTicket().getServiceMode())) {
+            throw new BadRequestException("Phiếu này được xác nhận trên POS");
+        }
+        return transition(branchId, item, targetStatus, actorId, actorName);
+    }
+
+    private KitchenTicketItemResponse transition(UUID branchId, KitchenTicketItem item,
+            KitchenItemStatus targetStatus, UUID actorId, String actorName) {
         KitchenItemStatus currentStatus = item.getStatus();
         if (currentStatus == KitchenItemStatus.SERVED || currentStatus == KitchenItemStatus.CANCELLED) {
             throw new BadRequestException("Cannot update status of item that is already " + currentStatus);
@@ -734,6 +770,10 @@ public class KitchenTicketServiceImpl implements KitchenTicketService {
             throw new BadRequestException("Only items in DONE status can be marked as SERVED. Current status: " + item.getStatus());
         }
 
+        return serve(branchId, item, actorId, actorName);
+    }
+
+    private KitchenTicketItemResponse serve(UUID branchId, KitchenTicketItem item, UUID actorId, String actorName) {
         Instant now = Instant.now();
         KitchenItemStatus previousStatus = item.getStatus();
         item.setPreviousStatus(previousStatus);

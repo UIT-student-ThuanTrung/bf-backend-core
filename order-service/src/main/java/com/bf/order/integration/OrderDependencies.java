@@ -37,6 +37,10 @@ public interface OrderDependencies {
         throw new OrderFailure(503, "TABLE_NAME_UNAVAILABLE");
     }
 
+    default Order.Quote quoteForSend(ItemInput input, Map<UUID, String> modes) {
+        return quote(input);
+    }
+
     Order.Quote quote(ItemInput input);
 
     RecipeReferenceSet references(Order.Item item);

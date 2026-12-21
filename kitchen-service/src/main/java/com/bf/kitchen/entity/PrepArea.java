@@ -1,8 +1,9 @@
 package com.bf.kitchen.entity;
 
+import jakarta.persistence.Column;
 import com.bf.common.multitenancy.BaseBranchEntity;
 import jakarta.persistence.CascadeType;
-import jakarta.persistence.Column;
+
 import jakarta.persistence.Entity;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
@@ -62,6 +63,10 @@ public class PrepArea extends BaseBranchEntity {
 
     @Column(name = "printer_ip", length = 45)
     private String printerIp;
+
+    @Builder.Default
+    @Column(name = "service_mode", nullable = false, length = 12)
+    private String serviceMode = "KDS";
 
     @Builder.Default
     @Column(name = "printer_port")

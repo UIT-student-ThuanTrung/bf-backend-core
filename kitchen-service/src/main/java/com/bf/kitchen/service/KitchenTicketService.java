@@ -27,6 +27,8 @@ public interface KitchenTicketService {
 
     KitchenTicketResponse getTicketById(UUID branchId, UUID ticketId);
 
+    KitchenTicketItemResponse confirmManual(UUID branchId, UUID itemId, KitchenItemStatus target, String actorName);
+
     KitchenTicketItemResponse transitionItemStatus(
             UUID branchId, UUID ticketItemId, KitchenItemStatus targetStatus, UUID actorId, String actorName);
 
