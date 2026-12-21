@@ -76,3 +76,15 @@ order:
     name: ${ORDER_STORE_NAME:NHÀ HÀNG FN&B}
     address: ${ORDER_STORE_ADDRESS:}
     phone: ${ORDER_STORE_PHONE:}
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+services:
+  auth:
+    url: https://localhost:28083
+order:
+  dependencies:
+    kitchen:
+      item-progress-url: https://localhost:28086/internal/kitchen/item-progress
