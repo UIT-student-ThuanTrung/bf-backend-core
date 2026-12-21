@@ -27,7 +27,15 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
 import java.util.UUID;
@@ -36,7 +44,8 @@ import java.util.UUID;
 @RequestMapping("/api/v1/kitchen")
 @RequiredArgsConstructor
 @Slf4j
-@Tag(name = "KDS Ticket & Item Management", description = "Màn hình KDS Bếp/Bar: cập nhật trạng thái 1 chạm, hoàn tác, phục vụ, in phiếu và cảnh báo quá hạn (US-11, US-31, EP04)")
+@Tag(name = "KDS Ticket & Item Management", description = "Màn hình KDS Bếp/Bar: cập nhật trạng"
+                    + " thái 1 chạm, hoàn tác, phục vụ, in phiếu và cảnh báo quá hạn (US-11, US-31, EP04)")
 public class KitchenTicketController {
 
     private final KitchenTicketService kitchenTicketService;
@@ -57,7 +66,8 @@ public class KitchenTicketController {
     }
 
     @Operation(summary = "Đồng bộ toàn bộ phiếu chưa hoàn tất khi KDS kết nối lại (US-10 Reconnect Resync)",
-            description = "Trả toàn bộ phiếu chưa hoàn tất (QUEUED, IN_PROGRESS, READY) và phiếu có cảnh báo hủy/sửa chưa xác nhận theo thứ tự FIFO kèm latestSequenceNo.")
+            description = "Trả toàn bộ phiếu chưa hoàn tất (QUEUED, IN_PROGRESS, READY) và phiếu"
+                    + " có cảnh báo hủy/sửa chưa xác nhận theo thứ tự FIFO kèm latestSequenceNo.")
     @GetMapping("/stations/{prepAreaId}/sync")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN')")
     public ResponseEntity<ApiResponse<KdsStationSyncResponse>> syncStationTickets(
@@ -83,7 +93,8 @@ public class KitchenTicketController {
     }
 
     @Operation(summary = "Gửi heartbeat trạng thái màn hình KDS (US-10 Fallback Print)",
-            description = "KDS gửi nhịp tim định kỳ vào Redis TTL để theo dõi online/offline; nếu mất kết nối hệ thống tự bật cờ in phiếu bếp dự phòng.")
+            description = "KDS gửi nhịp tim định kỳ vào Redis TTL để theo dõi online/offline;"
+                    + " nếu mất kết nối hệ thống tự bật cờ in phiếu bếp dự phòng.")
     @PostMapping("/stations/{prepAreaId}/heartbeat")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN')")
     public ResponseEntity<ApiResponse<KdsStationHealthResponse>> recordStationHeartbeat(
@@ -138,7 +149,8 @@ public class KitchenTicketController {
     }
 
     @Operation(summary = "Cập nhật trạng thái món chỉ bằng 1 chạm (Mới -> Đang làm -> Hoàn tất)",
-            description = "1 chạm chuyển trạng thái: nếu không truyền targetStatus, hệ thống tự động đẩy QUEUED -> IN_PROGRESS -> DONE; hoặc truyền đích danh targetStatus.")
+            description = "1 chạm chuyển trạng thái: nếu không truyền targetStatus, hệ thống"
+                    + " tự động đẩy QUEUED -> IN_PROGRESS -> DONE; hoặc truyền đích danh targetStatus.")
     @PatchMapping("/items/{ticketItemId}/status")
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN')")
     public ResponseEntity<ApiResponse<KitchenTicketItemResponse>> updateItemStatus(
@@ -154,6 +166,16 @@ public class KitchenTicketController {
         KitchenTicketItemResponse response = kitchenTicketService.transitionItemStatus(
                 effectiveBranchId, ticketItemId, targetStatus, actorId, actorName);
         return ResponseEntity.ok(ApiResponse.success(response, "Cập nhật trạng thái món thành công"));
+    }
+
+    @PostMapping("/items/{ticketItemId}/manual-status")
+    @PreAuthorize("hasAnyRole('CASHIER', 'WAITER')")
+    public ResponseEntity<ApiResponse<KitchenTicketItemResponse>> confirmManual(
+            @RequestHeader(value = "X-Branch-Id", required = false) UUID branchId,
+            @PathVariable UUID ticketItemId, @RequestParam KitchenItemStatus target) {
+        UUID branch = BranchSecurityResolver.resolveBranchId(branchId);
+        return ResponseEntity.ok(ApiResponse.success(
+                kitchenTicketService.confirmManual(branch, ticketItemId, target, resolveActorName())));
     }
 
     @Operation(summary = "Hoàn tác trạng thái món khi chạm nhầm (Quick Undo)",
@@ -223,7 +245,8 @@ public class KitchenTicketController {
     }
 
     @Operation(summary = "Tạo lệnh in phiếu chế biến vào hàng đợi Print Hub (US-31)",
-            description = "Tự động nhận diện BẢN IN LẠI, ghi Print Audit Log, chọn đúng máy in khu vực 58/80mm và đẩy WebSocket tới máy in.")
+            description = "Tự động nhận diện BẢN IN LẠI, ghi Print Audit Log, chọn đúng máy in"
+                    + " khu vực 58/80mm và đẩy WebSocket tới máy in.")
     @PostMapping(value = "/tickets/{ticketId}/print", produces = MediaType.APPLICATION_JSON_VALUE)
     @PreAuthorize("hasAnyRole('OWNER', 'MANAGER', 'KITCHEN', 'CASHIER')")
     public ResponseEntity<ApiResponse<PrintJobResponse>> enqueueKitchenTicketPrint(

@@ -1,9 +1,11 @@
 package com.bf.order.service;
 
-import java.util.Locale;
-import com.bf.order.domain.OrderLookup;
 import org.springframework.core.env.Profiles;
 import org.springframework.core.env.Environment;
+import java.util.HashMap;
+import java.util.Locale;
+import com.bf.order.domain.OrderLookup;
+
 import com.bf.order.api.OrderApi.ApplyDiscountInput;
 import com.bf.order.api.OrderApi.ApplyServiceFeeInput;
 import com.bf.order.api.OrderApi.ApprovedDiscountInput;
@@ -57,7 +59,7 @@ import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
+
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
@@ -376,6 +378,7 @@ public class OrderService {
         if (new HashSet<>(input.orderItemIds()).size() != input.orderItemIds().size()) {
             throw new OrderFailure(400, "DUPLICATE_ORDER_ITEM");
         }
+        Map<UUID, String> modes = new HashMap<>();
         var stored = prepare(id, version);
         verifyOpenShift(stored.order().shiftId(), stored.order().tenantId(), stored.order().branchId());
         var quotes = new HashMap<UUID, Order.Quote>();
@@ -391,14 +394,14 @@ public class OrderService {
                 throw OrderFailure.conflict("ITEM_ALREADY_SENT");
             }
             var quote =
-                    dependencies.quote(
+                    dependencies.quoteForSend(
                             new ItemInput(
                                     item.quote().variantId(),
                                     item.quantity(),
                                     item.quote().options().stream()
                                             .map(Order.Option::optionItemId)
                                             .toList(),
-                                    item.note()));
+                                    item.note()), modes);
             quotes.put(itemId, quote);
             references.put(itemId, dependencies.references(item));
             itemsForRouting.add(
@@ -421,7 +424,12 @@ public class OrderService {
                                 references,
                                 resolvedPrepAreas,
                                 now());
-        var result = commit(stored, version, key, hash, batch);
+        for (var part : batch.parts()) {
+            if (!part.prepAreaId().equals(quotes.get(part.orderItemId()).prepAreaId())) {
+                throw OrderFailure.conflict("PREPARATION_ROUTE_CHANGED");
+            }
+        }
+        var result = commit(stored, version, key, hash, batch, null, modes);
         triggerFastDispatch();
         return result;
     }
@@ -1584,6 +1592,12 @@ public class OrderService {
     private Result commit(
             Stored prepared, int expectedVersion, String key, String hash, Order.Batch batch,
             DiscountApprovals.Grant approval) {
+        return commit(prepared, expectedVersion, key, hash, batch, approval, Map.of());
+    }
+
+    private Result commit(
+            Stored prepared, int expectedVersion, String key, String hash, Order.Batch batch,
+            DiscountApprovals.Grant approval, Map<UUID, String> modes) {
         // Resolve once before the write transaction. A replay uses the stored event.
         String tableName = batch != null && prepared.order().tableId() != null
                 ? dependencies.kitchenTableName(prepared.order().tableId()) : null;
@@ -1635,7 +1649,8 @@ public class OrderService {
                                                                                             .orderItemId()))
                                                             .toList(),
                                                     prepared.order().tableId(),
-                                                    orderCode, tableName);
+                                                    orderCode, tableName,
+                                                    modes.getOrDefault(parts.getFirst().prepAreaId(), "KDS"));
                                     Object payload =
                                             prepared.order().orderType() == Order.Type.DINE_IN
                                                     ? legacy
@@ -1654,7 +1669,7 @@ public class OrderService {
                                                             prepared.order()
                                                                     .queueContext()
                                                                     .businessDate(),
-                                                            orderCode);
+                                                            orderCode, legacy.serviceMode());
                                     enqueue(
                                             sql,
                                             prepared.order().orderId(),
@@ -1676,11 +1691,15 @@ public class OrderService {
     // The fixture owner explicitly provisions a single required stage. No inferred mode or cutover.
     private void scheduleDemoParts(JdbcOperations sql, KitchenEvent ticket) {
         if (environment == null || !environment.acceptsProfiles(
-                Profiles.of("demo", "test"))) {
+                Profiles.of("local", "demo", "test"))) {
+            if (!"KDS".equals(ticket.serviceMode())) {
+                throw OrderFailure.conflict("INVALID_PREPARATION_MODE");
+            }
             return;
         }
         var scope = OrderScopeContext.require();
-        String mode = environment.getProperty("order.demo.consumption." + scope.tenantId() + "."
+        String mode = !"KDS".equals(ticket.serviceMode()) ? "NO_KDS"
+                : environment.getProperty("order.demo.consumption." + scope.tenantId() + "."
                 + scope.branchId() + "." + ticket.prepAreaId());
         if (mode == null) {
             return;
@@ -1728,7 +1747,7 @@ public class OrderService {
             List<Order.Item> items,
             UUID tableId,
             String orderCode,
-            String tableName) {
+            String tableName, String serviceMode) {
         public KitchenEvent(
                 UUID eventId,
                 UUID orderId,
@@ -1738,7 +1757,7 @@ public class OrderService {
                 Instant committedAt,
                 List<Order.Part> parts,
                 List<Order.Item> items) {
-            this(eventId, orderId, batchId, ticketId, prepAreaId, committedAt, parts, items, null, null, null);
+            this(eventId, orderId, batchId, ticketId, prepAreaId, committedAt, parts, items, null, null, null, "KDS");
         }
     }
 
@@ -1755,7 +1774,7 @@ public class OrderService {
             Order.Type orderType,
             String queueNo,
             LocalDate businessDate,
-            String orderCode) {
+            String orderCode, String serviceMode) {
         public TakeawayKitchenEvent(
                 int schemaVersion,
                 UUID eventId,
@@ -1782,7 +1801,7 @@ public class OrderService {
                     orderType,
                     queueNo,
                     businessDate,
-                    null);
+                    null, "KDS");
         }
     }
 

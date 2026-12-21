@@ -1,6 +1,9 @@
 package com.bf.order.integration;
 
 import org.springframework.core.env.Profiles;
+import org.springframework.core.env.Environment;
+import java.util.HashMap;
+
 import java.time.DateTimeException;
 import com.bf.order.api.OrderApi.ItemInput;
 import com.bf.order.context.OrderScopeContext;
@@ -15,7 +18,7 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import jakarta.annotation.PreDestroy;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.env.Environment;
+
 import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -34,7 +37,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
+
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -223,6 +226,11 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
 
     @Override
     public Order.Quote quote(ItemInput input) {
+        return quoteForSend(input, new HashMap<>());
+    }
+
+    @Override
+    public Order.Quote quoteForSend(ItemInput input, Map<UUID, String> modes) {
         var scope = OrderScopeContext.require();
         UUID request = UUID.randomUUID();
         var catalogReq =
@@ -284,6 +292,12 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
                 || !List.of("PRODUCT", "CATEGORY", "DEFAULT").contains(route.matchedBy())) {
             throw new OrderFailure(503, "INVALID_KITCHEN_ROUTE");
         }
+        String mode = route.serviceMode() == null ? "KDS" : route.serviceMode();
+        String previous = modes.putIfAbsent(route.prepAreaId(), mode);
+        if (!List.of("KDS", "PRINTER", "MANUAL").contains(mode)
+                || (previous != null && !previous.equals(mode))) {
+            throw new OrderFailure(409, "INVALID_PREPARATION_MODE");
+        }
         try {
             return new Order.Quote(
                     facts.variantId(),
@@ -335,7 +349,7 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
     }
 
     private record RouteResult(
-            UUID itemKey, UUID productId, UUID categoryId, UUID prepAreaId, String matchedBy) {
+            UUID itemKey, UUID productId, UUID categoryId, UUID prepAreaId, String matchedBy, String serviceMode) {
     }
 
     private record RouteResponse(
@@ -568,7 +582,7 @@ public class OrderHttpDependencies implements OrderDependencies, AutoCloseable {
     }
 
     private Instant partCompletion(ObjectNode check) {
-        if (!environment.acceptsProfiles(Profiles.of("demo", "test"))) {
+        if (!environment.acceptsProfiles(Profiles.of("local", "demo", "test"))) {
             throw new OrderFailure(503, "PART_CONSUMPTION_UNVERIFIED");
         }
         Instant received = Instant.parse(check.path("receivedAt").asText());

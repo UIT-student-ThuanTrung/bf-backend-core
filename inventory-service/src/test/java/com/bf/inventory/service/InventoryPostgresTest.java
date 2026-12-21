@@ -1939,6 +1939,14 @@ class InventoryPostgresTest {
                         ProductionModels.Trigger.SENT_WITHOUT_KDS);
         assertThatThrownBy(() -> tx.execute(s -> production().consume(who, changed, snapshot)))
                 .hasMessageContaining("different content");
+
+        var manual = new ProductionModels.Consumption(
+                UUID.randomUUID(), request.variantId(), BigDecimal.ONE, request.occurredAt(), List.of(),
+                ProductionModels.Trigger.SENT_WITHOUT_KDS);
+        var receipt = tx.execute(s -> production().consume(who, manual, snapshot));
+        var duplicate = tx.execute(s -> production().consume(who, manual, snapshot));
+        assertThat(receipt.documentId()).isEqualTo(duplicate.documentId());
+        assertThat(balance(out)).isEqualByComparingTo("800");
     }
 
     @Test

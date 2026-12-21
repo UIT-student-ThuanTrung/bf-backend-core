@@ -18,6 +18,7 @@ REQUIRED_METHODS = {
     "conflictingReplayAndLegacyReconciliationNeverAck", "concurrentDuplicatesCreateOneTicket",
     "receiverRollbackLeavesNoReceipt", "receiverRejectionIsDurableAndQuarantined",
     "lostAckReplaysOriginalInstruction", "staleLeaseCannotAcknowledge", "providerOutageDoesNotCreateOrderItem",
+    "manualDiningLineKeepsModeAndConsumesOnceOnReceipt",
     "waiterSeesOnlyConfirmedReadyLineForDiningTable",
     "paidTakeawayReachesReadyOnceWithMatchingQueueAndParts",
     "realtimeAppearsAfterCommitAndNeverForRollbackOrDeniedTarget", "takeawayAndEveryCommittedFieldParticipateInReplayProof",
