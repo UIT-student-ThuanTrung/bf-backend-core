@@ -55,20 +55,26 @@ class TableServiceIntegrationTest {
         UUID nextOrder = UUID.randomUUID();
         Instant now = Instant.parse("2026-11-28T00:00:00Z");
         var occupied = new TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
-                1, 1, "OCCUPIED", now);
+                1, 1, "OCCUPIED", now, new BigDecimal("87000"));
         var paid = new TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
-                1, 2, "OCCUPIED", now);
+                1, 2, "OCCUPIED", now.plusSeconds(90));
         var released = new TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
                 2, 3, "AVAILABLE", now);
         assertThat(tableService.receiveTableEvent(occupied, tenantId, branchId).durable()).isTrue();
         tableService.receiveTableEvent(paid, tenantId, branchId);
+        assertThat(tableService.getTableById(table.id(), branchId).occupiedAt()).isEqualTo(now);
         assertThat(tableService.verifyTable(table.id(), tenantId, branchId).status()).isEqualTo("OCCUPIED");
+        assertThat(tableService.getTableById(table.id(), branchId).currentAmount()).isEqualByComparingTo("87000");
         tableService.receiveTableEvent(released, tenantId, branchId);
+        assertThat(tableService.getTableById(table.id(), branchId).currentAmount()).isZero();
         assertThat(tableService.verifyTable(table.id(), tenantId, branchId).status()).isEqualTo("AVAILABLE");
         tableService.receiveTableEvent(new TableEventRequest(UUID.randomUUID(), table.id(), nextOrder,
-                3, 2, "OCCUPIED", now), tenantId, branchId);
+                3, 2, "OCCUPIED", now, new BigDecimal("64000")), tenantId, branchId);
+        tableService.receiveTableEvent(occupied, tenantId, branchId);
+        assertThat(tableService.getTableById(table.id(), branchId).currentAmount()).isEqualByComparingTo("64000");
         tableService.receiveTableEvent(released, tenantId, branchId);
         tableService.receiveTableEvent(paid, tenantId, branchId);
+        assertThat(tableService.getTableById(table.id(), branchId).occupiedAt()).isEqualTo(now);
         // Same-epoch lower-version AVAILABLE must also be ignored.
         tableService.receiveTableEvent(new TableEventRequest(UUID.randomUUID(), table.id(), firstOrder,
                 3, 1, "AVAILABLE", now), tenantId, branchId);

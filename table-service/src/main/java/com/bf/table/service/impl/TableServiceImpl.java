@@ -44,6 +44,7 @@ import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -418,10 +419,21 @@ public class TableServiceImpl implements TableService {
             table.setClaimEpoch(request.claimEpoch());
             table.setOrderVersion(request.orderVersion());
             TableStatus newStatus = TableStatus.valueOf(request.status());
-            table.setStatus(newStatus);
+            boolean sameClaim = request.claimEpoch() == currentEpoch
+                    && Objects.equals(request.orderId(), table.getCurrentOrderId());
+            if (newStatus != TableStatus.OCCUPIED || !sameClaim || table.getStatus() != TableStatus.BILLING) {
+                table.setStatus(newStatus);
+            }
             if (newStatus == TableStatus.OCCUPIED) {
                 table.setCurrentOrderId(request.orderId());
-                table.setOccupiedAt(request.occurredAt());
+                if (!sameClaim || table.getOccupiedAt() == null) {
+                    table.setOccupiedAt(request.occurredAt());
+                }
+                if (request.currentAmount() != null) {
+                    table.setCurrentAmount(request.currentAmount());
+                } else if (!sameClaim) {
+                    table.setCurrentAmount(BigDecimal.ZERO);
+                }
             } else if (newStatus == TableStatus.AVAILABLE) {
                 table.setCurrentOrderId(null);
                 table.setCurrentOrderCode(null);

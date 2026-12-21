@@ -1204,6 +1204,60 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void paymentPreservesOffsetQuoteAndRecordsOneReceipt() throws Exception {
+        verifyOffsetPayment(false);
+        verifyOffsetPayment(true);
+    }
+
+    private void verifyOffsetPayment(boolean served) throws Exception {
+        var draft = add(create(UUID.randomUUID()));
+        var order = draft.order();
+        var id = order.orderId();
+        String items = schema + ".order_items";
+        as(scope, () -> transactions.write(sql -> sql.update(
+                "UPDATE order_items SET quote=jsonb_set(quote,'{verifiedAt}',to_jsonb(?::text))"
+                + " WHERE order_id=?", "2026-11-16T07:00:00+07:00", id)));
+        String snapshot = "SELECT quote::text FROM " + items + " WHERE order_id=?";
+        var before = root.queryForObject(snapshot, String.class, id);
+        assertThat(before).contains("07:00:00+07:00");
+        int version = order.version();
+        if (served) {
+            var sent = send(draft);
+            var serving = as(scope, () -> repository.get(id));
+            var item = serving.order().items().getFirst().orderItemId();
+            serving.order().progress(item, Order.Progress.IN_PROGRESS);
+            serving.order().progress(item, Order.Progress.DONE);
+            serving.order().progress(item, Order.Progress.SERVED);
+            version = as(scope, () -> repository.save(serving, sent.order().version())).version();
+        }
+        var input = new PaymentInput("CASH", order.balanceDue(), null);
+        for (int i = 0; i < 2; i++) {
+            var result = lifecycleResult(lifecycleHttp(id, "pay", version, "offset-pay-" + served, input, scope));
+            assertThat(result.order().balanceDue()).isZero();
+        }
+        assertThat(root.queryForObject(snapshot, String.class, id)).isEqualTo(before);
+        assertThat(root.queryForObject("SELECT count(*) FROM " + schema
+                + ".order_payments WHERE order_id=?", Integer.class, id)).isOne();
+    }
+
+    @Test
+    void draftPublishesCurrentAmountToTable() throws Exception {
+        var order = add(create(UUID.randomUUID())).order();
+        assertThat(order.balanceDue()).isPositive();
+        var changed = as(scope, () -> service.replace(order.orderId(), order.items().getFirst().orderItemId(),
+                order.version(), "change-quantity", new ItemInput(variant, 3, List.of(), "ít đá"))).order();
+        assertThat(changed.balanceDue()).isGreaterThan(order.balanceDue());
+        assertTableAmount(order.orderId(), order.version(), order.balanceDue());
+        assertTableAmount(changed.orderId(), changed.version(), changed.balanceDue());
+    }
+
+    private void assertTableAmount(UUID id, int version, BigDecimal expected) {
+        assertThat(root.queryForObject("SELECT (payload->>'currentAmount')::numeric FROM " + schema
+                + ".order_outbox WHERE target='TABLE' AND order_id=? AND (payload->>'orderVersion')::int=?",
+                BigDecimal.class, id, version)).isEqualByComparingTo(expected);
+    }
+
+    @Test
     void paymentsPreserveReleasedAndTakeawayClaimsInPostgres() throws Exception {
         var ready = add(create(UUID.randomUUID()));
         var released = lifecycleResult(lifecycleHttp(ready.order().orderId(), "release-table",
