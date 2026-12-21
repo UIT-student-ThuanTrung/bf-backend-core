@@ -67,6 +67,20 @@ public class StaffServiceImpl implements StaffService {
 
     @Override
     @Transactional(readOnly = true)
+    public CurrentBranch currentBranch() {
+        UUID tenant = TenantContextHolder.requireTenantId();
+        UUID branch = TenantContextHolder.getBranchId();
+        if (branch == null) {
+            throw new AccessDeniedException("Branch required");
+        }
+        return branchRepository.findByIdAndTenantId(branch, tenant)
+                .filter(row -> "ACTIVE".equals(row.getStatus()))
+                .map(row -> new CurrentBranch(branch, row.getName()))
+                .orElseThrow(() -> new AccessDeniedException("Branch unavailable"));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
     public List<StaffDisplay> branchNames() {
         UUID tenant = TenantContextHolder.requireTenantId();
         UUID branch = TenantContextHolder.getBranchId();

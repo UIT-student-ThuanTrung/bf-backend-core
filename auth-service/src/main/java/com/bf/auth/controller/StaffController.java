@@ -138,4 +138,10 @@ public class StaffController {
     public ResponseEntity<ApiResponse<List<StaffService.StaffDisplay>>> branchNames() {
         return ResponseEntity.ok(ApiResponse.success(staffService.branchNames()));
     }
+
+    @PreAuthorize("hasAnyRole('CASHIER', 'WAITER')")
+    @GetMapping("/current-branch")
+    public ResponseEntity<ApiResponse<StaffService.CurrentBranch>> currentBranch() {
+        return ResponseEntity.ok(ApiResponse.success(staffService.currentBranch()));
+    }
 }
