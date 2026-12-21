@@ -1158,7 +1158,7 @@ public class OrderService {
         for (var part : request.decision().referenceOnly()) {
             enqueueWaste(sql, request, part, true, List.of());
         }
-        if (held && !saved.order().holdsTable()) {
+        if (held) {
             tableEvent(sql, saved, request.eventId());
         }
     }
@@ -1210,7 +1210,7 @@ public class OrderService {
                             var saved = repository.save(sql, stored, version);
 
                             UUID eventId = UUID.randomUUID();
-                            if (heldTable && !saved.order().holdsTable()) {
+                            if (heldTable) {
                                 tableEvent(sql, saved, null);
                             }
                             var cancelEvent =
@@ -1316,7 +1316,8 @@ public class OrderService {
                                     oldEpoch,
                                     version,
                                     "AVAILABLE",
-                                    Instant.now()));
+                                    Instant.now(),
+                                    BigDecimal.ZERO));
 
                     sql.update(
                             "INSERT INTO order_table_epochs(tenant_id,branch_id,table_id,epoch)"
@@ -1364,7 +1365,8 @@ public class OrderService {
                                     newEpoch,
                                     saved.version(),
                                     "OCCUPIED",
-                                    Instant.now()));
+                                    Instant.now(),
+                                    saved.order().finalPayable()));
 
                     return recordTransfer(sql, key, hash, "MOVE_TABLE", stored.order().items(),
                             saved, saved, oldTableId, oldName, newName, saved);
@@ -1709,7 +1711,8 @@ public class OrderService {
             long claimEpoch,
             int orderVersion,
             String status,
-            Instant occurredAt) {}
+            Instant occurredAt,
+            BigDecimal currentAmount) {}
 
     public record KitchenEvent(
             UUID eventId,
@@ -1807,7 +1810,8 @@ public class OrderService {
                         stored.claimEpoch(),
                         stored.version(),
                         stored.order().holdsTable() ? "OCCUPIED" : "AVAILABLE",
-                        Instant.now()));
+                        Instant.now(),
+                        stored.order().holdsTable() ? stored.order().finalPayable() : BigDecimal.ZERO));
     }
 
     private void enqueue(

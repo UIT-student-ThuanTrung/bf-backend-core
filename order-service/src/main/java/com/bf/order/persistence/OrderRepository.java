@@ -254,6 +254,10 @@ public class OrderRepository {
                 scope.tenantId(),
                 scope.branchId(),
                 order.orderId());
+        // Preserve the original JSON for equivalent quotes. Re-encoding an Instant changes
+        // its offset spelling and trips the financial snapshot guard on payment.
+        var quotes = current.order().items().stream()
+                .collect(Collectors.toMap(Order.Item::orderItemId, Order.Item::quote));
         var retained = new HashSet<UUID>();
         for (var item : order.items()) {
             retained.add(item.orderItemId());
@@ -264,7 +268,8 @@ public class OrderRepository {
                     VALUES(?,?,?,?,?,?,?,?,?::jsonb,?,?,?,?)
                     ON CONFLICT (order_item_id) DO UPDATE SET variant_id=excluded.variant_id,
                         quantity=excluded.quantity,unit_price_snapshot=excluded.unit_price_snapshot,
-                        vat_rate=excluded.vat_rate,quote=excluded.quote,note=excluded.note,status=excluded.status
+                        vat_rate=excluded.vat_rate,quote=CASE WHEN ? THEN order_items.quote ELSE excluded.quote END,
+                        note=excluded.note,status=excluded.status
                     WHERE order_items.tenant_id=excluded.tenant_id AND order_items.branch_id=excluded.branch_id
                         AND coalesce(order_items.billing_order_id,order_items.order_id)=excluded.order_id
                     """,
@@ -280,7 +285,8 @@ public class OrderRepository {
                     item.note(),
                     item.status().name(),
                     item.createdBy(),
-                    Timestamp.from(item.createdAt()));
+                    Timestamp.from(item.createdAt()),
+                    item.quote().equals(quotes.get(item.orderItemId())));
         }
         for (var old : current.order().items()) {
             if (!retained.contains(old.orderItemId())) {
