@@ -74,7 +74,7 @@ public class SalesQuotePreparationService implements SalesQuoteService {
         SalesQuoteResponse quote = calculate(selection, setting, false);
         return new QuoteFacts(2, request.requestId(), request.tenantId(), request.branchId(), selection.productId(),
                 selection.categoryId(), selection.variantId(), quote.unitPriceSnapshot(), quote.vatRate(),
-                quote.revision(), quote.verifiedAt(), quote.options());
+                quote.revision(), quote.verifiedAt(), quote.options(), selection.productName(), selection.variantName());
     }
 
     @Override
