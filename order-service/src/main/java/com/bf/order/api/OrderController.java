@@ -1,6 +1,8 @@
 package com.bf.order.api;
 
 import com.bf.order.domain.OrderLookup;
+import com.bf.order.domain.Order;
+import java.time.LocalDate;
 import com.bf.common.dto.ApiResponse;
 import com.bf.order.api.OrderApi.ApplyDiscountInput;
 import com.bf.order.api.OrderApi.ApplyServiceFeeInput;
@@ -70,8 +72,19 @@ public class OrderController {
     public ApiResponse<List<OrderLookup>> lookup(
             @RequestParam(defaultValue = "false") boolean reviews,
             @RequestParam(defaultValue = "") String search,
-            @RequestParam(defaultValue = "0") int page) {
-        return ApiResponse.success(service.lookup(reviews, search, page));
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "false") boolean management,
+            @RequestParam(required = false) LocalDate from,
+            @RequestParam(required = false) LocalDate to,
+            @RequestParam(required = false) Order.Status status,
+            @RequestParam(required = false) Order.Type orderType,
+            @RequestParam(required = false) UUID tableId,
+            @RequestParam(required = false) UUID createdBy,
+            @RequestParam(required = false) UUID paidBy,
+            @RequestParam(required = false) String method) {
+        var filters = management ? new OrderLookup.Filters(from, to, status, orderType,
+                tableId, createdBy, paidBy, method) : null;
+        return ApiResponse.success(service.lookup(reviews, search, page, filters));
     }
 
     @GetMapping("/takeaway-queue")

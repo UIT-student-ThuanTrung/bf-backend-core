@@ -27,6 +27,7 @@ import com.bf.order.context.OrderJobExecutor;
 import com.bf.order.domain.SentItemChange;
 import com.bf.order.context.OrderScopeContext;
 import com.bf.order.domain.EqualBills;
+import com.bf.order.domain.OrderLookup;
 import com.bf.order.domain.Order;
 import com.bf.order.domain.SentItemChange.Reason;
 import com.bf.order.domain.OrderFailure;
@@ -122,6 +123,19 @@ class OrderBusinessPostgresTest {
         assertThat(as(owner, () -> service.lookup(true, "", 0))).isEmpty();
         assertThat(as(role(OrderScope.Role.MANAGER), () -> service.lookup(false, prefix, 1))).isEmpty();
         var other = new OrderScope(tenant, UUID.randomUUID(), actor, owner.role());
+        var filter = new OrderLookup.Filters(null, null, Order.Status.DRAFT, Order.Type.DINE_IN,
+                order.tableId(), actor, null, null);
+        assertThat(as(owner, () -> service.lookup(false, prefix, 0, filter))).singleElement().satisfies(row -> {
+            assertThat(row.createdBy()).isEqualTo(actor);
+            assertThat(row.tableId()).isEqualTo(order.tableId());
+            assertThat(row.itemTotal()).isZero();
+            assertThat(row.refunds()).isEmpty();
+        });
+        assertThat(as(other, () -> service.lookup(false, prefix, 0, filter))).isEmpty();
+        var paid = new OrderLookup.Filters(null, null, null, null, null, null, actor, "CASH");
+        assertThat(as(owner, () -> service.lookup(false, prefix, 0, paid))).isEmpty();
+        assertThatThrownBy(() -> as(role(OrderScope.Role.MANAGER), () -> service.lookup(false, prefix, 0, filter)))
+                .isInstanceOf(OrderFailure.class);
         assertThat(as(other, () -> service.lookup(false, prefix, 0))).isEmpty();
         assertThatThrownBy(() -> as(scope, () -> service.lookup(false, "", 0))).isInstanceOf(OrderFailure.class);
         assertThatThrownBy(() -> as(owner, () -> service.lookup(false, "%", 0))).isInstanceOf(OrderFailure.class);

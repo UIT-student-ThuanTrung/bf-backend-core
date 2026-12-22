@@ -167,12 +167,26 @@ public class OrderService {
     }
 
     public List<OrderLookup> lookup(boolean reviews, String search, int page) {
+        return lookup(reviews, search, page, null);
+    }
+
+    public List<OrderLookup> lookup(boolean reviews, String search, int page, OrderLookup.Filters filters) {
         var role = OrderScopeContext.require().role();
         if (role != OrderScope.Role.OWNER && role != OrderScope.Role.MANAGER) {
             throw new OrderFailure(403, "FORBIDDEN");
         }
         if (page < 0 || page > 100000 || !search.matches("[a-zA-Z0-9_-]{0,36}")) {
             throw new OrderFailure(400, "INVALID_ORDER_SEARCH");
+        }
+        if (filters != null) {
+            if (role != OrderScope.Role.OWNER) {
+                throw new OrderFailure(403, "FORBIDDEN");
+            }
+            if (reviews || (filters.from() != null && filters.to() != null && filters.to().isBefore(filters.from()))
+                    || (filters.method() != null && !List.of("CASH", "VIETQR", "CARD", "OTHER").contains(filters.method()))) {
+                throw new OrderFailure(400, "INVALID_ORDER_SEARCH");
+            }
+            return repository.management(search.toLowerCase(Locale.ROOT), page, filters);
         }
         return repository.lookup(reviews, search.toLowerCase(Locale.ROOT), page);
     }
