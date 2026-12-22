@@ -1,5 +1,6 @@
 package com.bf.auth.service;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.bf.auth.dto.request.AssignStaffBranchRequest;
 import com.bf.auth.dto.request.CreateStaffRequest;
 import com.bf.auth.dto.request.StaffControl;
@@ -15,7 +16,12 @@ public interface StaffService {
 
     record StaffDisplay(UUID userId, String fullName) {}
 
-    record CurrentBranch(UUID branchId, String name) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    record CurrentBranch(UUID branchId, String name, Boolean vietQrReady, String address, String phone) {
+        public CurrentBranch(UUID branchId, String name) {
+            this(branchId, name, null, null, null);
+        }
+    }
 
     CurrentBranch currentBranch();
 

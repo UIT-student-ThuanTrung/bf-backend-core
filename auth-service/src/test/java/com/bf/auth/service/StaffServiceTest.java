@@ -1,5 +1,7 @@
 package com.bf.auth.service;
 
+import com.bf.auth.repository.BranchPaymentSettingsRepository;
+import com.bf.auth.entity.BranchPaymentSettings;
 import org.mockito.Mockito;
 import org.assertj.core.api.Assertions;
 import com.bf.auth.dto.request.StaffControl;
@@ -88,6 +90,7 @@ class StaffServiceTest {
 
     @Mock private OwnerActivity activity;
     @Mock private AccessRevocationStore revocations;
+    @Mock private BranchPaymentSettingsRepository paymentSettings;
     @InjectMocks private StaffServiceImpl staffService;
 
     private UUID sampleTenantId;
@@ -104,6 +107,20 @@ class StaffServiceTest {
         branch.setName("Bình Thạnh");
         branch.setStatus("ACTIVE");
         when(branchRepository.findByIdAndTenantId(id, sampleTenantId)).thenReturn(Optional.of(branch));
+        branch.setAddress("Số 1");
+        branch.setPhone("123");
+        setAuthentication("ROLE_KITCHEN");
+        assertThat(staffService.currentBranch().address()).isNull();
+        assertThat(staffService.currentBranch().vietQrReady()).isNull();
+        setAuthentication("ROLE_CASHIER");
+        BranchPaymentSettings settings = new BranchPaymentSettings();
+        when(paymentSettings.findByTenantIdAndBranchId(sampleTenantId, id)).thenReturn(Optional.of(settings));
+        assertThat(staffService.currentBranch().vietQrReady()).isFalse();
+        settings.setVietQrEnabled(true);
+        assertThat(staffService.currentBranch().vietQrReady()).isFalse();
+        settings.setVietQrVerifiedAt(Instant.now());
+        assertThat(staffService.currentBranch().vietQrReady()).isTrue();
+        assertThat(staffService.currentBranch().phone()).isEqualTo("123");
         assertThat(staffService.currentBranch().name()).isEqualTo("Bình Thạnh");
         TenantContextHolder.setTenantId(UUID.randomUUID());
         assertThatThrownBy(() -> staffService.currentBranch()).isInstanceOf(AccessDeniedException.class);

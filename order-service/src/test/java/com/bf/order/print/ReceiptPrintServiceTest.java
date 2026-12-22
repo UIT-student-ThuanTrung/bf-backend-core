@@ -50,8 +50,8 @@ class ReceiptPrintServiceTest {
         order.applyDiscounts(null, lineDiscounts, actor, now);
 
         var lineOnly = service.formatReceipt(orderId, "PRE_BILL", false);
-        assertThat(lineOnly.printContent()).contains("Giảm giá:", "-5,000");
-        assertThat(lineOnly.htmlContent()).contains("Giảm giá:", "-5,000");
+        assertThat(lineOnly.printContent()).contains("Giảm giá:", "-5.000");
+        assertThat(lineOnly.htmlContent()).contains("Giảm giá:", "-5.000");
 
         order.applyDiscounts(
                 new ManualDiscountCalculator.AdjustmentInput(
@@ -63,7 +63,7 @@ class ReceiptPrintServiceTest {
         var preBill = service.formatReceipt(orderId, "PRE_BILL", false);
         assertThat(preBill.printType()).isEqualTo("PRE_BILL");
         assertThat(preBill.printContent()).contains("PHIẾU TẠM TÍNH");
-        assertThat(preBill.printContent()).contains("Món-");
+        assertThat(preBill.printContent()).contains("Món chưa lưu tên").doesNotContain("Món-");
         assertThat(preBill.isReprint()).isFalse();
         assertThat(preBill.escPosBase64()).isNotBlank();
 
@@ -72,9 +72,39 @@ class ReceiptPrintServiceTest {
         assertThat(receipt.printType()).isEqualTo("RECEIPT");
         assertThat(receipt.printContent()).contains("HÓA ĐƠN THANH TOÁN");
         assertThat(receipt.printContent()).contains("*** BẢN IN LẠI ***");
-        assertThat(receipt.printContent()).contains("CASH");
-        assertThat(receipt.printContent()).contains("Giảm giá:", "-14,500");
+        assertThat(receipt.printContent()).contains("Tiền mặt");
+        assertThat(receipt.printContent()).contains("Giảm giá:", "-14.500");
         assertThat(receipt.isReprint()).isTrue();
         assertThat(receipt.escPosBase64()).isNotBlank();
+    }
+
+    @Test
+    void printsSnapshotPriceAndLegacyOptionsWithoutIdentifiers() {
+        OrderRepository repository = Mockito.mock(OrderRepository.class);
+        ReceiptPrintService service = new ReceiptPrintService(repository);
+
+        UUID orderId = UUID.randomUUID();
+        UUID tenantId = UUID.randomUUID();
+        UUID branchId = UUID.randomUUID();
+        UUID actor = UUID.randomUUID();
+        Instant now = Instant.parse("2026-11-20T10:00:00Z");
+
+        Order order = new Order(orderId, tenantId, branchId,
+                new Order.OpenShift(UUID.randomUUID(), tenantId, branchId, "OPEN"),
+                UUID.randomUUID(), actor, now, Order.Source.POS);
+
+        var quote = new Order.Quote(UUID.randomUUID(), new BigDecimal("45000"), new BigDecimal("8"),
+                UUID.randomUUID(), "v1", now, List.of(
+                        new Order.Option(UUID.randomUUID(), new BigDecimal("5000"), "Trân châu", "Topping"),
+                        new Order.Option(UUID.randomUUID(), BigDecimal.ZERO)),
+                UUID.randomUUID(), UUID.randomUUID(), "Cold Brew cam", "L");
+        order.add(new Order.Item(UUID.randomUUID(), quote, 2, null, Order.Progress.DRAFT, actor, now));
+        when(repository.get(orderId)).thenReturn(new OrderRepository.Stored(order, 1, 1L));
+        var request = new ReceiptPrintService.PrintReceiptRequest("MM_58", true, null, null,
+                "Bàn 10", null, null, false, "Mộc Coffee", "Bình Thạnh", "123");
+        var result = service.formatReceipt(orderId, "RECEIPT", request);
+        assertThat(result.printContent()).contains("Mộc Coffee", "Bình Thạnh", "Bàn 10", "Cold Brew cam (L)",
+                "Trân châu +5.000", "Tùy chọn 0", "2 x 50.000", "100.000", "Tại bàn")
+                .doesNotContain("DINE_IN", "Món-", "NHÀ HÀNG");
     }
 }

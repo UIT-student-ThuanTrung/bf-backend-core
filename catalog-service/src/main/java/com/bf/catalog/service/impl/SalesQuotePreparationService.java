@@ -107,7 +107,7 @@ public class SalesQuotePreparationService implements SalesQuoteService {
         for (var item : selection.options()) {
             BigDecimal delta = item.priceDelta() != null
                     ? item.priceDelta().setScale(0, RoundingMode.HALF_UP) : BigDecimal.ZERO;
-            optionQuotes.add(new OptionQuote(item.optionItemId(), delta));
+            optionQuotes.add(new OptionQuote(item.optionItemId(), delta, item.name(), item.groupName()));
         }
 
         BigDecimal base = setting != null && setting.getMenuPrice() != null
