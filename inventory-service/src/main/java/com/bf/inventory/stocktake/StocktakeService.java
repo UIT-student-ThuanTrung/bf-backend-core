@@ -1,5 +1,6 @@
 package com.bf.inventory.stocktake;
 
+import com.bf.inventory.production.PurchaseLots;
 import static com.bf.inventory.stocktake.StocktakeModels.Action;
 import static com.bf.inventory.stocktake.StocktakeModels.Approve;
 import static com.bf.inventory.stocktake.StocktakeModels.Count;
@@ -712,6 +713,7 @@ public class StocktakeService {
                                     w.branchId(),
                                     line.ingredientId(),
                                     line.diffQty());
+            PurchaseLots.checkBalance(repo.jdbc(), w, line.ingredientId(), balance);
             repo.jdbc()
                     .update(
                             "insert into stock_movements(tenant_id,branch_id,ingredient_id,qty_change,balance_after,"

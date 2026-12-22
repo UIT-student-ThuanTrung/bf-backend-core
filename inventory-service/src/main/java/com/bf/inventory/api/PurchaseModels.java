@@ -9,6 +9,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -31,7 +32,13 @@ public final class PurchaseModels {
             @NotNull @DecimalMin(value = "0", inclusive = false) @Digits(integer = 9, fraction = 3)
                     BigDecimal quantity,
             @NotNull @DecimalMin("0") @Digits(integer = 12, fraction = 2) BigDecimal unitPrice,
-            @Size(max = 255) String zeroPriceReason) {}
+            @Size(max = 255) String zeroPriceReason,
+            @Size(max = 80) String lotCode, LocalDate expiryDate) {
+        public LineInput(UUID ingredientId, String rawName, String purchaseUnit, BigDecimal quantity,
+                         BigDecimal unitPrice, String zeroPriceReason) {
+            this(ingredientId, rawName, purchaseUnit, quantity, unitPrice, zeroPriceReason, null, null);
+        }
+    }
 
     public record DraftInput(
             UUID supplierId,
@@ -57,7 +64,7 @@ public final class PurchaseModels {
             BigDecimal lineTotal,
             BigDecimal baselinePrice,
             BigDecimal baseUnitPrice,
-            BigDecimal priceChangePercent) {}
+            BigDecimal priceChangePercent, String lotCode, LocalDate expiryDate) {}
 
     @io.swagger.v3.oas.annotations.media.Schema(name = "PurchaseReceipt")
     public record Receipt(

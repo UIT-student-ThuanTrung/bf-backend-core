@@ -1,5 +1,6 @@
 package com.bf.inventory.service;
 
+import com.bf.inventory.production.PurchaseLots;
 import com.bf.inventory.api.InventoryException;
 import com.bf.inventory.api.InventoryModels.Ingredient;
 import com.bf.inventory.api.InventoryModels.Page;
@@ -480,7 +481,11 @@ public class PurchaseService {
                                                                 l.unitPrice()
                                                                         .stripTrailingZeros()
                                                                         .toPlainString(),
-                                                                l.zeroPriceReason()))
+                                                                l.lotCode() == null && l.expiryDate() == null
+                                                                        ? l.zeroPriceReason()
+                                                                        : fingerprint(Arrays.asList(
+                                                                                l.zeroPriceReason(),
+                                                                                l.lotCode(), l.expiryDate()))))
                                         .toList()));
         purchases
                 .jdbc()
@@ -537,13 +542,17 @@ public class PurchaseService {
     private void writeLines(InventoryIdentity who, UUID id, List<LineInput> lines) {
         for (int i = 0; i < lines.size(); i++) {
             var l = lines.get(i);
+            if ((l.lotCode() == null) != (l.expiryDate() == null)
+                    || (l.lotCode() != null && (l.lotCode().isBlank() || l.lotCode().length() > 80))) {
+                throw new InventoryException(400, "Nhập cả mã lô và hạn sử dụng.");
+            }
             purchases
                     .jdbc()
                     .update(
                             "insert into"
                                 + " purchase_receipt_lines(line_id,tenant_id,branch_id,receipt_id,position,"
-                                + "ingredient_id,raw_name,purchase_unit,quantity,unit_price,zero_price_reason)"
-                                + " values (?,?,?,?,?,?,?,?,?,?,?)",
+                                + "ingredient_id,raw_name,purchase_unit,quantity,unit_price,zero_price_reason,lot_code,expiry_date)"
+                                + " values (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                             UUID.randomUUID(),
                             who.tenantId(),
                             who.branchId(),
@@ -554,7 +563,7 @@ public class PurchaseService {
                             l.purchaseUnit().trim(),
                             l.quantity(),
                             l.unitPrice(),
-                            l.zeroPriceReason());
+                            l.zeroPriceReason(), l.lotCode() == null ? null : l.lotCode().strip(), l.expiryDate());
         }
     }
 
@@ -925,6 +934,15 @@ public class PurchaseService {
                                 l.line().lineId(),
                                 cost,
                                 who.userId());
+                if (l.line().expiryDate() != null) {
+                    purchases.jdbc().update("""
+                            insert into purchase_lots(tenant_id,branch_id,ingredient_id,lot_id,lot_code,
+                                expires_at,received,remaining)
+                            values(?,?,?,?,?,(?::date+1)::timestamp at time zone 'Asia/Ho_Chi_Minh',?,?)
+                            """, who.tenantId(), who.branchId(), group.ingredient(), l.line().lineId(),
+                            l.line().lotCode(), l.line().expiryDate(), l.quantity(), l.quantity());
+                    PurchaseLots.checkBalance(purchases.jdbc(), who, group.ingredient(), balance);
+                }
                 var warning =
                         quote.warnings().stream()
                                 .filter(w -> w.ingredientId().equals(group.ingredient()))
