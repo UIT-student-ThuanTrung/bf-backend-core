@@ -1997,11 +1997,31 @@ class OrderBusinessPostgresTest {
     }
 
     @Test
+    void draftDiscardRecordsActorOnceAndRequiresReason() {
+        UUID id = create(UUID.randomUUID()).order().orderId();
+        for (String invalid : new String[]{null, "  ", "x".repeat(251)}) {
+            assertThatThrownBy(() -> as(scope, () -> service.discard(id, 0, "drop", invalid)))
+                    .hasMessage("INVALID_DISCARD_REASON");
+        }
+        var result = as(scope, () -> service.discard(id, 0, "drop", " Nhầm bàn "));
+        assertThat(as(scope, () -> service.discard(id, 0, "drop", "Nhầm bàn")).order().version())
+                .isEqualTo(result.order().version());
+        assertThatThrownBy(() -> as(scope, () -> service.discard(id, 0, "drop", "Khác")))
+                .hasMessage("IDEMPOTENCY_PAYLOAD_MISMATCH");
+        var filter = new OrderLookup.Filters(null, null, Order.Status.CANCELLED, null, null, null, null, null);
+        var row = as(role(OrderScope.Role.OWNER), () -> service.lookup(false, "", 0, filter)).getFirst();
+        assertThat(row.draftDiscard().actorId()).isEqualTo(scope.userId());
+        assertThat(row.draftDiscard().reason()).isEqualTo("Nhầm bàn");
+        assertThat(row.draftDiscard().occurredAt()).isNotNull();
+        assertThat(row.cancellations()).isEmpty();
+    }
+
+    @Test
     void discardReleasesClaimAndEpochFencesPreviousOccupant() {
         UUID table = UUID.randomUUID();
         var a = create(table);
         long first = as(scope, () -> repository.get(a.order().orderId()).claimEpoch());
-        as(scope, () -> service.discard(a.order().orderId(), 0, "discard"));
+        as(scope, () -> service.discard(a.order().orderId(), 0, "discard", "Duplicate"));
         var b = create(table);
         long next = as(scope, () -> repository.get(b.order().orderId()).claimEpoch());
         assertThat(next).isGreaterThan(first);
@@ -2673,7 +2693,7 @@ class OrderBusinessPostgresTest {
         int version =
                 as(scope, () -> contacts.put(id, 0, new OrderContactService.Input("Khách", null)));
         assertThat(as(scope, () -> contacts.get(id).contact().contactExpiresAt())).isNull();
-        as(scope, () -> service.discard(id, version, "discard-contact"));
+        as(scope, () -> service.discard(id, version, "discard-contact", "Duplicate"));
         Instant completed =
                 root.queryForObject(
                                 "SELECT completed_at FROM " + schema + ".orders", Timestamp.class)
@@ -3204,7 +3224,7 @@ class OrderBusinessPostgresTest {
                                                 service.discard(
                                                         id,
                                                         first.order().version(),
-                                                        "blocked-discard")))
+                                                        "blocked-discard", "Duplicate")))
                 .hasMessage("FINANCIAL_DATA_LOCKED_AFTER_PAYMENT");
         assertThatThrownBy(
                         () ->
