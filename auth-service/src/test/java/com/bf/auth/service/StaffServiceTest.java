@@ -1,6 +1,5 @@
 package com.bf.auth.service;
 
-import com.bf.auth.repository.BranchPaymentSettingsRepository;
 import com.bf.auth.entity.BranchPaymentSettings;
 import org.mockito.Mockito;
 import org.assertj.core.api.Assertions;
@@ -90,7 +89,7 @@ class StaffServiceTest {
 
     @Mock private OwnerActivity activity;
     @Mock private AccessRevocationStore revocations;
-    @Mock private BranchPaymentSettingsRepository paymentSettings;
+    @Mock private BranchPaymentReader paymentReader;
     @InjectMocks private StaffServiceImpl staffService;
 
     private UUID sampleTenantId;
@@ -111,10 +110,12 @@ class StaffServiceTest {
         branch.setPhone("123");
         setAuthentication("ROLE_KITCHEN");
         assertThat(staffService.currentBranch().address()).isNull();
+        setAuthentication("ROLE_WAITER");
+        assertThat(staffService.currentBranch().phone()).isNull();
         assertThat(staffService.currentBranch().vietQrReady()).isNull();
         setAuthentication("ROLE_CASHIER");
         BranchPaymentSettings settings = new BranchPaymentSettings();
-        when(paymentSettings.findByTenantIdAndBranchId(sampleTenantId, id)).thenReturn(Optional.of(settings));
+        when(paymentReader.read(sampleTenantId, id)).thenReturn(Optional.of(settings));
         assertThat(staffService.currentBranch().vietQrReady()).isFalse();
         settings.setVietQrEnabled(true);
         assertThat(staffService.currentBranch().vietQrReady()).isFalse();
