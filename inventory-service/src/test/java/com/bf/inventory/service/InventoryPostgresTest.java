@@ -22,6 +22,7 @@ import com.bf.inventory.production.ProductionService;
 import com.bf.inventory.repository.InventoryRepository;
 import com.bf.inventory.repository.PurchaseRepository;
 import com.bf.inventory.repository.StockQueryRepository;
+import com.bf.inventory.production.ExpiryModels;
 import com.bf.inventory.security.InventoryIdentity;
 import com.bf.inventory.stocktake.StocktakeModels;
 import com.bf.inventory.stocktake.StocktakeService;
@@ -59,6 +60,8 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Comparator;
 import java.util.List;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
@@ -1789,6 +1792,58 @@ class InventoryPostgresTest {
     }
 
     @Test
+    void purchasedLotsUseEarliestValidThenUndatedAndRequireSeparateDisposalApproval() {
+        var raw = create();
+        var out = semi();
+        var p = purchases();
+        for (int day : List.of(5, -1, 1)) {
+            var line = new PurchaseModels.LineInput(raw.ingredientId(), "Tea", "g", new BigDecimal("80"),
+                    BigDecimal.TEN, null, "LOT" + day,
+                    LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh")).plusDays(day));
+            var receipt = tx.execute(s -> p.create(owner, UUID.randomUUID(),
+                    new PurchaseModels.DraftInput(null, "PAID", "CASH", List.of(line))));
+            confirm(p, receipt, false);
+        }
+        var plain = tx.execute(s -> p.create(owner, UUID.randomUUID(),
+                input(raw.ingredientId(), "40", "10", "PAID", null)));
+        confirm(p, plain, false);
+        post(draft(raw, out), productionInput(raw, "1000", Instant.now(), 60, "0"));
+        var lots = tx.execute(s -> production().expiryLots(owner)).lots().stream()
+                .filter(l -> l.ingredientId().equals(raw.ingredientId())).toList();
+        assertThat(lots).extracting(ExpiryModels.Entry::lotCode).containsExactly("LOT-1", "LOT5");
+        assertThat(lots.getLast().remaining()).isEqualByComparingTo("60");
+        post(draft(raw, out), productionInput(raw, "1000", Instant.now(), 60, "0"));
+        var batch = draft(raw, out);
+        assertThatThrownBy(() -> post(batch, productionInput(raw, "1000", Instant.now(), 60, "0")))
+                .isInstanceOf(InventoryException.class);
+        assertThat(balance(raw)).isEqualByComparingTo("80");
+        var staff = new InventoryIdentity(owner.tenantId(), owner.branchId(), UUID.randomUUID(), "STOREKEEPER");
+        var other = new InventoryIdentity(owner.tenantId(), UUID.randomUUID(), UUID.randomUUID(), "OWNER");
+        var foreign = new InventoryIdentity(UUID.randomUUID(), owner.branchId(), UUID.randomUUID(), "OWNER");
+        var yes = new ExpiryModels.Decision(true);
+        var no = new ExpiryModels.Decision(false);
+        var lot = lots.getFirst().lotId();
+        var proposal = new ExpiryModels.Proposal(UUID.randomUUID(), lot, BigDecimal.TEN, "Expired");
+        assertThatThrownBy(() -> tx.execute(s -> production().proposeExpiry(owner, proposal)))
+                .isInstanceOf(InventoryException.class);
+        tx.execute(s -> production().proposeExpiry(staff, proposal));
+        tx.execute(s -> production().proposeExpiry(staff, proposal));
+        for (var who : List.of(staff, other, foreign,
+                new InventoryIdentity(owner.tenantId(), owner.branchId(), staff.userId(), "MANAGER"))) {
+            assertThatThrownBy(() -> tx.execute(s -> production().decideExpiry(who, proposal.requestId(), yes)))
+                    .isInstanceOf(InventoryException.class);
+        }
+        tx.execute(s -> production().decideExpiry(owner, proposal.requestId(), no));
+        assertThat(balance(raw)).isEqualByComparingTo("80");
+        var next = new ExpiryModels.Proposal(UUID.randomUUID(), lot, BigDecimal.TEN, "Expired");
+        tx.execute(s -> production().proposeExpiry(staff, next));
+        var first = tx.execute(s -> production().decideExpiry(owner, next.requestId(), yes));
+        var retry = tx.execute(s -> production().decideExpiry(owner, next.requestId(), yes));
+        assertThat(first.documentId()).isNotNull().isEqualTo(retry.documentId());
+        assertThat(balance(raw)).isEqualByComparingTo("70");
+    }
+
+    @Test
     void expiredLotWasteHasOneStockEffectAndDoesNotReturnRawInputs() {
         var raw = create();
         var out = semi();
@@ -1799,8 +1854,14 @@ class InventoryPostgresTest {
         var lot = tx.execute(s -> production().lots(owner, out.ingredientId())).getFirst();
         var request =
                 new ProductionModels.Waste(UUID.randomUUID(), new BigDecimal("1000"), "EXPIRED");
-        var first = tx.execute(s -> production().waste(owner, lot.lotId(), request));
-        var retry = tx.execute(s -> production().waste(owner, lot.lotId(), request));
+        assertThatThrownBy(() -> tx.execute(s -> production().waste(owner, lot.lotId(), request)))
+                .isInstanceOf(InventoryException.class);
+        var staff = new InventoryIdentity(owner.tenantId(), owner.branchId(), UUID.randomUUID(), "STOREKEEPER");
+        var proposal = new ExpiryModels.Proposal(UUID.randomUUID(), lot.lotId(), request.quantity(), "Expired");
+        tx.execute(s -> production().proposeExpiry(staff, proposal));
+        var yes = new ExpiryModels.Decision(true);
+        var first = tx.execute(s -> production().decideExpiry(owner, proposal.requestId(), yes));
+        var retry = tx.execute(s -> production().decideExpiry(owner, proposal.requestId(), yes));
         assertThat(first.documentId()).isEqualTo(retry.documentId());
         assertThat(balance(out)).isZero();
         assertThat(balance(raw)).isEqualByComparingTo("900");

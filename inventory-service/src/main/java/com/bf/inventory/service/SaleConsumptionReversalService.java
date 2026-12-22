@@ -1,5 +1,6 @@
 package com.bf.inventory.service;
 
+import com.bf.inventory.production.PurchaseLots;
 import com.bf.inventory.api.InventoryException;
 import com.bf.inventory.api.InventoryModels.Ingredient;
 import com.bf.inventory.dto.request.SaleConsumptionReversalRequest;
@@ -108,6 +109,7 @@ public class SaleConsumptionReversalService {
                     line.unitCost());
         }
 
+        PurchaseLots.restore(repo.jdbc(), who, saleDocumentId);
         List<Map.Entry<UUID, BigDecimal>> allocations = repo.jdbc().query(
                 "select a.lot_id, a.quantity from production_allocations a"
                         + " join inventory_processing_lines l"

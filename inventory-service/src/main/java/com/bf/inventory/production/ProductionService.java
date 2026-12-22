@@ -511,6 +511,59 @@ public class ProductionService {
                         request.optionItemIds().stream().sorted().toList()));
     }
 
+    public ExpiryModels.Overview expiryLots(InventoryIdentity w) {
+        scope(w, false);
+        if ("KITCHEN".equals(w.role())) {
+            throw error(403, "Inventory access required");
+        }
+        return new ExpiryWorkflow(repo.jdbc(), w).overview();
+    }
+
+    public ExpiryModels.Request proposeExpiry(InventoryIdentity w, ExpiryModels.Proposal input) {
+        scope(w, false);
+        if (!"STOREKEEPER".equals(w.role())) {
+            throw error(403, "Storekeeper required");
+        }
+        repo.lockBranch(w);
+        quantity(input.quantity(), false);
+        return new ExpiryWorkflow(repo.jdbc(), w).propose(input);
+    }
+
+    public ExpiryModels.Request decideExpiry(InventoryIdentity w, UUID id, ExpiryModels.Decision decision) {
+        scope(w, true);
+        var flow = new ExpiryWorkflow(repo.jdbc(), w);
+        var req = flow.request(id);
+        String status = decision.approve() ? "APPROVED" : "REJECTED";
+        if (status.equals(req.status())) {
+            return req;
+        }
+        if (!"PENDING".equals(req.status())) {
+            throw error(409, "Đề nghị đã được xử lý.");
+        }
+        if (!decision.approve()) {
+            return flow.finish(id, status, null);
+        }
+        var entry = flow.verify(req.lotId(), req.quantity());
+        var material = lock(w, List.of(entry.ingredientId())).get(entry.ingredientId());
+        var balance = repo.jdbc().queryForObject(
+                "select quantity from stock_balances where tenant_id=? and branch_id=? and ingredient_id=? for update",
+                BigDecimal.class, w.tenantId(), w.branchId(), entry.ingredientId());
+        if (balance == null || balance.compareTo(req.quantity()) < 0) {
+            throw error(409, "Tồn kho không đủ để hủy.");
+        }
+        UUID doc = UUID.randomUUID();
+        Instant at = Instant.now();
+        insertDocument(w, doc, "WASTE", UUID.randomUUID(), hash(List.of(id, req.lotId())),
+                encode(req), at, BigDecimal.ZERO, "EXPIRED");
+        UUID line = postLine(w, doc, material, req.quantity().negate(), cost(w, material), "WASTE", at, false);
+        if ("RAW".equals(entry.kind())) {
+            PurchaseLots.allocate(repo.jdbc(), w, req.lotId(), line, req.quantity());
+        } else {
+            allocate(w, req.lotId(), line, req.quantity(), false);
+        }
+        return flow.finish(id, status, doc);
+    }
+
     public Document waste(InventoryIdentity w, UUID lotId, Waste request) {
         scope(w, true);
         key(w, "WASTE", request.operationKey());
@@ -528,6 +581,9 @@ public class ProductionService {
         var lot = lot(w, lotId);
         var material = lock(w, List.of(lot.ingredientId())).get(lot.ingredientId());
         lot = lot(w, lotId);
+        if (!lot.expiresAt().isAfter(Instant.now())) {
+            throw error(409, "Lô đã hết hạn cần có đề nghị hủy được duyệt.");
+        }
         if (lot.remainingQuantity().compareTo(request.quantity()) < 0) {
             throw error(409, "Waste exceeds lot balance");
         }
@@ -738,6 +794,9 @@ public class ProductionService {
                         line,
                         cost,
                         w.userId());
+        if (pick && q.signum() < 0 && material.kind().equals("RAW")) {
+            PurchaseLots.consume(repo.jdbc(), w, material.ingredientId(), line, q.abs(), at, balance);
+        }
         if (pick && q.signum() < 0 && material.kind().equals("SEMI_FINISHED")) {
             BigDecimal left = pick(w, material.ingredientId(), line, q.abs(), at, false);
             if (left.signum() > 0) {
@@ -1150,6 +1209,7 @@ public class ProductionService {
                     Instant.now(),
                     false);
         }
+        PurchaseLots.restore(repo.jdbc(), w, batchId);
         var allocations =
                 repo.jdbc()
                         .query(
