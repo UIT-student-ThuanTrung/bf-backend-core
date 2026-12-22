@@ -1,6 +1,6 @@
 package com.bf.auth.service.impl;
 
-import com.bf.auth.repository.BranchPaymentSettingsRepository;
+import com.bf.auth.service.BranchPaymentReader;
 import com.bf.auth.service.AccessRevocationStore;
 import com.bf.auth.device.OwnerActivity;
 import com.bf.auth.dto.request.AssignStaffBranchRequest;
@@ -82,7 +82,7 @@ public class StaffServiceImpl implements StaffService {
                             .noneMatch(grant -> "ROLE_CASHIER".equals(grant.getAuthority()))) {
                         return new CurrentBranch(branch, row.getName());
                     }
-                    boolean ready = paymentSettings.findByTenantIdAndBranchId(tenant, branch)
+                    boolean ready = paymentReader.read(tenant, branch)
                             .filter(settings -> settings.isVietQrEnabled() && settings.getVietQrVerifiedAt() != null)
                             .isPresent();
                     return new CurrentBranch(branch, row.getName(), ready, row.getAddress(), row.getPhone());
@@ -111,7 +111,7 @@ public class StaffServiceImpl implements StaffService {
     private static final Set<String> STAFF_LOGIN_ROLES =
             Set.of("CASHIER", "WAITER", "KITCHEN", "STOREKEEPER", "MANAGER");
 
-    private final BranchPaymentSettingsRepository paymentSettings;
+    private final BranchPaymentReader paymentReader;
     private final OwnerActivity activity;
     private final UserRepository userRepository;
     private final TenantRepository tenantRepository;
