@@ -178,29 +178,14 @@ public class InventoryRepository {
     public Page<Ingredient> list(UUID tenant, String q, Boolean active, int page, int size) {
         String state = active == null ? null : active.toString();
         // Cast nullable bind explicitly so PostgreSQL can infer its type.
-        String filter =
-                " where tenant_id=? and position(lower(?) in lower(name))>0 and (cast(? as boolean) is null "
-                        + "or is_active=cast(? as boolean))";
-        long count =
-                jdbc.queryForObject(
-                        "select count(*) from ingredients" + filter,
-                        Long.class,
-                        tenant,
-                        q,
-                        state,
-                        state);
-        var rows =
-                jdbc.query(
-                        "select * from ingredients"
-                                + filter
-                                + " order by name,ingredient_id limit ? offset ?",
-                        mapper,
-                        tenant,
-                        q,
-                        state,
-                        state,
-                        size,
-                        (long) page * size);
+        String filter = " from ingredients i " + IngredientSearch.TERM
+                + " where i.tenant_id=? and (cast(? as boolean) is null or i.is_active=cast(? as boolean)) "
+                + IngredientSearch.MATCH;
+        long count = jdbc.queryForObject(
+                "select count(*)" + filter, Long.class, q, tenant, state, state);
+        var rows = jdbc.query(
+                "select i.*" + filter + IngredientSearch.ORDER,
+                mapper, q, tenant, state, state, size, (long) page * size);
         if (!rows.isEmpty()) {
             var unitsById = new HashMap<UUID, List<Unit>>();
             var args = new ArrayList<Object>();

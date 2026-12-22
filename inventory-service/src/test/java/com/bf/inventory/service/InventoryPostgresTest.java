@@ -2314,6 +2314,28 @@ class InventoryPostgresTest {
     }
 
     @Test
+    void unifiedSearchPreservesScopePagingAndBarcodePriority() {
+        var item = tx.execute(s -> service.create(owner, new CreateIngredient(
+                "MINT", "Bạc hà Đà Lạt", "g", null, null, BigDecimal.ZERO, List.of(), false)));
+        var repo = new InventoryRepository(jdbc);
+        var lookup = new IngredientLookupService(repo);
+        var query = new StockQueryService(repo, new StockQueryRepository(jdbc), 10000);
+        tx.executeWithoutResult(s -> lookup.barcode(owner, item.ingredientId(), "00123456"));
+        tx.execute(s -> service.create(owner, new CreateIngredient(
+                "OTHER", "A 00123456", "g", null, null, BigDecimal.ZERO, List.of(), false)));
+        for (String term : List.of("bac ha da lat", "BẠC HÀ", "mint", "00123456")) {
+            var page = tx.execute(s -> service.list(owner, term, true, 0, 1));
+            assertThat(page.content().getFirst().ingredientId()).isEqualTo(item.ingredientId());
+            assertThat(tx.execute(s -> query.balances(owner, term, true, null, 0, 1))
+                    .content().getFirst().ingredientId()).isEqualTo(item.ingredientId());
+            assertThat(tx.execute(s -> service.list(owner, term, false, 0, 1)).content()).isEmpty();
+        }
+        assertThat(tx.execute(s -> service.list(owner, "00123456", null, 1, 1)).totalElements()).isEqualTo(2);
+        var foreign = new InventoryIdentity(UUID.randomUUID(), owner.branchId(), owner.userId(), "OWNER");
+        assertThat(tx.execute(s -> service.list(foreign, "mint", null, 0, 20)).content()).isEmpty();
+    }
+
+    @Test
     void stockListingSearchThresholdAndExportHaveNoSideEffects() {
         var i = create();
         var query =
@@ -2391,6 +2413,10 @@ class InventoryPostgresTest {
                 new PurchaseModels.DraftInput(null, "PAID", "CASH", List.of(line))));
         assertThat(tx.execute(s -> lookup.lookup(owner, "market alias 938")).size()).isZero();
         confirm(p, draft, false);
+        var other = new InventoryIdentity(owner.tenantId(), UUID.randomUUID(), owner.userId(), "OWNER");
+        assertThat(tx.execute(s -> service.list(owner, "market alias 938", null, 0, 20))
+                .content().getFirst().ingredientId()).isEqualTo(item.ingredientId());
+        assertThat(tx.execute(s -> service.list(other, "market alias 938", null, 0, 20)).content()).isEmpty();
         assertThat(tx.execute(s -> lookup.lookup(owner, "market alias 938")).getFirst().ingredientId())
                 .isEqualTo(item.ingredientId());
     }

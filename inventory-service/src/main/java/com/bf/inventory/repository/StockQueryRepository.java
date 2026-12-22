@@ -44,11 +44,11 @@ public class StockQueryRepository {
             """
             from ingredients i left join stock_balances b
               on b.tenant_id=i.tenant_id and b.ingredient_id=i.ingredient_id and b.branch_id=?
+            """ + IngredientSearch.TERM + """
             where i.tenant_id=?
-              and (position(lower(?) in lower(i.name))>0 or position(lower(?) in lower(i.ingredient_code))>0)
               and (cast(? as boolean) is null or i.is_active=cast(? as boolean))
               and (cast(? as boolean) is null or (coalesce(b.quantity,0)<i.min_stock)=cast(? as boolean))
-            """;
+            """ + IngredientSearch.MATCH;
     private static final RowMapper<Balance> BALANCE =
             (r, n) ->
                     new Balance(
@@ -69,7 +69,7 @@ public class StockQueryRepository {
             UUID tenant, UUID branch, String q, Boolean active, Boolean below, int page, int size) {
         String a = active == null ? null : active.toString(),
                 low = below == null ? null : below.toString();
-        Object[] filter = {branch, tenant, q, q, a, a, low, low};
+        Object[] filter = {branch, q, tenant, a, a, low, low};
         long count = jdbc.queryForObject("select count(*) " + BALANCES, Long.class, filter);
         var args = new ArrayList<Object>();
         args.add(branch);
@@ -87,7 +87,7 @@ public class StockQueryRepository {
                           coalesce(b.quantity,0)<i.min_stock as below_min,i.is_active
                         """
                                 + BALANCES
-                                + " order by i.name,i.ingredient_id limit ? offset ?",
+                                + IngredientSearch.ORDER,
                         BALANCE,
                         args.toArray());
         return new Page<>(content, page, size, count, (count + size - 1) / size);
