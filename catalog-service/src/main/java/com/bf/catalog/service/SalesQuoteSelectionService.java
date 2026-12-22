@@ -41,7 +41,11 @@ public class SalesQuoteSelectionService {
         }
     }
 
-    public record Option(UUID optionItemId, BigDecimal priceDelta) {}
+    public record Option(UUID optionItemId, BigDecimal priceDelta, String name, String groupName) {
+        public Option(UUID optionItemId, BigDecimal priceDelta) {
+            this(optionItemId, priceDelta, null, null);
+        }
+    }
 
     public record Selection(
             UUID variantId,
@@ -146,7 +150,7 @@ public class SalesQuoteSelectionService {
                 throw invalidSelection();
             }
             counts.merge(parent.getId(), 1, Integer::sum);
-            options.add(new Option(item.getId(), item.getPriceDelta()));
+            options.add(new Option(item.getId(), item.getPriceDelta(), item.getItemName(), parent.getGroupName()));
         }
         for (var group : groups.values()) {
             int count = counts.getOrDefault(group.getId(), 0);

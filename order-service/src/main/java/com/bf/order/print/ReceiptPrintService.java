@@ -23,6 +23,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.text.NumberFormat;
 import java.time.Duration;
+import java.time.ZoneId;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -146,7 +147,7 @@ public class ReceiptPrintService implements AutoCloseable {
 
         String sep = "=".repeat(cols);
         String dash = "-".repeat(cols);
-        NumberFormat nf = NumberFormat.getInstance(Locale.US);
+        NumberFormat nf = NumberFormat.getInstance(Locale.forLanguageTag("vi-VN"));
 
         String effectiveStoreName = (request != null && request.storeName() != null && !request.storeName().isBlank())
                 ? request.storeName()
@@ -160,8 +161,16 @@ public class ReceiptPrintService implements AutoCloseable {
         String orderCode = "ORD-" + order.orderId().toString().substring(0, 8).toUpperCase(Locale.ROOT);
         String tableDisplay = (request != null && request.tableName() != null && !request.tableName().isBlank())
                 ? request.tableName()
-                : (order.tableId() != null ? order.tableId().toString().substring(0, 8) : null);
+                : (order.tableId() != null ? "Chưa rõ tên" : null);
 
+        var actor = OrderScopeContext.current();
+        String cashier = request != null && actor != null && (isPreBill || (!order.payments().isEmpty()
+                && order.payments().stream().allMatch(p -> actor.userId().equals(p.paidBy()))))
+                ? clean(request.cashierName()) : "";
+        effectiveStoreName = clean(effectiveStoreName);
+        effectiveStoreAddress = clean(effectiveStoreAddress);
+        effectiveStorePhone = clean(effectiveStorePhone);
+        tableDisplay = tableDisplay == null ? null : clean(tableDisplay);
         StringBuilder sb = new StringBuilder();
         sb.append(sep).append("\n");
         sb.append(center(effectiveStoreName, cols)).append("\n");
@@ -183,16 +192,17 @@ public class ReceiptPrintService implements AutoCloseable {
         sb.append(sep).append("\n");
         sb.append("Mã đơn: ").append(orderCode).append("\n");
         if (order.queueNo() != null && !order.queueNo().isBlank()) {
-            sb.append("Số thứ tự (Queue): ").append(order.queueNo()).append("\n");
+            sb.append("Số thứ tự: ").append(order.queueNo()).append("\n");
         }
         if (tableDisplay != null) {
             sb.append("Bàn: ").append(tableDisplay).append("\n");
         }
-        if (request != null && request.cashierName() != null && !request.cashierName().isBlank()) {
-            sb.append("Thu ngân: ").append(request.cashierName()).append("\n");
+        if (!cashier.isBlank()) {
+            sb.append("Thu ngân: ").append(cashier).append("\n");
         }
-        sb.append("Loại đơn: ").append(order.orderType()).append("\n");
-        sb.append("Thời gian: ").append(DateTimeFormatter.ISO_INSTANT.format(now)).append("\n");
+        sb.append("Loại đơn: ").append(order.tableId() == null ? "Mang đi" : "Tại bàn").append("\n");
+        sb.append("Thời gian: ").append(DateTimeFormatter.ofPattern("HH:mm:ss dd/MM/yyyy")
+                .withZone(ZoneId.of("Asia/Ho_Chi_Minh")).format(now)).append("\n");
         sb.append(dash).append("\n");
 
         List<Map<String, Object>> hubItems = new ArrayList<>();
@@ -202,9 +212,31 @@ public class ReceiptPrintService implements AutoCloseable {
             }
             BigDecimal unitPrice = item.quote().unitPriceSnapshot();
             BigDecimal lineTotal = item.quote().gross(item.quantity());
-            String name = "Món-" + item.orderItemId().toString().substring(0, 8);
+            String name = clean(item.quote().productName());
+            if (name.isBlank()) {
+                name = "Món chưa lưu tên";
+            }
+            String size = clean(item.quote().variantName());
+            if (!size.isBlank()) {
+                name += " (" + size + ")";
+            }
             appendWrapped(sb, name, cols);
-            String qtyLine = "  " + item.quantity() + " x " + nf.format(unitPrice);
+            List<String> extras = new ArrayList<>();
+            for (var option : item.quote().options()) {
+                String label = clean(option.optionName());
+                BigDecimal price = option.priceDeltaSnapshot();
+                String extra = (label.isBlank() ? "Tùy chọn" : label)
+                        + (price.signum() > 0 ? " +" : " ") + nf.format(price);
+                extras.add(extra);
+            }
+            if (!extras.isEmpty()) {
+                appendWrapped(sb, "  Giá gốc: " + nf.format(unitPrice), cols);
+                for (String extra : extras) {
+                    appendWrapped(sb, "  " + extra, cols);
+                }
+            }
+            BigDecimal unitWithOptions = item.quote().gross(1);
+            String qtyLine = "  " + item.quantity() + " x " + nf.format(unitWithOptions);
             sb.append(leftRight(qtyLine, nf.format(lineTotal), cols)).append("\n");
             if (item.note() != null && !item.note().isBlank()) {
                 appendWrapped(sb, "  * Ghi chú: " + item.note(), cols);
@@ -214,14 +246,17 @@ public class ReceiptPrintService implements AutoCloseable {
             hubItem.put("productName", name);
             hubItem.put("quantity", item.quantity());
             hubItem.put("note", item.note());
-            hubItem.put("unitPrice", unitPrice);
+            hubItem.put("unitPrice", unitWithOptions);
+            if (!extras.isEmpty()) {
+                hubItem.put("optionsSummary", "Giá gốc " + nf.format(unitPrice) + ", " + String.join(", ", extras));
+            }
             hubItem.put("lineTotal", lineTotal);
             hubItems.add(hubItem);
         }
 
         var totals = order.totals();
         sb.append(dash).append("\n");
-        sb.append(leftRight("Tiền hàng (Net):", nf.format(totals.net()), cols)).append("\n");
+        sb.append(leftRight("Tiền trước thuế:", nf.format(totals.net()), cols)).append("\n");
         BigDecimal discountAmount = appliedDiscountTotal(order);
         if (discountAmount.compareTo(BigDecimal.ZERO) > 0) {
             sb.append(leftRight("Giảm giá:", "-" + nf.format(discountAmount), cols)).append("\n");
@@ -243,8 +278,15 @@ public class ReceiptPrintService implements AutoCloseable {
                 if ("CASH".equalsIgnoreCase(p.paymentMethod())) {
                     hasCashPayment = true;
                 }
-                sb.append(leftRight(" - " + p.paymentMethod() + ":", nf.format(p.amount()), cols)).append("\n");
-                hubPayments.add(Map.of("paymentMethod", p.paymentMethod(), "amount", p.amount()));
+                String method = switch (p.paymentMethod()) {
+                    case "CASH" -> "Tiền mặt";
+                    case "CARD" -> "Thẻ POS";
+                    case "VIETQR" -> "VietQR";
+                    case "OTHER" -> "Ví điện tử";
+                    default -> "Khác";
+                };
+                sb.append(leftRight(" - " + method + ":", nf.format(p.amount()), cols)).append("\n");
+                hubPayments.add(Map.of("paymentMethod", method, "amount", p.amount()));
             }
             sb.append(leftRight("Đã thanh toán:", nf.format(order.paidTotal()), cols)).append("\n");
             if (request != null && request.cashReceived() != null && request.cashReceived().compareTo(BigDecimal.ZERO) > 0) {
@@ -278,7 +320,8 @@ public class ReceiptPrintService implements AutoCloseable {
         UUID printJobId = null;
         if (request != null && Boolean.TRUE.equals(request.dispatchToPrintHub())) {
             printJobId = dispatchToPrintHub(order, normalizedType, orderCode, tableDisplay, request,
-                    hubItems, hubPayments, hasCashPayment, isReprint, now);
+                    hubItems, hubPayments, hasCashPayment, isReprint, now,
+                    effectiveStoreName, effectiveStoreAddress, effectiveStorePhone, cashier);
         }
 
         return new PrintReceiptResponse(
@@ -298,7 +341,8 @@ public class ReceiptPrintService implements AutoCloseable {
     private UUID dispatchToPrintHub(
             Order order, String documentType, String orderCode, String tableDisplay,
             PrintReceiptRequest request, List<Map<String, Object>> items, List<Map<String, Object>> payments,
-            boolean hasCashPayment, boolean isReprint, Instant now) {
+            boolean hasCashPayment, boolean isReprint, Instant now,
+            String shop, String address, String phone, String cashier) {
 
         if (environment == null || downstreamHeaders == null || json == null) {
             return null;
@@ -324,10 +368,10 @@ public class ReceiptPrintService implements AutoCloseable {
             renderModel.put("orderType", order.orderType().name());
             renderModel.put("tableName", tableDisplay);
             renderModel.put("queueNo", order.queueNo());
-            renderModel.put("storeName", storeName);
-            renderModel.put("storeAddress", storeAddress);
-            renderModel.put("storePhone", storePhone);
-            renderModel.put("cashierName", request.cashierName());
+            renderModel.put("storeName", shop);
+            renderModel.put("storeAddress", address);
+            renderModel.put("storePhone", phone);
+            renderModel.put("cashierName", cashier);
             renderModel.put("printedAt", now);
             renderModel.put("items", items);
             renderModel.put("netAmount", order.totals().net());
@@ -384,12 +428,16 @@ public class ReceiptPrintService implements AutoCloseable {
                 .reduce(orderAmount, BigDecimal::add);
     }
 
+    private static String clean(String value) {
+        return value == null ? "" : value.replaceAll("\\p{Cc}", " ").strip();
+    }
+
     private String center(String text, int cols) {
         if (text == null) {
             return "";
         }
         if (text.length() >= cols) {
-            return text.substring(0, cols);
+            return text;
         }
         return " ".repeat((cols - text.length()) / 2) + text;
     }
