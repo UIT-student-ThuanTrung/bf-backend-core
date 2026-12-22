@@ -160,6 +160,59 @@ public class OrderRepository {
                 scope.tenantId(), scope.branchId(), search, search, page * 20));
     }
 
+    public List<OrderLookup> management(String search, int page, OrderLookup.Filters filter) {
+        var scope = OrderScopeContext.require();
+        String query = """
+                WITH selected AS MATERIALIZED (
+                    SELECT o.tenant_id,o.branch_id,o.order_id,o.status,o.created_at,o.queue_no,o.created_by,
+                        o.table_id,o.order_type FROM orders o WHERE o.tenant_id=? AND o.branch_id=?
+                      AND (starts_with(o.order_id::text,?) OR o.queue_no=?)
+                      AND (?::date IS NULL OR o.created_at >= (?::date::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'))
+                      AND (?::date IS NULL OR o.created_at < ((?::date+1)::timestamp AT TIME ZONE 'Asia/Ho_Chi_Minh'))
+                      AND (?::text IS NULL OR o.status=?)
+                      AND (?::text IS NULL OR o.order_type=?)
+                      AND (?::uuid IS NULL OR o.table_id=?)
+                      AND (?::uuid IS NULL OR o.created_by=?)
+                      AND ((?::uuid IS NULL AND ?::text IS NULL) OR EXISTS (
+                          SELECT 1 FROM order_payments p WHERE p.tenant_id=o.tenant_id AND p.branch_id=o.branch_id
+                            AND p.order_id=o.order_id AND p.status='COMPLETED'
+                            AND (?::uuid IS NULL OR p.paid_by=?) AND (?::text IS NULL OR p.payment_method=?)))
+                    ORDER BY o.created_at DESC, o.order_id DESC LIMIT 21 OFFSET ?
+                )
+                SELECT s.order_id,s.status,s.created_at,s.queue_no,s.created_by,s.table_id,s.order_type,
+                    (SELECT coalesce(sum(i.quantity*(i.unit_price_snapshot+coalesce((
+                        SELECT sum((opt->>'priceDeltaSnapshot')::numeric)
+                        FROM jsonb_array_elements(i.quote->'options') opt),0))),0)
+                     FROM order_items i WHERE i.tenant_id=s.tenant_id AND i.branch_id=s.branch_id
+                       AND coalesce(i.billing_order_id,i.order_id)=s.order_id AND i.status<>'CANCELLED') item_total,
+                    (SELECT coalesce(jsonb_agg(jsonb_build_object('refundedAt',r.refunded_at,
+                        'refundedBy',r.refunded_by,'reason',r.reason,'amount',r.amount,
+                        'paymentMethod',r.payment_method) ORDER BY r.refunded_at,r.refund_id),'[]')
+                     FROM order_refunds r WHERE r.tenant_id=s.tenant_id AND r.branch_id=s.branch_id
+                       AND r.order_id=s.order_id) refunds,
+                    (SELECT coalesce(jsonb_agg(jsonb_build_object('occurredAt',e.created_at,
+                        'actorId',e.actor_id,'orderItemId',e.payload->>'orderItemId',
+                        'reason',e.payload->>'reason') ORDER BY e.created_at,e.event_id),'[]')
+                     FROM order_outbox e WHERE e.tenant_id=s.tenant_id AND e.branch_id=s.branch_id
+                       AND e.order_id=s.order_id AND e.target='KITCHEN'
+                       AND (e.payload->>'action'='ITEM_CANCELLED' OR
+                           (e.payload->>'action'='CANCEL_REQUESTED' AND e.acknowledged_at IS NOT NULL))) cancellations
+                FROM selected s ORDER BY s.created_at DESC,s.order_id DESC
+                """;
+        String status = filter.status() == null ? null : filter.status().name();
+        String type = filter.orderType() == null ? null : filter.orderType().name();
+        return transactions.read(sql -> sql.query(query,
+                (rs, index) -> new OrderLookup(rs.getObject("order_id", UUID.class), rs.getString("status"),
+                        rs.getTimestamp("created_at").toInstant(), rs.getString("queue_no"), null, null, null,
+                        rs.getObject("created_by", UUID.class), rs.getObject("table_id", UUID.class),
+                        rs.getString("order_type"), rs.getBigDecimal("item_total"),
+                        List.of(decode(rs.getString("refunds"), OrderLookup.RefundEntry[].class)),
+                        List.of(decode(rs.getString("cancellations"), OrderLookup.CancelEntry[].class))),
+                scope.tenantId(), scope.branchId(), search, search, filter.from(), filter.from(), filter.to(), filter.to(),
+                status, status, type, type, filter.tableId(), filter.tableId(), filter.createdBy(), filter.createdBy(),
+                filter.paidBy(), filter.method(), filter.paidBy(), filter.paidBy(), filter.method(), filter.method(), page * 20));
+    }
+
     public List<QueueCandidate> takeawayQueue() {
         var scope = OrderScopeContext.require();
         return transactions.read(sql -> sql.query("""
