@@ -130,8 +130,9 @@ public class OrderController {
     public ResponseEntity<ApiResponse<Result>> discard(
             @PathVariable UUID orderId,
             @RequestHeader(value = "If-Match", required = false) String version,
-            @RequestHeader("Idempotency-Key") String key) {
-        return result(200, service.discard(orderId, version(version), key));
+            @RequestHeader("Idempotency-Key") String key,
+            @RequestBody(required = false) DiscardRequest body) {
+        return result(200, service.discard(orderId, version(version), key, body == null ? null : body.reason()));
     }
 
     @PostMapping("/{orderId}/send-to-kitchen")

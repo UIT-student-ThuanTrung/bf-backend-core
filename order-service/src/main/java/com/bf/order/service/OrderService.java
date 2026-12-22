@@ -361,20 +361,28 @@ public class OrderService {
         return commit(stored, version, key, hash, null);
     }
 
-    public Result discard(UUID id, int version, String key) {
+    public Result discard(UUID id, int version, String key, String reason) {
         authorizeMutation(id);
-        return concurrentReplay(key, hash("DISCARD", id), () -> discardOnce(id, version, key));
-    }
-
-    private Result discardOnce(UUID id, int version, String key) {
-        String hash = hash("DISCARD", id);
-        var replay = replay(key, hash);
-        if (replay != null) {
-            return replay;
+        if (reason == null) {
+            var prior = replay(key, hash("DISCARD", id));
+            if (prior != null) {
+                return prior;
+            }
         }
-        var stored = prepare(id, version);
-        stored.order().discardDraft();
-        return commit(stored, version, key, hash, null);
+        if (reason == null || reason.isBlank() || reason.length() > 250 || reason.indexOf(0) >= 0) {
+            throw new OrderFailure(400, "INVALID_DISCARD_REASON");
+        }
+        String text = reason.strip();
+        String digest = hash("DISCARD:" + id + ":" + OrderScopeContext.require().userId(), text);
+        return concurrentReplay(key, digest, () -> {
+            var prior = replay(key, digest);
+            if (prior != null) {
+                return prior;
+            }
+            var stored = prepare(id, version);
+            stored.order().discardDraft();
+            return commit(stored, version, key, digest, null, null, Map.of(), text);
+        });
     }
 
     public Result send(UUID id, int version, String key, Send input) {
@@ -1612,6 +1620,12 @@ public class OrderService {
     private Result commit(
             Stored prepared, int expectedVersion, String key, String hash, Order.Batch batch,
             DiscountApprovals.Grant approval, Map<UUID, String> modes) {
+        return commit(prepared, expectedVersion, key, hash, batch, approval, modes, null);
+    }
+
+    private Result commit(
+            Stored prepared, int expectedVersion, String key, String hash, Order.Batch batch,
+            DiscountApprovals.Grant approval, Map<UUID, String> modes, String discardReason) {
         // Resolve once before the write transaction. A replay uses the stored event.
         String tableName = batch != null && prepared.order().tableId() != null
                 ? dependencies.kitchenTableName(prepared.order().tableId()) : null;
@@ -1694,7 +1708,7 @@ public class OrderService {
                                     scheduleDemoParts(sql, legacy);
                                 });
                     }
-                    return remember(sql, key, hash, new Result(View.of(saved), operationId));
+                    return remember(sql, key, hash, new Result(View.of(saved), operationId), discardReason);
                 });
     }
 
@@ -1908,15 +1922,22 @@ public class OrderService {
     }
 
     private Result remember(JdbcOperations sql, String key, String hash, Result result) {
+        return remember(sql, key, hash, result, null);
+    }
+
+    private Result remember(JdbcOperations sql, String key, String hash, Result result, String reason) {
         var scope = OrderScopeContext.require();
         sql.update(
-                "INSERT INTO order_operations VALUES(?,?,?,?,?,?::jsonb,CURRENT_TIMESTAMP)",
+                "INSERT INTO order_operations (tenant_id,branch_id,idempotency_key,request_hash,order_id,"
+                        + "response,created_at,discarded_by,discard_reason) VALUES(?,?,?,?,?,?::jsonb,CURRENT_TIMESTAMP,?,?)",
                 scope.tenantId(),
                 scope.branchId(),
                 key,
                 hash,
                 result.order().orderId(),
-                repository.encode(result));
+                repository.encode(result),
+                reason == null ? null : scope.userId(),
+                reason);
         return result;
     }
 

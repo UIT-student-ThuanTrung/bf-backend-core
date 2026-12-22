@@ -196,7 +196,15 @@ public class OrderRepository {
                      FROM order_outbox e WHERE e.tenant_id=s.tenant_id AND e.branch_id=s.branch_id
                        AND e.order_id=s.order_id AND e.target='KITCHEN'
                        AND (e.payload->>'action'='ITEM_CANCELLED' OR
-                           (e.payload->>'action'='CANCEL_REQUESTED' AND e.acknowledged_at IS NOT NULL))) cancellations
+                           (e.payload->>'action'='CANCEL_REQUESTED' AND e.acknowledged_at IS NOT NULL))) cancellations,
+                    (SELECT jsonb_build_object('occurredAt',op.created_at,'actorId',op.discarded_by,
+                            'reason',op.discard_reason)
+                     FROM order_operations op WHERE s.status='CANCELLED' AND op.tenant_id=s.tenant_id
+                       AND op.branch_id=s.branch_id AND op.order_id=s.order_id
+                       -- Legacy operations used the exact digest of DISCARD + newline + JSON UUID.
+                       AND (op.discarded_by IS NOT NULL OR op.request_hash =
+                            encode(sha256(convert_to('DISCARD'||chr(10)||to_json(s.order_id)::text,'UTF8')),'hex'))
+                     ORDER BY op.created_at LIMIT 1) draft_discard
                 FROM selected s ORDER BY s.created_at DESC,s.order_id DESC
                 """;
         String status = filter.status() == null ? null : filter.status().name();
@@ -207,7 +215,9 @@ public class OrderRepository {
                         rs.getObject("created_by", UUID.class), rs.getObject("table_id", UUID.class),
                         rs.getString("order_type"), rs.getBigDecimal("item_total"),
                         List.of(decode(rs.getString("refunds"), OrderLookup.RefundEntry[].class)),
-                        List.of(decode(rs.getString("cancellations"), OrderLookup.CancelEntry[].class))),
+                        List.of(decode(rs.getString("cancellations"), OrderLookup.CancelEntry[].class)),
+                        rs.getString("draft_discard") == null ? null
+                                : decode(rs.getString("draft_discard"), OrderLookup.DraftDiscard.class)),
                 scope.tenantId(), scope.branchId(), search, search, filter.from(), filter.from(), filter.to(), filter.to(),
                 status, status, type, type, filter.tableId(), filter.tableId(), filter.createdBy(), filter.createdBy(),
                 filter.paidBy(), filter.method(), filter.paidBy(), filter.paidBy(), filter.method(), filter.method(), page * 20));
