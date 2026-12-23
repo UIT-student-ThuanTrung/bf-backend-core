@@ -93,10 +93,13 @@ if ($gwResp.StatusCode -ne 200) {
 }
 Write-Host "API Gateway healthcheck passed (HTTP 200)."
 
-$tunnelLogs = (& docker logs bf-cloudflared 2>&1) | Out-String
-$tunnelMatch = [regex]::Match($tunnelLogs, "https://[a-z0-9-]+\.trycloudflare\.com")
-if ($tunnelMatch.Success) {
-    Write-Host "Active Cloudflare Tunnel URL: $($tunnelMatch.Value)"
+$prevEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+$tunnelLogs = (& docker logs --tail 200 bf-cloudflared 2>&1 | ForEach-Object { "$_" }) -join "`n"
+$ErrorActionPreference = $prevEap
+$tunnelMatches = [regex]::Matches($tunnelLogs, "https://[a-z0-9-]+\.trycloudflare\.com")
+if ($tunnelMatches.Count -gt 0) {
+    Write-Host "Active Cloudflare Tunnel URL: $($tunnelMatches[$tunnelMatches.Count - 1].Value)"
 }
 
 & docker image prune -f | Out-Null
