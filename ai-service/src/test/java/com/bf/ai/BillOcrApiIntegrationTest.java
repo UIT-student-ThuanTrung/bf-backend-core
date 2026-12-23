@@ -110,7 +110,7 @@ class BillOcrApiIntegrationTest {
             observedTenant.set(TenantContextHolder.getTenantId());
             return invocation.callRealMethod();
         }).when(pipeline).extractBill(any(), isNull());
-        for (String role : List.of("OWNER", "STOREKEEPER")) {
+        for (String role : List.of("OWNER", "MANAGER", "STOREKEEPER")) {
             String tenant = role.equals("OWNER") ? TENANT_A : TENANT_B;
             var response = upload(token(role, tenant), SECRET, "file", png(), "?model=client-model");
             assertThat(response.statusCode()).isEqualTo(200);
@@ -127,7 +127,7 @@ class BillOcrApiIntegrationTest {
                     .contains("MISSING_UNIT", "MISSING_FIELD", "TOTAL_MISMATCH");
             assertThat(data.has("rawModelContent")).isFalse();
         }
-        assertThat(CALLS).hasValue(2);
+        assertThat(CALLS).hasValue(3);
     }
 
     @Test

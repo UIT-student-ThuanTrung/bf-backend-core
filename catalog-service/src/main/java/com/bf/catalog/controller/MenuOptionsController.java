@@ -7,6 +7,7 @@ import com.bf.catalog.service.MenuOptionsService.Group;
 import com.bf.common.dto.ApiResponse;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -38,6 +39,12 @@ public class MenuOptionsController {
     @PutMapping("/option-groups/{groupId}")
     public ApiResponse<UUID> edit(@PathVariable UUID groupId, @RequestBody Definition input) {
         return ApiResponse.success(service.save(groupId, input));
+    }
+
+    @DeleteMapping("/option-groups/{groupId}")
+    public ApiResponse<Void> delete(@PathVariable UUID groupId) {
+        service.deactivateGroup(groupId);
+        return ApiResponse.success(null, "Đã ẩn nhóm tùy chọn.");
     }
 
     @PutMapping("/{productId}/option-groups")

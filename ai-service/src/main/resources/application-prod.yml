@@ -1,4 +1,4 @@
 ai:
   ocr:
     rollout:
-      allow-all-tenants: false
+      allow-all-tenants: ${AI_OCR_ALLOW_ALL_TENANTS:false}

@@ -71,7 +71,7 @@ public class BillOcrSecurityConfig {
     }
 
     private static boolean isAllowedRole(Object role) {
-        return "OWNER".equals(role) || "STOREKEEPER".equals(role);
+        return "OWNER".equals(role) || "MANAGER".equals(role) || "STOREKEEPER".equals(role);
     }
 
     private static boolean matchesSecret(String expected, String supplied) {
