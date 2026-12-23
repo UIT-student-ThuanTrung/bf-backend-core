@@ -502,6 +502,8 @@ services:
       AUTH_SERVICE_JWKS_URL: http://auth-service:8083/.well-known/jwks.json
       INTERNAL_GATEWAY_SECRET: ${INTERNAL_GATEWAY_SECRET:?INTERNAL_GATEWAY_SECRET is required}
       AI_OCR_ENABLED: ${AI_OCR_ENABLED:-false}
+      AI_OCR_ALLOW_ALL_TENANTS: ${AI_OCR_ALLOW_ALL_TENANTS:-false}
+      AI_OCR_ALLOWED_TENANTS: ${AI_OCR_ALLOWED_TENANTS:-}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     healthcheck:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 8093"]
