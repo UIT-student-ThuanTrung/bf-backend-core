@@ -127,10 +127,29 @@ public class MenuOptionsService {
             }
             order++;
         }
-        if (!remaining.isEmpty()) {
-            throw new BadRequestException("Không thể xóa lựa chọn đã lưu.");
+        for (UUID removedId : remaining) {
+            db.update("""
+                    UPDATE option_items SET is_active=false, updated_at=CURRENT_TIMESTAMP
+                    WHERE tenant_id=? AND option_group_id=? AND id=? AND is_active
+                    """, tenant, group, removedId);
         }
         return group;
+    }
+
+    @Transactional
+    public void deactivateGroup(UUID groupId) {
+        UUID tenant = TenantContextHolder.requireTenantId();
+        int updated = db.update("""
+                UPDATE option_groups SET is_active=false, updated_at=CURRENT_TIMESTAMP
+                WHERE tenant_id=? AND id=? AND is_active
+                """, tenant, groupId);
+        if (updated != 1) {
+            throw new ResourceNotFoundException("Không tìm thấy nhóm.");
+        }
+        db.update("""
+                UPDATE option_items SET is_active=false, updated_at=CURRENT_TIMESTAMP
+                WHERE tenant_id=? AND option_group_id=? AND is_active
+                """, tenant, groupId);
     }
 
     @Transactional
