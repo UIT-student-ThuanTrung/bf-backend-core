@@ -124,6 +124,29 @@ java -jar api-gateway/build/libs/api-gateway-0.0.1-SNAPSHOT.jar
 
 ## 🐳 Cơ sở hạ tầng cục bộ (Local Infra)
 
+### Ảnh sản phẩm trên Cloudflare R2 (tùy chọn)
+
+Trên Windows, chạy bộ launcher của nhóm một lần để chuẩn bị Catalog, JDK 21 và SDK S3.
+Từ thư mục Backend, dùng PowerShell 7.4+ để cài phần mở rộng rồi cấu hình theo tài khoản Windows.
+
+```powershell
+pwsh -NoProfile -File ./infra/catalog-r2/install.ps1
+../setup-r2.cmd
+../restart-local.cmd catalog --no-browser
+```
+
+Giữ bucket Standard ở chế độ private. Tạo khóa S3 với quyền Object Read & Write giới hạn
+trong bucket QA. Nhập Account ID, tên bucket, Access Key ID và Secret Access Key vào
+trình thiết lập. Công cụ ghi, đọc và xóa một tệp thử trong `checks/` trước khi lưu khóa
+bằng Windows DPAPI dưới `%LOCALAPPDATA%\BF-Platform`. Mỗi máy cần thiết lập riêng.
+
+Launcher nạp cấu hình vào Catalog và ghép chứng chỉ local với các CA của JDK cho tiến trình này.
+Kiểm tra bằng cách tải ảnh từ Admin và mở lại món trên POS. Khi chuyển kho, ảnh cũ cần
+được sao chép riêng theo đúng đường dẫn tenant. Để quay về kho local, đổi tên tệp
+`photos-r2.xml` của workspace trong thư mục cấu hình và khởi động lại Catalog.
+
+### Docker Compose
+
 Dự án cung cấp sẵn cấu hình Docker Compose trong thư mục [`infra/`](infra/):
 ```bash
 # Khởi động các dịch vụ phụ trợ (PostgreSQL, Redis, Kafka, ...)
