@@ -126,6 +126,23 @@ java -jar api-gateway/build/libs/api-gateway-0.0.1-SNAPSHOT.jar
 
 ### Ảnh sản phẩm trên Cloudflare R2 (tùy chọn)
 
+#### Chạy trực tiếp bằng IntelliJ
+
+1. Sao chép [mẫu cấu hình](catalog-service/config/application-local.yml.example) thành
+   `catalog-service/config/application-local.yml` bên ngoài thư mục resources.
+2. Điền Account ID vào endpoint, tên bucket private, Access Key ID và Secret Access Key
+   có quyền Object Read & Write trên bucket QA. Chỉ chia sẻ mẫu trống khóa.
+3. Chạy **BF local catalog-service** với profile `local`, working directory là thư mục gốc
+   Backend và VM options TLS nội bộ của nhóm. Catalog tự dùng CA của JDK cho HTTPS đến R2.
+   Nếu đã đặt `BF_PHOTOS_*` trong IntelliJ, các biến này sẽ ưu tiên hơn YAML.
+4. Dùng tài khoản Owner tải ảnh món trong Admin, lưu và mở lại món trong POS.
+
+Tệp này chỉ bổ sung cấu hình ảnh. Giữ cấu hình kết nối DB và xác thực local đang dùng.
+Git bỏ qua tệp chứa khóa. Để tắt cấu hình này, di chuyển tệp ra ngoài thư mục config
+và khởi động lại Catalog.
+
+#### Chạy bằng launcher Windows
+
 Trên Windows, chạy bộ launcher của nhóm một lần để chuẩn bị Catalog, JDK 21 và SDK S3.
 Từ thư mục Backend, dùng PowerShell 7.4+ để cài phần mở rộng rồi cấu hình theo tài khoản Windows.
 
