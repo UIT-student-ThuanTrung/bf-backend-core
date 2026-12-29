@@ -1,0 +1,8 @@
+# Copy to application-local.yml on your machine. Keep the bucket private.
+bf:
+  photos:
+    endpoint: "https://<ACCOUNT_ID>.r2.cloudflarestorage.com"
+    region: "auto"
+    bucket: "bf-product-photos-qa"
+    access: "" # R2 Access Key ID
+    secret: "" # R2 Secret Access Key

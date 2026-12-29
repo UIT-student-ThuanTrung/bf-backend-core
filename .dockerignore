@@ -18,6 +18,7 @@ build
 docs
 infra
 team-local-config
+catalog-service/config/application-local.yml
 tools
 README.md
 AGENTS.md
