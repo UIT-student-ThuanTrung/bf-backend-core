@@ -86,3 +86,14 @@ bf:
       enabled: ${ACCESS_VERIFY_TLS_ENABLED:false}
       certificate: ${ACCESS_VERIFY_TLS_CERTIFICATE:}
       private-key: ${ACCESS_VERIFY_TLS_PRIVATE_KEY:}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+  datasource:
+    hikari:
+      minimum-idle: 1
+      maximum-pool-size: 5
+      idle-timeout: 60000

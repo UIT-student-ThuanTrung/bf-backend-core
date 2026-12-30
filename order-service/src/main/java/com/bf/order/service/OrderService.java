@@ -1886,6 +1886,9 @@ public class OrderService {
                 repository.encode(payload),
                 scope.userId(),
                 scope.role().name());
+        if (outbox != null) {
+            outbox.signalActivity();
+        }
     }
 
     private Result replay(String key, String hash) {

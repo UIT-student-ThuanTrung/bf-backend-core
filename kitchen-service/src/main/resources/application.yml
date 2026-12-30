@@ -54,3 +54,14 @@ kitchen:
     default-store-name: ${STORE_NAME:NHÀ HÀNG FN&B}
   kds:
     heartbeat-ttl-seconds: ${KITCHEN_KDS_HEARTBEAT_TTL_SECONDS:45}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+  datasource:
+    hikari:
+      minimum-idle: 0
+      maximum-pool-size: 3
+      idle-timeout: 60000

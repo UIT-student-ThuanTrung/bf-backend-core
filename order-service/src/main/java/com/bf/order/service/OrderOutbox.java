@@ -15,6 +15,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -27,6 +28,12 @@ public class OrderOutbox {
     private final OrderDependencies dependencies;
     private final List<OrderScope> authorities;
     private final int maxAttempts;
+    private final AtomicBoolean activity = new AtomicBoolean();
+    private int quietTicks;
+    private static final int ACTIVE_TICKS = 10;
+    private static final int IDLE_INTERVAL = 5;
+
+    private boolean idleBackoff;
     private final ExecutorService fastDispatchExecutor =
             Executors.newFixedThreadPool(
                     2,
@@ -36,6 +43,11 @@ public class OrderOutbox {
                         return t;
                     });
     private OrderService orders;
+
+    @Value("${order.outbox.idle-backoff:false}")
+    void setIdleBackoff(boolean enabled) {
+        idleBackoff = enabled;
+    }
 
     @Autowired
     void connectOrders(@Lazy OrderService service) {
@@ -68,9 +80,37 @@ public class OrderOutbox {
 
     @Scheduled(fixedDelayString = "${order.outbox.poll-ms:1000}")
     public void poll() {
+        if (idleBackoff && skipIdleTick()) {
+            return;
+        }
         for (var authority : authorities) {
             drainScope(authority);
         }
+    }
+
+    void signalActivity() {
+        activity.set(true);
+    }
+
+    // Only the scheduler owns quietTicks. A producer can always wake the next tick.
+    private boolean skipIdleTick() {
+        if (activity.getAndSet(false)) {
+            quietTicks = 0;
+        }
+        if (++quietTicks < ACTIVE_TICKS) {
+            return false;
+        }
+        if (quietTicks > ACTIVE_TICKS && quietTicks < ACTIVE_TICKS + IDLE_INTERVAL) {
+            return true;
+        }
+        quietTicks = 0;
+        for (var scope : authorities) {
+            if (jobs.execute(scope, () -> hasPending(scope))) {
+                return false;
+            }
+        }
+        quietTicks = ACTIVE_TICKS;
+        return true;
     }
 
     /**
@@ -100,10 +140,19 @@ public class OrderOutbox {
                         if (leased == null) {
                             break;
                         }
+                        signalActivity();
                         deliver(leased);
                     }
                     return null;
                 });
+    }
+
+    private boolean hasPending(OrderScope scope) {
+        // A leased or deferred retry must keep its normal polling cadence.
+        return transactions.read(sql -> sql.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM order_outbox
+                WHERE tenant_id=? AND branch_id=? AND acknowledged_at IS NULL AND NOT quarantined)
+                """, Boolean.class, scope.tenantId(), scope.branchId()));
     }
 
     @PreDestroy

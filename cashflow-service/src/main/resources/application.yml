@@ -21,6 +21,11 @@ spring:
   config:
     activate:
       on-profile: local
+  datasource:
+    hikari:
+      minimum-idle: 0
+      maximum-pool-size: 3
+      idle-timeout: 60000
 services:
   auth:
     url: https://localhost:28083
