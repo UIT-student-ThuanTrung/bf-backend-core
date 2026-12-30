@@ -29,3 +29,14 @@ inventory:
   cashflow-secret: ${CASHFLOW_INVENTORY_SECRET:}
   attachments:
     directory: ${INVENTORY_ATTACHMENTS_DIR:}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+  datasource:
+    hikari:
+      minimum-idle: 0
+      maximum-pool-size: 3
+      idle-timeout: 60000

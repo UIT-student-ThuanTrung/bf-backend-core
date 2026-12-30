@@ -52,3 +52,8 @@ spring:
     activate:
       on-profile: local
     import: optional:file:./catalog-service/config/application-local.yml
+  datasource:
+    hikari:
+      minimum-idle: 0
+      maximum-pool-size: 4
+      idle-timeout: 60000

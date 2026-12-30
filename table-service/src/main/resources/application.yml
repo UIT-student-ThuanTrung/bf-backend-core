@@ -52,3 +52,14 @@ access:
   verify:
     uri: ${ACCESS_VERIFY_URI:}
     credential: ${ACCESS_VERIFY_CREDENTIAL:}
+
+---
+spring:
+  config:
+    activate:
+      on-profile: local
+  datasource:
+    hikari:
+      minimum-idle: 0
+      maximum-pool-size: 3
+      idle-timeout: 60000
