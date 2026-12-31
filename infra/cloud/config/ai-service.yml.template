@@ -1,0 +1,14 @@
+# Local development only. Secrets are imported from files outside the classpath.
+server.port: 28093
+server.address: "127.0.0.1"
+server.ssl.enabled: true
+server.ssl.key-store: "file:./team-local-config/.state/localhost.p12"
+server.ssl.key-store-type: "PKCS12"
+server.ssl.key-alias: "localhost"
+spring.data.redis.url: "redis://localhost:26379"
+spring.security.oauth2.resourceserver.jwt.jwk-set-uri: "https://localhost:28083/.well-known/jwks.json"
+ai.ocr.rollout.enabled: "${AI_OCR_ENABLED:false}"
+ai.ocr.rollout.allow-all-tenants: false
+ai.ocr.rollout.allowed-tenants: "${AI_OCR_ALLOWED_TENANTS:}"
+ai.gemini.api-key: "${GEMINI_API_KEY:}"
+spring.config.import: ["file:./team-local-config/.state/ai-service.properties", "optional:file:./team-local-config/overrides/ai-service.properties"]

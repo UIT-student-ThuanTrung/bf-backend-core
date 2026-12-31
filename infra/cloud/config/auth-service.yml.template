@@ -1,0 +1,22 @@
+# Local development only. Secrets are imported from files outside the classpath.
+server.port: 28083
+server.address: "127.0.0.1"
+server.ssl.enabled: true
+server.ssl.key-store: "file:./team-local-config/.state/localhost.p12"
+server.ssl.key-store-type: "PKCS12"
+server.ssl.key-alias: "localhost"
+spring.datasource.url: "jdbc:postgresql://localhost:25432/auth_db"
+spring.datasource.username: "auth_runtime"
+spring.flyway.enabled: true
+spring.data.redis.host: "localhost"
+spring.data.redis.port: 26379
+bf.service-trust.environment: "team-local"
+bf.service-trust.allow-loopback-http: false
+bf.service-trust.grants-file: "./team-local-config/.state/trust-auth-service.json"
+jwt.issuer: "bf-auth-service"
+jwt.key-id: "bf-team-local-v1"
+jwt.table-websocket-audience: "bf-table-ws"
+jwt.private-key-path: "file:./team-local-config/.state/jwt-private.pem"
+jwt.public-key-path: "file:./team-local-config/.state/jwt-public.pem"
+auth.mfa.keyset-file: "./team-local-config/.state/mfa-keyset.json"
+spring.config.import: ["file:./team-local-config/.state/auth-service.properties", "optional:file:./team-local-config/overrides/auth-service.properties"]

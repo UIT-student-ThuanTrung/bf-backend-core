@@ -1,0 +1,8 @@
+/state/
+/p31/
+*.class
+*.dpapi
+*.pem
+*.p12
+.env*
+__pycache__/

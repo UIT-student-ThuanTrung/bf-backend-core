@@ -1,0 +1,29 @@
+# Local development only. Secrets are imported from files outside the classpath.
+server.port: 28082
+server.address: "127.0.0.1"
+server.ssl.enabled: true
+server.ssl.key-store: "file:./team-local-config/.state/localhost.p12"
+server.ssl.key-store-type: "PKCS12"
+server.ssl.key-alias: "localhost"
+spring.datasource.url: "jdbc:postgresql://localhost:25432/order_db"
+spring.datasource.username: "order_runtime"
+spring.flyway.enabled: true
+bf.service-trust.environment: "team-local"
+bf.service-trust.allow-loopback-http: false
+order.dependencies.cashflow.verify-shift-url: "https://localhost:28087/internal/cashflow/verify-shift"
+order.dependencies.cashflow.receive-url: "https://localhost:28087/internal/cashflow/receive"
+order.dependencies.table.verify-table-url: "https://localhost:28085/internal/v1/tables/verify-table"
+order.dependencies.table.receive-url: "https://localhost:28085/internal/v1/tables/receive"
+order.dependencies.catalog.sales-quote-url: "https://localhost:28081/internal/catalog/sales-quote"
+order.dependencies.catalog.sales-quote-v2-url: "https://localhost:28081/internal/catalog/v2/sales-quote"
+order.dependencies.recipe.reference-set-url: "https://localhost:28084/internal/recipes/reference-set"
+order.dependencies.recipe.reference-set-v2-url: "https://localhost:28084/internal/recipes/v2/reference-set"
+order.dependencies.kitchen.receive-url: "https://localhost:28086/internal/kitchen/receive"
+order.dependencies.kitchen.receive-takeaway-url: "https://localhost:28086/internal/kitchen/receive-takeaway"
+order.dependencies.kitchen.route-items-url: "https://localhost:28086/internal/v1/kitchen/route-items"
+order.dependencies.kitchen.route-items-v2-url: "https://localhost:28086/internal/v2/kitchen/route-items"
+order.dependencies.kitchen.cancel-item-url: "https://localhost:28086/internal/kitchen/cancel-item"
+order.dependencies.kitchen.modify-item-url: "https://localhost:28086/internal/kitchen/modify-item"
+order.dependencies.kitchen.move-table-url: "https://localhost:28086/internal/kitchen/move-table"
+order.dependencies.print.create-job-url: "https://localhost:28086/internal/v1/print/jobs"
+spring.config.import: ["file:./team-local-config/.state/order-service.properties", "optional:file:./team-local-config/overrides/order-service.properties"]

@@ -1,0 +1,24 @@
+BF_NEON_DIRECT_HOST=<direct-host>
+BF_CONFIRM_DIRECT_HOST=<confirmed-qa-host>
+BF_QA_TENANT=<uuid>
+BF_QA_BRANCH=<uuid>
+P32_auth=<runtime-password>
+P32_catalog=<runtime-password>
+P32_order=<runtime-password>
+P32_table=<runtime-password>
+P32_inventory=<runtime-password>
+P32_recipe=<runtime-password>
+P32_kitchen=<runtime-password>
+P32_cashflow=<runtime-password>
+# cloud-demo
+BF_REDIS_HOST=<host>
+BF_REDIS_PASSWORD=<redis-password>
+BF_PHOTOS_ENDPOINT=<https-endpoint>
+BF_PHOTOS_BUCKET=<bucket>
+BF_PHOTOS_ACCESS=<access>
+BF_PHOTOS_SECRET=<secret>
+# smoke only
+QA_EMAIL_1=<owner-a>
+QA_PASSWORD_1=<password>
+QA_EMAIL_2=<owner-b>
+QA_PASSWORD_2=<password>

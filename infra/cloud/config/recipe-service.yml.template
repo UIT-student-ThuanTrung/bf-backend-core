@@ -1,0 +1,19 @@
+# Local development only. Secrets are imported from files outside the classpath.
+server.port: 28084
+server.address: "127.0.0.1"
+server.ssl.enabled: true
+server.ssl.key-store: "file:./team-local-config/.state/localhost.p12"
+server.ssl.key-store-type: "PKCS12"
+server.ssl.key-alias: "localhost"
+spring.datasource.url: "jdbc:postgresql://localhost:25432/recipe_db"
+spring.datasource.username: "recipe_runtime"
+spring.flyway.enabled: true
+bf.service-trust.environment: "team-local"
+bf.service-trust.allow-loopback-http: false
+bf.service-trust.grants-file: "./team-local-config/.state/trust-recipe-service.json"
+access.verify.uri: "https://localhost:28083/internal/auth/v1/access-verify"
+spring.security.oauth2.resourceserver.jwt.jwk-set-uri: "https://localhost:28083/.well-known/jwks.json"
+services.catalog.url: "https://localhost:28081"
+services.inventory.url: "https://localhost:28089"
+recipe.references.catalog-owner-context-url: "https://localhost:28081/internal/catalog/v2/recipe-owner-context"
+spring.config.import: ["file:./team-local-config/.state/recipe-service.properties", "optional:file:./team-local-config/overrides/recipe-service.properties"]

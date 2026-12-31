@@ -1,0 +1,27 @@
+# Local development only. Secrets are imported from files outside the classpath.
+server.port: 28080
+server.address: "127.0.0.1"
+server.ssl.enabled: true
+server.ssl.key-store: "file:./team-local-config/.state/localhost.p12"
+server.ssl.key-store-type: "PKCS12"
+server.ssl.key-alias: "localhost"
+spring.data.redis.host: "localhost"
+spring.data.redis.port: 26379
+bf.service-trust.environment: "team-local"
+bf.service-trust.allow-loopback-http: false
+bf.service-trust.grants-file: "./team-local-config/.state/trust-api-gateway.json"
+access.verify.uri: "https://localhost:28083/internal/auth/v1/access-verify"
+gateway.auth.enabled: true
+gateway.auth.jwk-set-uri: "https://localhost:28083/.well-known/jwks.json"
+AUTH_SERVICE_URL: "https://localhost:28083"
+CATALOG_SERVICE_URL: "https://localhost:28081"
+RECIPE_SERVICE_URL: "https://localhost:28084"
+TABLE_SERVICE_URL: "https://localhost:28085"
+ORDER_SERVICE_URL: "https://localhost:28082"
+KITCHEN_SERVICE_URL: "https://localhost:28086"
+INVENTORY_SERVICE_URL: "https://localhost:28089"
+AI_SERVICE_URL: "https://localhost:28093"
+TABLE_SERVICE_WS_URL: "wss://localhost:28085"
+KITCHEN_SERVICE_WS_URL: "wss://localhost:28086"
+GATEWAY_CORS_ALLOWED_ORIGINS: "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173"
+spring.config.import: ["file:./team-local-config/.state/api-gateway.properties", "optional:file:./team-local-config/overrides/api-gateway.properties"]

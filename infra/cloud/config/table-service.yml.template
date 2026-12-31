@@ -1,0 +1,20 @@
+# Local development only. Secrets are imported from files outside the classpath.
+server.port: 28085
+server.address: "127.0.0.1"
+server.ssl.enabled: true
+server.ssl.key-store: "file:./team-local-config/.state/localhost.p12"
+server.ssl.key-store-type: "PKCS12"
+server.ssl.key-alias: "localhost"
+spring.datasource.url: "jdbc:postgresql://localhost:25432/table_db"
+spring.datasource.username: "table_runtime"
+spring.flyway.enabled: true
+spring.data.redis.host: "localhost"
+spring.data.redis.port: 26379
+bf.service-trust.environment: "team-local"
+bf.service-trust.allow-loopback-http: false
+bf.service-trust.grants-file: "./team-local-config/.state/trust-table-service.json"
+access.verify.uri: "https://localhost:28083/internal/auth/v1/access-verify"
+table.websocket.jwt.issuer: "bf-auth-service"
+table.websocket.jwt.audience: "bf-table-ws"
+table.websocket.jwt.jwk-set-uri: "https://localhost:28083/.well-known/jwks.json"
+spring.config.import: ["file:./team-local-config/.state/table-service.properties", "optional:file:./team-local-config/overrides/table-service.properties"]

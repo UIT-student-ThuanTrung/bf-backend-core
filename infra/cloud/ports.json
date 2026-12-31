@@ -1,0 +1,13 @@
+{
+  "auth": 28083,
+  "catalog": 28081,
+  "recipe": 28084,
+  "table": 28085,
+  "cashflow": 28087,
+  "inventory": 28089,
+  "kitchen": 28086,
+  "order": 28082,
+  "ai": 28093,
+  "gateway": 28080,
+  "frontend": 3000
+}

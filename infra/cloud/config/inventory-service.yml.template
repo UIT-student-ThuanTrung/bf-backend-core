@@ -1,0 +1,15 @@
+# Local development only. Secrets are imported from files outside the classpath.
+server.port: 28089
+server.address: "127.0.0.1"
+server.ssl.enabled: true
+server.ssl.key-store: "file:./team-local-config/.state/localhost.p12"
+server.ssl.key-store-type: "PKCS12"
+server.ssl.key-alias: "localhost"
+spring.datasource.url: "jdbc:postgresql://localhost:25432/inventory_db"
+spring.datasource.username: "inventory_runtime"
+spring.flyway.enabled: true
+services.auth.url: "https://localhost:28083"
+services.cashflow.url: "https://localhost:28087"
+services.recipe.url: "https://localhost:28084"
+inventory.attachments.directory: "./team-local-config/.state/attachments"
+spring.config.import: ["file:./team-local-config/.state/inventory-service.properties", "optional:file:./team-local-config/overrides/inventory-service.properties"]
