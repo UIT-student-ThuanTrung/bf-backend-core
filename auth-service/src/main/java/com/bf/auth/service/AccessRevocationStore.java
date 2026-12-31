@@ -4,6 +4,9 @@ import com.bf.auth.exception.RevocationOperationException;
 
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.PreparedStatementCallback;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.RowMapperResultSetExtractor;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.stereotype.Repository;
@@ -13,6 +16,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -130,18 +134,43 @@ public class AccessRevocationStore {
         }
     }
 
+    // pgJDBC sends both statements in one exchange. Keep separate statements so
+    // PostgreSQL finishes setting the transaction-local scope before any RLS scan.
+    private <T> List<T> scopedRead(String sql, RowMapper<T> mapper, Object... params) {
+        return jdbc.execute(sql, (PreparedStatementCallback<List<T>>) statement -> {
+            if (statement.getConnection().getAutoCommit()) {
+                throw new RevocationOperationException(503);
+            }
+            for (int i = 0; i < params.length; i++) {
+                statement.setObject(i + 1, params[i]);
+            }
+            if (!statement.execute()) {
+                throw new RevocationOperationException(503);
+            }
+            try (var scope = statement.getResultSet()) {
+                if (!scope.next() || scope.next()) {
+                    throw new RevocationOperationException(503);
+                }
+            }
+            if (!statement.getMoreResults()) {
+                throw new RevocationOperationException(503);
+            }
+            try (var rows = statement.getResultSet()) {
+                return new RowMapperResultSetExtractor<>(mapper).extractData(rows);
+            }
+        });
+    }
+
     public State state(
             UUID user, UUID tenant, UUID session, String key, String role, boolean platform) {
         String target = tenant == null ? "" : tenant.toString();
-        jdbc.queryForMap("""
-                SELECT set_config('bf.revision_tenant',?,true) AS revision,
-                       set_config('bf.auth_subject',?,true) AS subject,
-                       set_config('bf.support_tenant',?,true) AS tenant,
-                       set_config('bf.support_session',?,true) AS session_id
-                """, target, user.toString(), target, session == null ? "" : session.toString());
         var rows =
-                jdbc.query(
+                scopedRead(
                         """
+                        SELECT set_config('bf.revision_tenant',?,true),
+                               set_config('bf.auth_subject',?,true),
+                               set_config('bf.support_tenant',?,true),
+                               set_config('bf.support_session',?,true);
                         select clock_timestamp() checked_at, s.revision user_revision,u.status user_status,
                                ts.revision tenant_revision,t.status tenant_status,
                                exists(select 1 from auth_access_token_revocations r where r.token_key=?) revoked,
@@ -168,6 +197,10 @@ public class AccessRevocationStore {
                                         instant(rs.getTimestamp("expires_at")),
                                         instant(rs.getTimestamp("revoked_at")),
                                         rs.getBoolean("role_permitted")),
+                        target,
+                        user.toString(),
+                        target,
+                        session == null ? "" : session.toString(),
                         key,
                         platform,
                         tenant,
@@ -192,10 +225,10 @@ public class AccessRevocationStore {
 
     /** Optional server-side POS binding; absent bindings preserve existing credential behavior. */
     public void verifyPosBinding(String key, UUID user, UUID tenant, UUID branch) {
-        jdbc.queryForObject("SELECT set_config('bf.pos_key',?,true)", String.class, key);
         var rows =
-                jdbc.query(
+                scopedRead(
                         """
+                        SELECT set_config('bf.pos_key',?,true);
                         SELECT user_id,tenant_id,branch_id,device_id,expires_at>clock_timestamp() live
                         FROM auth_pos_bindings WHERE token_key=? OR session_id=
                             (SELECT session_id FROM staff_refresh_access_tokens WHERE token_key=?)
@@ -207,6 +240,7 @@ public class AccessRevocationStore {
                                         r.getObject(3, UUID.class),
                                         r.getObject(4, UUID.class),
                                         r.getBoolean(5)),
+                        key,
                         key,
                         key);
         if (rows.isEmpty()) {
