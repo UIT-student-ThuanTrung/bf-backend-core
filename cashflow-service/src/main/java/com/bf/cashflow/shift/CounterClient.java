@@ -1,5 +1,6 @@
 package com.bf.cashflow.shift;
 
+import java.time.Instant;
 import java.util.Map;
 import com.bf.cashflow.cashbook.CashbookApi.Scope;
 import com.bf.cashflow.shift.CounterService.Counter;
@@ -141,6 +142,9 @@ public class CounterClient {
             throw unavailable();
         }
     }
+
+    public record ClosingConflict(boolean success, int code, String message, Blockers data,
+            Map<String, String> errors, Instant timestamp) {}
 
     public record Blocker(UUID orderId, UUID tableId, String queueNo, String reason) {}
 
