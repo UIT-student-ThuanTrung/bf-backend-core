@@ -124,43 +124,9 @@ java -jar api-gateway/build/libs/api-gateway-0.0.1-SNAPSHOT.jar
 
 ## 🐳 Cơ sở hạ tầng cục bộ (Local Infra)
 
-### Ảnh sản phẩm trên Cloudflare R2 (tùy chọn)
+### Ảnh sản phẩm Local
 
-#### Chạy trực tiếp bằng IntelliJ
-
-1. Sao chép [mẫu cấu hình](catalog-service/config/application-local.yml.example) thành
-   `catalog-service/config/application-local.yml` bên ngoài thư mục resources.
-2. Điền Account ID vào endpoint, tên bucket private, Access Key ID và Secret Access Key
-   có quyền Object Read & Write trên bucket QA. Chỉ chia sẻ mẫu trống khóa.
-3. Chạy **BF local catalog-service** với profile `local`, working directory là thư mục gốc
-   Backend và VM options TLS nội bộ của nhóm. Catalog tự dùng CA của JDK cho HTTPS đến R2.
-   Nếu đã đặt `BF_PHOTOS_*` trong IntelliJ, các biến này sẽ ưu tiên hơn YAML.
-4. Dùng tài khoản Owner tải ảnh món trong Admin, lưu và mở lại món trong POS.
-
-Tệp này chỉ bổ sung cấu hình ảnh. Giữ cấu hình kết nối DB và xác thực local đang dùng.
-Git bỏ qua tệp chứa khóa. Để tắt cấu hình này, di chuyển tệp ra ngoài thư mục config
-và khởi động lại Catalog.
-
-#### Chạy bằng launcher Windows
-
-Trên Windows, chạy bộ launcher của nhóm một lần để chuẩn bị Catalog, JDK 21 và SDK S3.
-Từ thư mục Backend, dùng PowerShell 7.4+ để cài phần mở rộng rồi cấu hình theo tài khoản Windows.
-
-```powershell
-pwsh -NoProfile -File ./infra/catalog-r2/install.ps1
-../setup-r2.cmd
-../restart-local.cmd catalog --no-browser
-```
-
-Giữ bucket Standard ở chế độ private. Tạo khóa S3 với quyền Object Read & Write giới hạn
-trong bucket QA. Nhập Account ID, tên bucket, Access Key ID và Secret Access Key vào
-trình thiết lập. Công cụ ghi, đọc và xóa một tệp thử trong `checks/` trước khi lưu khóa
-bằng Windows DPAPI dưới `%LOCALAPPDATA%\BF-Platform`. Mỗi máy cần thiết lập riêng.
-
-Launcher nạp cấu hình vào Catalog và ghép chứng chỉ local với các CA của JDK cho tiến trình này.
-Kiểm tra bằng cách tải ảnh từ Admin và mở lại món trên POS. Khi chuyển kho, ảnh cũ cần
-được sao chép riêng theo đúng đường dẫn tenant. Để quay về kho local, đổi tên tệp
-`photos-r2.xml` của workspace trong thư mục cấu hình và khởi động lại Catalog.
+Dùng [SeaweedFS và công cụ ảnh](infra/local-photos/README.md) qua Docker Compose. Khởi tạo trước Catalog. Không cần tài khoản Cloudflare. Mỗi máy có volume riêng, dùng backup khớp với Catalog để phục hồi ảnh.
 
 ### Docker Compose
 

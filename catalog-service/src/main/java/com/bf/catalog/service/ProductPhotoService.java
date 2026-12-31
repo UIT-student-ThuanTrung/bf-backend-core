@@ -3,7 +3,9 @@ package com.bf.catalog.service;
 import com.bf.common.exception.BadRequestException;
 import com.bf.common.exception.ResourceNotFoundException;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Value;
+import com.bf.catalog.config.PhotoStorageConfig;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
@@ -27,7 +29,13 @@ public class ProductPhotoService {
     private final ObjectProvider<S3Client> clients;
     private final String bucket;
 
-    public ProductPhotoService(ObjectProvider<S3Client> clients, @Value("${bf.photos.bucket:}") String bucket) {
+    @Autowired
+    public ProductPhotoService(ObjectProvider<S3Client> clients, Environment environment) {
+        this(clients, environment.matchesProfiles("local", "default")
+                ? PhotoStorageConfig.LOCAL_BUCKET : environment.getProperty("bf.photos.bucket", ""));
+    }
+
+    public ProductPhotoService(ObjectProvider<S3Client> clients, String bucket) {
         this.clients = clients;
         this.bucket = bucket;
     }

@@ -1,0 +1,19 @@
+name: bf-local-photos
+services:
+  store:
+    image: chrislusf/seaweedfs:3.97@sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e
+    command: ["server", "-dir=/data", "-ip=127.0.0.1", "-ip.bind=0.0.0.0", "-volume.max=32", "-s3", "-s3.config=/etc/seaweedfs/photos.json"]
+    ports:
+      - "127.0.0.1:28333:8333"
+    volumes:
+      - photos:/data
+      - type: bind
+        source: ${BF_LOCAL_IAM:?run photos.py first}
+        target: /etc/seaweedfs/photos.json
+        read_only: true
+    networks: [photos-net]
+volumes:
+  photos:
+networks:
+  photos-net:
+    driver: bridge

@@ -1,8 +1,4 @@
-# Copy to application-local.yml on your machine. Keep the bucket private.
-bf:
-  photos:
-    endpoint: "https://<ACCOUNT_ID>.r2.cloudflarestorage.com"
-    region: "auto"
-    bucket: "bf-product-photos-qa"
-    access: "" # R2 Access Key ID
-    secret: "" # R2 Secret Access Key
+# Local images are configured outside Spring secrets.
+# Run python infra/local-photos/photos.py up from the repository root,
+# then start Catalog with the local profile. No R2 credentials required.
+# See infra/local-photos/README.md.
