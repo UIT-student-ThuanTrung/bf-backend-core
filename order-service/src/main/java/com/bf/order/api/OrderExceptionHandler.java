@@ -1,8 +1,11 @@
 package com.bf.order.api;
 
+import java.util.Map;
+import java.time.Instant;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.exception.BaseGlobalExceptionHandler;
 import com.bf.order.domain.OrderFailure;
+import com.bf.order.persistence.OrderShiftSeal;
 
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
@@ -15,10 +18,15 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
-import java.util.Map;
-
 @RestControllerAdvice
 public class OrderExceptionHandler extends BaseGlobalExceptionHandler {
+    @ExceptionHandler(OrderShiftSeal.PendingOrders.class)
+    ResponseEntity<ApiResponse<OrderShiftSeal.Blockers>> pending(OrderShiftSeal.PendingOrders ex) {
+        return ResponseEntity.status(409).body(new ApiResponse<>(
+                false, 409, "Shift orders pending", ex.details(),
+                Map.of("code", ex.code()), Instant.now()));
+    }
+
     @ExceptionHandler(OrderFailure.class)
     ResponseEntity<ApiResponse<Void>> business(OrderFailure ex) {
         if (ex.status() == 403 || ex.status() == 404) {

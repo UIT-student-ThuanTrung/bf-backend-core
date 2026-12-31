@@ -1,5 +1,7 @@
 package com.bf.cashflow.shift;
 
+import java.util.Map;
+import java.time.Instant;
 import com.bf.cashflow.cashbook.CashbookApi.Scope;
 import com.bf.common.dto.ApiResponse;
 import com.bf.common.multitenancy.TenantContextHolder;
@@ -78,7 +80,15 @@ public class CounterController {
         return ApiResponse.success(service.open(scope(actor), authorization, request));
     }
 
+    record ClosingConflict(boolean success, int code, String message, CounterClient.Blockers data,
+            Map<String, String> errors, Instant timestamp) {}
+
     @GetMapping("/closing")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(
+            responseCode = "409",
+            description = "Counter conflict. For errors.code SHIFT_ORDERS_PENDING, data lists up to 50"
+                    + " orders in the active shift. DRAFT and PENDING require review. POSTING must not be collected again.",
+            content = @Content(schema = @Schema(implementation = ClosingConflict.class)))
     @Operation(
             operationId = "previewCounterClosing",
             summary = "Check unpaid orders and apply the opening blind policy before count")
