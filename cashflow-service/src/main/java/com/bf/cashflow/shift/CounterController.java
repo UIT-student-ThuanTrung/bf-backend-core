@@ -79,6 +79,11 @@ public class CounterController {
     }
 
     @GetMapping("/closing")
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(
+            responseCode = "409",
+            description = "Counter conflict. For errors.code SHIFT_ORDERS_PENDING, data lists up to 50"
+                    + " orders in the active shift. DRAFT and PENDING require review. POSTING must not be collected again.",
+            content = @Content(schema = @Schema(implementation = CounterClient.ClosingConflict.class)))
     @Operation(
             operationId = "previewCounterClosing",
             summary = "Check unpaid orders and apply the opening blind policy before count")

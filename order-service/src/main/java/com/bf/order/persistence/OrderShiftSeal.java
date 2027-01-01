@@ -7,6 +7,7 @@ import org.springframework.jdbc.core.JdbcOperations;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 
 /** UC-36. Serialize closing with orders submitted after the remote OPEN check. */
@@ -55,6 +56,23 @@ public class OrderShiftSeal {
         }
     }
 
+    public record Blocker(UUID orderId, UUID tableId, String queueNo, String reason) {}
+
+    public record Blockers(UUID tenantId, UUID branchId, UUID shiftId, List<Blocker> orders, boolean more) {}
+
+    public static final class PendingOrders extends OrderFailure {
+        private final Blockers details;
+
+        PendingOrders(Blockers details) {
+            super(409, "SHIFT_ORDERS_PENDING");
+            this.details = details;
+        }
+
+        public Blockers details() {
+            return details;
+        }
+    }
+
     public Summary seal(UUID shift) {
         return summary(shift, true);
     }
@@ -64,21 +82,29 @@ public class OrderShiftSeal {
         return transactions.write(
                 sql -> {
                     lock(sql, shift);
-                    if (Boolean.TRUE.equals(
-                            sql.queryForObject(
-                                    """
-                                    SELECT EXISTS(
-                                      SELECT 1 FROM orders o WHERE tenant_id=? AND branch_id=? AND shift_id=?
-                                      AND (status IN ('DRAFT','PENDING') OR EXISTS (
-                                        SELECT 1 FROM order_outbox e
-                                        WHERE (e.tenant_id,e.branch_id,e.order_id)=(o.tenant_id,o.branch_id,o.order_id)
-                                        AND e.target='CASHFLOW' AND e.acknowledged_at IS NULL)))
-                                    """,
-                                    Boolean.class,
-                                    scope.tenantId(),
-                                    scope.branchId(),
-                                    shift))) {
-                        throw OrderFailure.conflict("SHIFT_ORDERS_PENDING");
+                    // Read the blockers under the same shift lock as the seal decision.
+                    var blockers = sql.query(
+                            """
+                            SELECT o.order_id, o.table_id, o.queue_no,
+                                   CASE WHEN o.status = 'DRAFT' THEN 'DRAFT'
+                                        WHEN o.status = 'PENDING' THEN 'PENDING'
+                                        ELSE 'POSTING' END AS reason
+                            FROM orders o
+                            WHERE o.tenant_id=? AND o.branch_id=? AND o.shift_id=?
+                              AND (o.status IN ('DRAFT','PENDING') OR EXISTS (
+                                SELECT 1 FROM order_outbox e
+                                WHERE (e.tenant_id,e.branch_id,e.order_id)=(o.tenant_id,o.branch_id,o.order_id)
+                                AND e.target='CASHFLOW' AND e.acknowledged_at IS NULL))
+                            ORDER BY (o.status IN ('DRAFT','PENDING')) DESC, o.created_at, o.order_id
+                            LIMIT 51
+                            """,
+                            (rs, n) -> new Blocker(rs.getObject("order_id", UUID.class),
+                                    rs.getObject("table_id", UUID.class), rs.getString("queue_no"),
+                                    rs.getString("reason")),
+                            scope.tenantId(), scope.branchId(), shift);
+                    if (!blockers.isEmpty()) {
+                        throw new PendingOrders(new Blockers(scope.tenantId(), scope.branchId(), shift,
+                                blockers.stream().limit(50).toList(), blockers.size() > 50));
                     }
                     if (seal) {
                         sql.update(

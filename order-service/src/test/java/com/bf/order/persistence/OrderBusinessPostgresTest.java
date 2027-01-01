@@ -1901,6 +1901,15 @@ class OrderBusinessPostgresTest {
         var active = UUID.randomUUID();
         assertThat(as(scope, () -> gate.summary(active, false)).orders()).isZero();
         takeaway(active);
+        assertThatThrownBy(() -> as(scope, () -> gate.summary(active, false)))
+                .isInstanceOfSatisfying(OrderShiftSeal.PendingOrders.class, ex -> {
+                    assertThat(ex.details().shiftId()).isEqualTo(active);
+                    assertThat(ex.details().orders()).singleElement().satisfies(row -> {
+                        assertThat(row.reason()).isEqualTo("DRAFT");
+                        assertThat(row.queueNo()).isNotBlank();
+                        assertThat(row.tableId()).isNull();
+                    });
+                });
         assertThatThrownBy(() -> as(scope, () -> gate.seal(active))).hasMessage("SHIFT_ORDERS_PENDING");
         takeaway(active);
         var empty = UUID.randomUUID();

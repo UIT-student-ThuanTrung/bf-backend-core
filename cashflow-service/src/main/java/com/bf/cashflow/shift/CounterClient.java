@@ -1,5 +1,7 @@
 package com.bf.cashflow.shift;
 
+import java.time.Instant;
+import java.util.Map;
 import com.bf.cashflow.cashbook.CashbookApi.Scope;
 import com.bf.cashflow.shift.CounterService.Counter;
 
@@ -141,6 +143,53 @@ public class CounterClient {
         }
     }
 
+    public record ClosingConflict(boolean success, int code, String message, Blockers data,
+            Map<String, String> errors, Instant timestamp) {}
+
+    public record Blocker(UUID orderId, UUID tableId, String queueNo, String reason) {}
+
+    public record Blockers(UUID shiftId, List<Blocker> orders, boolean more) {}
+
+    private record BlockedShift(UUID tenantId, UUID branchId, UUID shiftId, List<Blocker> orders, boolean more) {}
+
+    private record ConflictResult(Map<String, String> errors, BlockedShift data) {}
+
+    public static final class PendingOrders extends ResponseStatusException {
+        private final Blockers details;
+
+        PendingOrders(Blockers details) {
+            super(HttpStatus.CONFLICT, "Còn đơn cần kiểm tra trước khi chốt ca.");
+            this.details = details;
+        }
+
+        public Blockers details() {
+            return details;
+        }
+    }
+
+    static ResponseStatusException pending(RestClientResponseException failure, Scope scope, UUID shift) {
+        ConflictResult result;
+        try {
+            result = failure.getResponseBodyAs(ConflictResult.class);
+        } catch (RestClientException | IllegalStateException invalid) {
+            return CounterService.conflict("Còn đơn chưa thanh toán hoặc đang ghi sổ.");
+        }
+        if (result == null || result.errors() == null
+                || !"SHIFT_ORDERS_PENDING".equals(result.errors().get("code"))) {
+            return CounterService.conflict("Còn đơn chưa thanh toán hoặc đang ghi sổ.");
+        }
+        var data = result.data();
+        if (data == null || !scope.tenant().equals(data.tenantId())
+                || !scope.branch().equals(data.branchId()) || !shift.equals(data.shiftId())
+                || data.orders() == null || data.orders().isEmpty() || data.orders().size() > 50
+                || data.orders().stream().anyMatch(row -> row == null || row.orderId() == null
+                    || row.reason() == null || !Set.of("DRAFT", "PENDING", "POSTING").contains(row.reason())
+                    || (row.queueNo() != null && !row.queueNo().matches("[0-9]{3,10}")))) {
+            throw unavailable();
+        }
+        return new PendingOrders(new Blockers(shift, data.orders(), data.more()));
+    }
+
     private record SealResult(boolean success, Settlement.Sales data) {}
 
     Settlement.Sales seal(Scope scope, UUID shift) {
@@ -176,6 +225,9 @@ public class CounterClient {
             return result.data();
         } catch (RestClientResponseException failure) {
             if (failure.getStatusCode().value() == 409) {
+                if (preview) {
+                    throw pending(failure, scope, shift);
+                }
                 throw CounterService.conflict("Còn đơn chưa thanh toán hoặc đang ghi sổ.");
             }
             throw unavailable();
